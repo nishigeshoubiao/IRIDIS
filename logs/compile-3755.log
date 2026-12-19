@@ -1,0 +1,93 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFullDebugBuild UP-TO-DATE
+> Task :app:generateFullDebugBuildConfig
+> Task :app:checkFullDebugAarMetadata UP-TO-DATE
+> Task :app:generateFullDebugResValues UP-TO-DATE
+> Task :app:mapFullDebugSourceSetPaths
+> Task :app:generateFullDebugResources
+> Task :app:createFullDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksFullDebug UP-TO-DATE
+> Task :app:processFullDebugMainManifest
+> Task :app:processFullDebugManifest
+> Task :app:processFullDebugManifestForPackage
+> Task :app:mergeFullDebugResources
+> Task :app:packageFullDebugResources
+> Task :app:parseFullDebugLocalResources
+> Task :app:processFullDebugResources
+> Task :app:compileFullDebugKotlin
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:296:1 Syntax error: Expecting a top level declaration.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:429:75 Unresolved reference 'mustCall'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:441:79 Unresolved reference 'FAKE_LOG_HINT'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:452:83 Unresolved reference 'promisedCallHint'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:467:53 Unresolved reference 'ANSWER_NOW'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:502:75 Unresolved reference 'retryHint'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:523:83 Unresolved reference 'ocrDirectHint'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:535:83 Unresolved reference 'imageSearchFirstHint'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:563:79 Unresolved reference 'toolResponse'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:598:79 Unresolved reference 'unknownToolHint'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:719:75 Unresolved reference 'toolResponse'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:750:63 Unresolved reference 'STEP_LIMIT'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:840:143 Unresolved reference 'ELIDED'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:854:70 Unresolved reference 'ELIDED'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/core/AgentLoop.kt:860:70 Unresolved reference 'ELIDED'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:95:27 Argument type mismatch: actual type is 'List<Any>', but 'List<UpdateNotes.Item>' was expected.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:611:6 Syntax error: Expecting ','.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:614:5 Too many arguments for 'constructor(version: String, items: List<UpdateNotes.Item>): UpdateNotes.Release'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:614:9 Anonymous functions with names are prohibited.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:615:20 Unresolved reference 'strip'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:616:100 Unresolved reference 'base'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:617:6 Syntax error: Expecting ','.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:620:5 Too many arguments for 'constructor(version: String, items: List<UpdateNotes.Item>): UpdateNotes.Release'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:620:9 Anonymous functions with names are prohibited.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:620:105 Syntax error: Expecting ','.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:623:5 Too many arguments for 'constructor(version: String, items: List<UpdateNotes.Item>): UpdateNotes.Release'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:623:9 Anonymous functions with names are prohibited.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:623:111 Syntax error: Expecting ','.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:629:5 Too many arguments for 'constructor(version: String, items: List<UpdateNotes.Item>): UpdateNotes.Release'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:629:9 Anonymous functions with names are prohibited.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:636:5 Unresolved reference 'const'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:636:11 Only expressions are allowed here.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:637:5 Unresolved reference 'const'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:637:11 Only expressions are allowed here.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:637:34 Syntax error: Expecting ','.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:638:5 Too many arguments for 'constructor(version: String, items: List<UpdateNotes.Item>): UpdateNotes.Release'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:638:9 Anonymous functions with names are prohibited.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:638:71 Unresolved reference 'AFTER_SPLASH_MS'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:638:92 Unresolved reference 'NO_SPLASH_MS'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:638:104 Syntax error: Expecting ','.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:640:5 Too many arguments for 'constructor(version: String, items: List<UpdateNotes.Item>): UpdateNotes.Release'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:640:9 Anonymous functions with names are prohibited.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:640:105 Syntax error: Expecting ','.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:642:5 Too many arguments for 'constructor(version: String, items: List<UpdateNotes.Item>): UpdateNotes.Release'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:642:9 Anonymous functions with names are prohibited.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/UpdateNotes.kt:642:128 Syntax error: Expecting ')'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/MainActivity.kt:172:38 Unresolved reference 'playSplash'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/MainActivity.kt:175:27 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/MainActivity.kt:175:27 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/MainActivity.kt:175:46 Cannot infer type for type parameter 'T'. Specify it explicitly.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/MainActivity.kt:215:51 Unresolved reference 'shouldShow'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/MainActivity.kt:222:59 Unresolved reference 'notesMayCountdown'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/MainActivity.kt:223:66 Unresolved reference 'notesDelayMs'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/whatsnew/UpdateNotesSheet.kt:52:81 Unresolved reference 'find'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/whatsnew/UpdateNotesSheet.kt:58:38 Unresolved reference 'find'.
+
+> Task :app:compileFullDebugKotlin FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileFullDebugKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Compilation error. See log for more details
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 3m 43s
+15 actionable tasks: 12 executed, 3 up-to-date

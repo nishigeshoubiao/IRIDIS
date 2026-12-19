@@ -102,11 +102,11 @@ object BrowserSearch {
         return if (hant && !locale.script.equals("Hans", true)) "zh-TW" else "zh-CN"
     }
 
-    fun googleUrl(q: String, hl: String, news: Boolean = false): String =
-        "https://www.google.com/search?q=" + enc(q) + "&hl=" + enc(hl) + "&num=10" + (if (news) "&tbm=nws" else "")
+    fun googleUrl(q: String, hl: String, news: Boolean = false, fresh: Fresh? = null): String =
+        "https://www.google.com/search?q=" + enc(q) + "&hl=" + enc(hl) + "&num=10" + (if (news) "&tbm=nws" else "") + (fresh?.let { "&tbs=" + it.google } ?: "")
 
-    fun bingUrl(q: String, hl: String, news: Boolean = false): String =
-        (if (news) "https://www.bing.com/news/search?q=" else "https://www.bing.com/search?q=") + enc(q) + "&setlang=" + enc(hl)
+    fun bingUrl(q: String, hl: String, news: Boolean = false, fresh: Fresh? = null): String =
+        (if (news) "https://www.bing.com/news/search?q=" else "https://www.bing.com/search?q=") + enc(q) + "&setlang=" + enc(hl) + (fresh?.let { "&filters=" + it.bingWeb } ?: "")
 
     // 3.7.50: 国外可直连的搜索站（均从大陆网络实测可直接打开，无需代理）。
     fun swisscowsUrl(q: String): String = "https://swisscows.com/en/web?query=" + enc(q)
@@ -115,14 +115,14 @@ object BrowserSearch {
     fun seznamUrl(q: String): String = "https://search.seznam.cz/?q=" + enc(q)
     fun marginaliaUrl(q: String): String = "https://marginalia-search.com/search?query=" + enc(q)
 
-    fun urlFor(p: SearchProvider, q: String, hl: String, news: Boolean = false): String = when (p) {
-        SearchProvider.GOOGLE_BROWSER -> googleUrl(q, hl, news)
+    fun urlFor(p: SearchProvider, q: String, hl: String, news: Boolean = false, fresh: Fresh? = null): String = when (p) {
+        SearchProvider.GOOGLE_BROWSER -> googleUrl(q, hl, news, fresh)
         SearchProvider.SWISSCOWS -> swisscowsUrl(q)
         SearchProvider.YANDEX -> yandexUrl(q)
         SearchProvider.MOJEEK -> mojeekUrl(q)
         SearchProvider.SEZNAM -> seznamUrl(q)
         SearchProvider.MARGINALIA -> marginaliaUrl(q)
-        else -> bingUrl(q, hl, news)
+        else -> bingUrl(q, hl, news, fresh)
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
@@ -289,7 +289,7 @@ object BrowserSearch {
      * Searches [q] in the shared browser with [provider] (GOOGLE_BROWSER / BING_BROWSER). A consent
      * page gets one auto-accept click; a captcha returns no hits and the notice to show. Never throws.
      */
-    fun search(b: SearchBrowser, provider: SearchProvider, q: String, news: Boolean, locale: Locale = Locale.getDefault()): Outcome {
+    fun search(b: SearchBrowser, provider: SearchProvider, q: String, news: Boolean, locale: Locale = Locale.getDefault(), fresh: Fresh? = null): Outcome {
         val label = engineLabel(provider)
         val google = provider == SearchProvider.GOOGLE_BROWSER
         val captcha = captchaNotice(provider)
@@ -332,8 +332,8 @@ object BrowserSearch {
                     if (hits.isEmpty()) return Outcome(label, emptyList(), null, emptyNotice(provider).takeIf { it.isNotEmpty() })
                     return Outcome(label, hits)
                 }
-                val first = once(urlFor(provider, q, hl, news))
-                if (google && news && first.hits.isEmpty() && first.block == null) once(googleUrl(q, hl, false)) else first
+                val first = once(urlFor(provider, q, hl, news, fresh))
+                if (google && news && first.hits.isEmpty() && first.block == null) once(googleUrl(q, hl, false, fresh)) else first
             }
         }.getOrElse { if (it is InterruptedException) throw it; Outcome(label, emptyList()) }
     }

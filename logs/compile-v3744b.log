@@ -1,0 +1,39 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFullDebugBuild UP-TO-DATE
+> Task :app:generateFullDebugBuildConfig FROM-CACHE
+> Task :app:generateFullDebugResValues FROM-CACHE
+> Task :app:checkFullDebugAarMetadata
+> Task :app:mapFullDebugSourceSetPaths
+> Task :app:generateFullDebugResources
+> Task :app:createFullDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksFullDebug FROM-CACHE
+> Task :app:mergeFullDebugResources
+> Task :app:processFullDebugMainManifest FROM-CACHE
+> Task :app:packageFullDebugResources
+> Task :app:processFullDebugManifest FROM-CACHE
+> Task :app:processFullDebugManifestForPackage FROM-CACHE
+> Task :app:parseFullDebugLocalResources
+> Task :app:processFullDebugResources
+> Task :app:compileFullDebugKotlin
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/WatchAndDownload.kt:41:39 Unresolved reference 'ComposerPill'.
+
+> Task :app:compileFullDebugKotlin FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileFullDebugKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Compilation error. See log for more details
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 3m 20s
+15 actionable tasks: 9 executed, 6 from cache

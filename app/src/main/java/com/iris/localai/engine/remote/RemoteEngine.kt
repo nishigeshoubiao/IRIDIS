@@ -153,8 +153,12 @@ class RemoteEngine(context: Context) : InferenceEngine {
         onProgress(1f)
         return ModelDetails(
             description = p.name, parameterCount = 0L,
-            contextLength = CONTEXT, trainContextLength = CONTEXT,
-            supportsThinking = false, hasChatTemplate = true,
+            // 3.6.6：用这个模型自己设的上下文（没设 = 64K），上限 512K（原来固定 64K，改了也不生效）
+            contextLength = config.contextLength.takeIf { it >= 2048 }?.coerceAtMost(com.iris.localai.data.CtxScale.MAX) ?: CONTEXT,
+            trainContextLength = com.iris.localai.data.CtxScale.MAX,
+            // 3.6.7（GitHub #34）：思考按钮不再置灰——开关 / 档位按供应商写法带进请求（RemoteThinking），
+            // 模型本身不会思考时服务端会忽略或拒掉参数（拒掉就去掉重发）。
+            supportsThinking = true, thinkEffort = THINK_KIND, hasChatTemplate = true,
             // 3.3.6（3030603）：外部模型按 OpenAI 多模态格式发图；模型不看图时服务端回 400 → 「这个模型不支持看图」
             supportsVision = true, visionMaxSide = RemoteImages.MAX_SIDE,
             backend = "API · ${p.name}", activeBackend = Backend.CPU,
@@ -195,23 +199,34 @@ class RemoteEngine(context: Context) : InferenceEngine {
         val hadImages = RemoteRequest.hasImages(history)
         // 3.7.48: 记住这个外部模型到底能不能看图（给浏览器视觉适配用）
         val visionKey = RemoteIds.fileName(p.id, modelName)
+        // 3.6.7：思考参数——这个模型之前因为这些参数被拒过就不再带
+        val thinkKey = "${p.id}/$modelName"
+        var thinking: RemoteThinking.Style? = if (thinkKey in noThinkParams) null else RemoteThinking.style(p.baseUrl)
         try {
-            c = RemoteHttp.open(RemoteUrls.chat(p.baseUrl), "POST", key).apply {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            }
-            conn = c
-            if (stopRequested) return emit(GenEvent.Done(StopReason.CANCELLED, stats()))
-            val payload = RemoteRequest.body(modelName, history, params) { RemoteImageCodec.encode(it) }.toByteArray(Charsets.UTF_8)
-            if (stopRequested) return emit(GenEvent.Done(StopReason.CANCELLED, stats()))
-            c.setFixedLengthStreamingMode(payload.size)
-            c.outputStream.use { it.write(payload) }
-            val code = c.responseCode
-            if (code !in 200..299) {
+            while (true) {
+                c = RemoteHttp.open(RemoteUrls.chat(p.baseUrl), "POST", key).apply {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                conn = c
+                if (stopRequested) return emit(GenEvent.Done(StopReason.CANCELLED, stats()))
+                val payload = RemoteRequest.body(modelName, history, params, { RemoteImageCodec.encode(it) }, thinking).toByteArray(Charsets.UTF_8)
+                if (stopRequested) return emit(GenEvent.Done(StopReason.CANCELLED, stats()))
+                c.setFixedLengthStreamingMode(payload.size)
+                c.outputStream.use { it.write(payload) }
+                val code = c.responseCode
+                if (code in 200..299) break
                 val raw = RemoteHttp.readLimited(c.errorStream)
                 if (RemoteErrors.isNoVision(code, raw, hadImages)) {
                     RemoteVision.mark(ctx, visionKey, false)
                     return emit(GenEvent.Done(StopReason.ERROR, null, RemoteText.NO_VISION))
+                }
+                if (thinking != null && RemoteThinking.retryWithout(code) && !stopRequested) {
+                    // 服务端不认思考参数：去掉重发一次，记住这个模型
+                    noThinkParams += thinkKey
+                    thinking = null
+                    runCatching { c.disconnect() }
+                    continue
                 }
                 val msg = RemoteText.error(RemoteErrors.ofHttp(code), code, RemoteErrors.detail(raw))
                 return emit(GenEvent.Done(StopReason.ERROR, null, RemoteErrors.scrub(msg, key)))
@@ -290,5 +305,9 @@ class RemoteEngine(context: Context) : InferenceEngine {
     companion object {
         /** 历史预算按 64K 算（外部模型上下文通常更长；不影响服务端）。 */
         const val CONTEXT = 65536
+        /** 3.6.7：ModelDetails.thinkEffort 的标记——外部模型的档位直接传给服务端，本机不按 token 截断思考。 */
+        const val THINK_KIND = "remote"
+        /** 「供应商 id / 模型名」：带思考参数被拒过（400 / 422），本次运行内不再带。 */
+        private val noThinkParams: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     }
 }

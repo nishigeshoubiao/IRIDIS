@@ -1,0 +1,82 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:buildKotlinToolingMetadata
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preLiteReleaseBuild UP-TO-DATE
+> Task :app:generateLiteReleaseBuildConfig
+> Task :app:generateLiteReleaseResValues FROM-CACHE
+> Task :app:checkLiteReleaseAarMetadata
+> Task :app:mapLiteReleaseSourceSetPaths
+> Task :app:generateLiteReleaseResources
+> Task :app:mergeLiteReleaseResources
+> Task :app:createLiteReleaseCompatibleScreenManifests
+> Task :app:extractDeepLinksLiteRelease FROM-CACHE
+> Task :app:processLiteReleaseMainManifest
+> Task :app:processLiteReleaseManifest
+> Task :app:processLiteReleaseManifestForPackage
+> Task :app:javaPreCompileLiteRelease FROM-CACHE
+> Task :app:extractProguardFiles
+> Task :app:configureCMakeRelease[arm64-v8a]
+> Task :app:buildCMakeRelease[arm64-v8a]
+> Task :app:mergeLiteReleaseJniLibFolders
+> Task :app:packageLiteReleaseResources
+> Task :app:parseLiteReleaseLocalResources FROM-CACHE
+> Task :app:mergeLiteReleaseNativeLibs
+> Task :app:stripLiteReleaseDebugSymbols
+> Task :app:processLiteReleaseResources
+> Task :app:extractLiteReleaseNativeSymbolTables
+> Task :app:mergeLiteReleaseNativeDebugMetadata
+> Task :app:checkLiteReleaseDuplicateClasses
+> Task :app:mergeLiteReleaseArtProfile
+> Task :app:mergeLiteReleaseStartupProfile
+> Task :app:mergeLiteReleaseShaders
+> Task :app:compileLiteReleaseShaders NO-SOURCE
+> Task :app:generateLiteReleaseAssets UP-TO-DATE
+> Task :app:compileLiteReleaseKotlin
+> Task :app:mergeLiteReleaseAssets
+> Task :app:compressLiteReleaseAssets
+> Task :app:convertLinkedResourcesToProtoLiteRelease
+> Task :app:collectLiteReleaseDependencies
+> Task :app:sdkLiteReleaseDependencyData
+> Task :app:validateSigningLiteRelease
+> Task :app:writeLiteReleaseAppMetadata
+> Task :app:writeLiteReleaseSigningConfigVersions
+
+> Task :app:compileLiteReleaseKotlin
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/gui/GuiSafety.kt:45:147 'when' is exhaustive so 'else' is redundant here.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/gui/android/IrisAccessibilityService.kt:433:29 'var isChecked: Boolean' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/web/WebViewBrowser.kt:139:39 Unnecessary safe call on a non-null receiver of type 'URI'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/DownloadSources.kt:355:37 Elvis operator (?:) always returns the left operand of non-nullable type 'IOException'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/engine/EngineManager.kt:654:70 Unnecessary safe call on a non-null receiver of type 'InferenceEngine'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/engine/remote/RemoteEngine.kt:239:130 Unnecessary safe call on a non-null receiver of type 'String'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:643:56 'static field SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:877:103 'field scaledDensity: Float' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/MainActivity.kt:152:16 'var isStatusBarContrastEnforced: Boolean' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/agent/KnowledgePage.kt:217:91 Unnecessary safe call on a non-null receiver of type 'KnowledgeBase.AddResult'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/AttachmentViews.kt:215:34 'val Icons.Outlined.InsertDriveFile: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.InsertDriveFile.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/AttachmentViews.kt:237:44 'val Icons.Outlined.InsertDriveFile: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.InsertDriveFile.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/CameraStab.kt:26:112 Elvis operator (?:) always returns the left operand of non-nullable type 'BitmapRegionDecoder'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatBanners.kt:155:58 Unnecessary safe call on a non-null receiver of type 'EngineState.Loading'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatScreen.kt:509:44 Unnecessary safe call on a non-null receiver of type 'TourController'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModel.kt:1535:64 Unnecessary safe call on a non-null receiver of type 'EngineState.Ready'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:671:81 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:672:19 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:677:74 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:677:116 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ContextControls.kt:153:62 Unnecessary non-null assertion (!!) on a non-null receiver of type 'String'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ImageEditor.kt:330:43 'val Icons.Outlined.RotateLeft: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.RotateLeft.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/components/GlassSurface.kt:146:49 Unnecessary non-null assertion (!!) on a non-null receiver of type 'HazeState'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/glass/Glass.kt:160:27 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/models/ModelsScreen.kt:924:31 No cast needed.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/theme/AccentFill.kt:30:52 Redundant call of conversion method.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/tour/Tour.kt:273:37 Unnecessary safe call on a non-null receiver of type 'TourStep'.
+
+> Task :app:compileLiteReleaseJavaWithJavac
+> Task :app:generateLiteReleaseLintVitalReportModel
+> Task :app:lintVitalAnalyzeLiteRelease
+> Task :app:expandLiteReleaseArtProfileWildcards
+> Task :app:mergeLiteReleaseGeneratedProguardFiles
+> Task :app:processLiteReleaseJavaRes
+> Task :app:mergeLiteReleaseJavaResource
+> Task :app:minifyLiteReleaseWithR8

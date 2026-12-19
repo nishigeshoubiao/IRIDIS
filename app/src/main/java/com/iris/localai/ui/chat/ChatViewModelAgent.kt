@@ -99,6 +99,13 @@ internal fun ChatViewModel.agentPreview(tool: AgentTool, call: ToolCall): String
         "edit_file" -> I18n.s(R.string.chat_5691f8, path) + (Args.str(a, "old", "old_string", "old_text", "search", "find") ?: "").take(200) +
             I18n.s(R.string.chat_d2bc44) + (Args.str(a, "new", "new_string", "new_text", "replace", "replacement") ?: "").take(200)
         "delete_file" -> I18n.s(R.string.chat_469651, path)
+        // 3.7.1 新工具
+        "write" -> "文件：$path\n内容（${Args.str(a, "content", "text", "data")?.length ?: 0} 字）：\n" + (Args.str(a, "content", "text", "data") ?: "").take(400)
+        "edit" -> I18n.s(R.string.chat_5691f8, path) + (Args.str(a, "old", "old_string", "old_text", "search", "find") ?: "").take(200) +
+            I18n.s(R.string.chat_d2bc44) + (Args.str(a, "new", "new_string", "new_text", "replace", "replacement") ?: "").take(200)
+        "tidy" -> if (com.iris.localai.agent.tools.TidyTool.action(a) == "move")
+            I18n.s(R.string.b371_preview_move, Args.str(a, "path", "from", "src", "source").orEmpty(), Args.str(a, "to", "dest", "destination", "target", "new_path", "new_name").orEmpty())
+            else I18n.s(R.string.chat_469651, Args.str(a, "path", "from", "src", "source").orEmpty()) + I18n.s(R.string.b371_preview_undo)
         "web_fetch" -> I18n.s(R.string.chat_7caf26) + (Args.str(a, "url", "link", "href") ?: "")
         "memory" -> com.iris.localai.agent.tools.memoryPreview(call)
         else -> if (tool is McpTool) I18n.s(R.string.chat_e5c66d, tool.server.name, tool.server.url, tool.info.name) +
@@ -167,7 +174,14 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         val stepTag = if (agentCalls > 1) I18n.s(R.string.chat_e04ec0, agentCalls) else ""
         act(stepTag + I18n.s(R.string.chat_8a3813))
         replyWatchdog?.prompt(messages.sumOf { TokenEstimator.message(it.content) })
-        c.engine.generate(withImages(messages), sampling, Requester.CHAT, engineOwner).collect { ev ->
+        // 3.7.1 read 图片：只留最新一张、缩到识图尺寸（外部模型给原图）；看不了图的模型去掉
+        val toolSeen = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.iris.localai.agent.core.ToolImages.prepare(messages, details?.supportsVision == true) { path ->
+                if (ready?.model?.isRemote == true) path
+                else com.iris.localai.util.io.Attachments.visionCopy(path, com.iris.localai.util.VisionPrompt.maxSide(details?.visionMaxSide ?: 0, c.settings.current.visionSide))
+            }
+        }
+        c.engine.generate(withImages(toolSeen), sampling, Requester.CHAT, engineOwner).collect { ev ->
             when (ev) {
                 is GenEvent.Piece -> {
                     GenerationMonitor.tick()
@@ -337,7 +351,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             append("</selected_skills>")
         }
         // 3.7.48: 带视觉的模型 + 内置浏览器——告诉它截图怎么看、坐标怎么点、别编造成功。3.7.49: 评论区（Shadow DOM）会出现在 read 里，截图放大+坐标网格。
-        val visionBrowserBlock = if (browserVision) "\n\n<vision_browser>\n当前模型能直接看见图片；内置浏览器（browser 工具）每次操作后都会附上最新页面截图（红圈 = 你上一次点击的位置；淡青网格线标了 250/500/750 坐标刻度）。\n- 先看截图再下结论：截图 + 页面标题/URL 才是真实状态。说「已打开视频页 / 已点赞 / 已评论」之前，截图里必须真的有对应变化；截图没变就是刚才没点中。禁止编造成功，禁止说「模拟的操作结果」。\n- 点图片、视频封面、图标、卡片、任意位置：browser(action=click, x=…, y=…)，x,y 是 0-1000 相对坐标（可借网格线估位置；左上 (0,0)，右下 (1000,1000)，正中间 (500,500)）。\n- 点按钮/文字/输入框前先 browser(action=read)：快照会列出当前可点的元素编号（包括动态加载的评论框 input:rich；评论区没出现就先 scroll down 再 read）。快照里带「←评论框，输入后按回车提交（没有发送按钮）」的是评论框；带「←弹幕框，不是评论」的是视频顶部的弹幕输入框；按钮后面标「（发弹幕，不是评论）」的是发弹幕的「发送」，绝对不要点。点击用 click(id=…)，快照里没看到目标再用 click(text=文字)。\n- 写评论的固定顺序（B站评论没有发送/发布按钮，直接回车提交）：① read 找带「评论框」标记的 input:rich / textarea 编号 → ② browser(action=type, id=评论框编号, text=评论内容, submit=true) 一次完成输入并按回车发送（已经输入过字但没发出去：browser(action=press, key=Enter)）→ ③ read 或截图确认评论已经出现在评论列表里（没看到就说没发出去，别编）。严禁点击页面顶部弹幕栏的「发送」按钮——那是发弹幕，不是评论。\n- 只想再看一眼当前画面（不操作）：browser(action=shot)。\n- browser 找不到元素、点空了、没点中都是页面还没到位：自己多试几次（先 read 拿最新编号，或换文字/按截图 x,y 坐标点），不会因为几次没点中就停用；确实做不成再如实告诉用户卡在哪，别硬说做完了。\n- 遇到明确的登录/扫码页面（页面提示扫码登录、密码登录，或跳到了登录网址）：不要继续点或绕过，直接告诉用户「当前页面需要登录，请点开『观看』用手机扫码登录，登录完成后回复继续」，然后停下等用户。\n</vision_browser>" else ""
+        val visionBrowserBlock = if (browserVision) "\n\n<vision_browser>\n当前模型能直接看见图片；内置浏览器（browser 工具）每次操作后都会附上最新页面截图（红圈 = 你上一次点击的位置；淡青网格线标了 250/500/750 坐标刻度）。\n- 先看截图再下结论：截图 + 页面标题/URL 才是真实状态。说「已打开视频页 / 已点赞 / 已评论」之前，截图里必须真的有对应变化；截图没变就是刚才没点中。禁止编造成功，禁止说「模拟的操作结果」。\n- 点图片、视频封面、图标、卡片、任意位置：browser(action=click, x=…, y=…)，x,y 是 0-1000 相对坐标（可借网格线估位置；左上 (0,0)，右下 (1000,1000)，正中间 (500,500)）。\n- 点按钮/文字/输入框前先 browser(action=read)：快照会列出当前可点的元素编号（包括动态加载的评论框 input:rich；评论区没出现就先 scroll down 再 read）。快照里带「←评论框，输入后按回车提交（没有发送按钮）」的是评论框；带「←弹幕框，不是评论」的是视频顶部的弹幕输入框；按钮后面标「（发弹幕，不是评论）」的是发弹幕的「发送」，绝对不要点。点击用 click(id=…)，快照里没看到目标再用 click(text=文字)。\n- 写评论的固定顺序（B站评论没有发送/发布按钮，直接回车提交）：① read 找带「评论框」标记的 input:rich / textarea 编号 → ② browser(action=type, id=评论框编号, text=评论内容, submit=true) 一次完成输入并按回车发送（已经输入过字但没发出去：browser(action=press, key=Enter)）→ ③ read 或截图确认评论已经出现在评论列表里（没看到就说没发出去，别编）。严禁点击页面顶部弹幕栏的「发送」按钮——那是发弹幕，不是评论。\n- 找视频/文章时：先 browser(action=read)，优先点快照里标了「[视频]」的链接；标了「[活动/广告/推广，不是视频]」「[直播，不是视频]」的卡片不要点。万一进了活动页/广告页：不要问用户，直接 browser(action=back) 返回，换一个标了「[视频]」的链接再进。\n- 不要只说「请稍等 / 正在定位 / 接下来我将…」就停下：要么直接发出下一个 browser 工具调用，要么给用户最终结果。\n- 只想再看一眼当前画面（不操作）：browser(action=shot)。\n- browser 找不到元素、点空了、没点中都是页面还没到位：自己多试几次（先 read 拿最新编号，或换文字/按截图 x,y 坐标点），不会因为几次没点中就停用；确实做不成再如实告诉用户卡在哪，别硬说做完了。\n- 遇到明确的登录/扫码页面（页面提示扫码登录、密码登录，或跳到了登录网址）：不要继续点或绕过，直接告诉用户「当前页面需要登录，请点开『观看』用手机扫码登录，登录完成后回复继续」，然后停下等用户。\n</vision_browser>" else ""
         val attachBlock = com.iris.localai.util.io.Attachments.agentBlock(
             userAttachments, com.iris.localai.agent.mcp.McpAttachHints.build(tools),
         ) + skillBlock + GenuiNative.turnBlock(userTextNow) + (if (imageOriginFirst) "\n\n<must_use_image_search>\n用户发了图片并问的是图片本身（出处 / 动漫 / 电影 / 电视剧 / 综艺 / 明星 / 演员 / 歌手 / 人物 / 画师 / 画手 / 插画师 / 作者 / 同款 / 地点 / 商品等任何类型）：第一步必须直接调用 image_search()（无参数，App 会自动把本轮图片上传 SauceNAO / trace.moe / ascii2d / IQDB / 百度识图 图库）。在 image_search 返回之前禁止先调用 firecrawl_scrape、firecrawl_search、web_search、skill、浏览器或任何其他工具，也不要凭画面描述猜。\n</must_use_image_search>" else "") + ocrDirectNote + visionBrowserBlock
@@ -353,14 +367,21 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // continue from the previous 智能体 run's full prompt when nothing in between
         // changed, so the engine reuses its KV cache (fast first token) and the model still sees
         // the earlier tool calls and results.
-        val runBase = continuedAgentBase(convId, reply.id, base, folded, budget) ?: base
-        android.util.Log.i("IrisAgent", "base: ${if (runBase === base) "rebuilt" else "continued"} msgs=${runBase.size} prompt~${runBase.sumOf { com.iris.localai.util.TokenEstimator.message(it.content) }}tok")
+        val runBase0 = continuedAgentBase(convId, reply.id, base, folded, budget) ?: base
+        // 3.7.1：任务开头给工作区文件名清单（接着上一轮跑时只报变化）
+        val wsNote = if (tools.any { it.name == com.iris.localai.agent.tools.ListTool.name || it.name == com.iris.localai.agent.tools.ReadTool.name })
+            runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.iris.localai.agent.core.WorkspaceNotes.noteFor(convId, com.iris.localai.agent.core.WorkspaceNotes.snapshot(c.agent.sandbox), continued = runBase0 !== base)
+            } }.getOrNull() else null
+        // 3.7.1 第二包：完整清单放系统提示末尾（标明仅供参考），变化单独一段；不再挂在用户消息上
+        val runBase = com.iris.localai.agent.core.WorkspaceNotes.apply(runBase0, wsNote)
+        android.util.Log.i("IrisAgent", "base: ${if (runBase0 === base) "rebuilt" else "continued"} msgs=${runBase.size} prompt~${runBase.sumOf { com.iris.localai.util.TokenEstimator.message(it.content) }}tok")
         val loop = AgentLoop(
             model = model, tools = tools,
             permissionOf = { t -> c.agent.settings.current.permission(t) },
             env = c.agent.env(convId, setOfNotNull(conversation.value.messages.lastOrNull { it.role == Role.USER }?.id, reply.id),
-                llm = chunkLlm, chunkTokens = chunkIn, enabledTools = tools, attachments = userAttachments,
-                selectedSkills = selectedSkillNames, vision = browserVision),
+                llm = chunkLlm, chunkTokens = chunkIn, enabledTools = tools, outputTokens = AgentOutput.toolTokens(ctxTokens),
+                attachments = userAttachments, selectedSkills = selectedSkillNames, vision = browserVision),
             callbacks = callbacks, maxSteps = ag.stepLimit,
             contextBudget = budget,
             answerOf = { ThinkParser.parse(it, expectThinking = prefix.isNotEmpty()).answer },
@@ -453,7 +474,8 @@ internal fun ChatViewModel.continuedAgentBase(convId: String, replyId: String, b
     if (prev.id != t.anchorId || prev.content.trim() != t.anchorText) return null
     val newUser = base.lastOrNull()?.takeIf { it.role == PromptMessage.USER } ?: return null
     if (user.content.isBlank()) return null
-    if (t.messages.firstOrNull()?.content != base.firstOrNull()?.content) return null
+    // 3.7.1 第二包：上一轮的系统提示末尾带着工作区清单，比较时去掉
+    if (com.iris.localai.agent.core.WorkspaceNotes.baseSystem(t.messages.firstOrNull()?.content) != base.firstOrNull()?.content) return null
     fun size(m: List<PromptMessage>) = m.sumOf { TokenEstimator.message(it.content) }
     val next = t.messages + newUser
     if (size(next) <= budget) return next

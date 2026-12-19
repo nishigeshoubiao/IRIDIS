@@ -1,0 +1,164 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preLiteDebugBuild UP-TO-DATE
+> Task :app:mergeLiteDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateLiteDebugBuildConfig
+> Task :app:checkLiteDebugAarMetadata
+> Task :app:generateLiteDebugResValues
+> Task :app:mapLiteDebugSourceSetPaths
+> Task :app:generateLiteDebugResources
+> Task :app:createLiteDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksLiteDebug
+> Task :app:mergeLiteDebugResources
+> Task :app:processLiteDebugMainManifest
+> Task :app:packageLiteDebugResources
+> Task :app:processLiteDebugManifest
+> Task :app:parseLiteDebugLocalResources
+> Task :app:processLiteDebugManifestForPackage
+> Task :app:javaPreCompileLiteDebug
+> Task :app:mergeLiteDebugShaders
+> Task :app:compileLiteDebugShaders NO-SOURCE
+> Task :app:generateLiteDebugAssets UP-TO-DATE
+> Task :app:processLiteDebugResources
+> Task :app:mergeLiteDebugAssets
+> Task :app:compileLiteDebugKotlin
+> Task :app:compressLiteDebugAssets
+> Task :app:checkLiteDebugDuplicateClasses
+> Task :app:desugarLiteDebugFileDependencies
+> Task :app:mergeExtDexLiteDebug
+ERROR: D8: java.lang.OutOfMemoryError: Java heap space
+com.android.builder.dexing.DexArchiveMergerException: Error while merging dex archives: 
+	at com.android.builder.dexing.D8DexArchiveMerger.getMergingExceptionToRethrow(D8DexArchiveMerger.java:223)
+	at com.android.builder.dexing.D8DexArchiveMerger.mergeDexArchives(D8DexArchiveMerger.java:211)
+	at com.android.build.gradle.internal.tasks.DexMergingWorkAction.merge(DexMergingTask.kt:894)
+	at com.android.build.gradle.internal.tasks.DexMergingWorkAction.run(DexMergingTask.kt:846)
+	at com.android.build.gradle.internal.profile.ProfileAwareWorkAction.execute(ProfileAwareWorkAction.kt:74)
+	at org.gradle.workers.internal.DefaultWorkerServer.execute(DefaultWorkerServer.java:63)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1$1.create(NoIsolationWorkerFactory.java:66)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1$1.create(NoIsolationWorkerFactory.java:62)
+	at org.gradle.internal.classloader.ClassLoaderUtils.executeInClassloader(ClassLoaderUtils.java:100)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1.lambda$execute$0(NoIsolationWorkerFactory.java:62)
+	at org.gradle.workers.internal.AbstractWorker$1.call(AbstractWorker.java:44)
+	at org.gradle.workers.internal.AbstractWorker$1.call(AbstractWorker.java:41)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:209)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+	at org.gradle.workers.internal.AbstractWorker.executeWrappedInBuildOperation(AbstractWorker.java:41)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1.execute(NoIsolationWorkerFactory.java:59)
+	at org.gradle.workers.internal.DefaultWorkerExecutor.lambda$submitWork$0(DefaultWorkerExecutor.java:174)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:264)
+	at org.gradle.internal.work.DefaultConditionalExecutionQueue$ExecutionRunner.runExecution(DefaultConditionalExecutionQueue.java:194)
+	at org.gradle.internal.work.DefaultConditionalExecutionQueue$ExecutionRunner.access$700(DefaultConditionalExecutionQueue.java:127)
+	at org.gradle.internal.work.DefaultConditionalExecutionQueue$ExecutionRunner$1.run(DefaultConditionalExecutionQueue.java:169)
+	at org.gradle.internal.Factories$1.create(Factories.java:31)
+	at org.gradle.internal.work.DefaultWorkerLeaseService.withLocks(DefaultWorkerLeaseService.java:263)
+	at org.gradle.internal.work.DefaultWorkerLeaseService.runAsWorkerThread(DefaultWorkerLeaseService.java:127)
+	at org.gradle.internal.work.DefaultWorkerLeaseService.runAsWorkerThread(DefaultWorkerLeaseService.java:132)
+	at org.gradle.internal.work.DefaultConditionalExecutionQueue$ExecutionRunner.runBatch(DefaultConditionalExecutionQueue.java:164)
+	at org.gradle.internal.work.DefaultConditionalExecutionQueue$ExecutionRunner.run(DefaultConditionalExecutionQueue.java:133)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:539)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:264)
+	at org.gradle.internal.concurrent.ExecutorPolicy$CatchAndRecordFailures.onExecute(ExecutorPolicy.java:64)
+	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:48)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1136)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:635)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+Caused by: com.android.tools.r8.CompilationFailedException: Compilation failed to complete
+	at Version.fakeStackEntry(Version_8.7.18.java:0)
+	at com.android.tools.r8.T.a(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:5)
+	at com.android.tools.r8.internal.yu.a(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:82)
+	at com.android.tools.r8.internal.yu.a(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:32)
+	at com.android.tools.r8.internal.yu.a(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:31)
+	at com.android.tools.r8.internal.yu.b(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:2)
+	at com.android.tools.r8.D8.run(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:11)
+	at com.android.builder.dexing.D8DexArchiveMerger.mergeDexArchives(D8DexArchiveMerger.java:209)
+	... 37 more
+Caused by: java.lang.OutOfMemoryError: Java heap space
+	at java.base/java.util.Arrays.copyOf(Arrays.java:3537)
+	at com.android.tools.r8.internal.P7.a(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:33)
+	at com.android.tools.r8.internal.om0.a(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:1)
+	at com.android.tools.r8.dex.D.<init>(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:1)
+	at com.android.tools.r8.dex.a.b(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:8)
+	at com.android.tools.r8.dex.a.b(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:95)
+	at com.android.tools.r8.dex.c.a(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:77)
+	at com.android.tools.r8.dex.c.a(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:44)
+	at com.android.tools.r8.dex.c.a(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:9)
+	at com.android.tools.r8.D8.a(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:45)
+	at com.android.tools.r8.D8.d(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:17)
+	at com.android.tools.r8.D8.b(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:1)
+	at com.android.tools.r8.D8$$Lambda$4559/0x00007fd768046fe8.run(Unknown Source)
+	at com.android.tools.r8.internal.yu.a(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:28)
+	at com.android.tools.r8.internal.yu.b(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:2)
+	at com.android.tools.r8.D8.run(R8_8.7.18_f8bee6d6fb926b7ebb3b15bf98f726f9d57471456ea20fce6d17d9a020197688:11)
+	at com.android.builder.dexing.D8DexArchiveMerger.mergeDexArchives(D8DexArchiveMerger.java:209)
+	at com.android.build.gradle.internal.tasks.DexMergingWorkAction.merge(DexMergingTask.kt:894)
+	at com.android.build.gradle.internal.tasks.DexMergingWorkAction.run(DexMergingTask.kt:846)
+	at com.android.build.gradle.internal.profile.ProfileAwareWorkAction.execute(ProfileAwareWorkAction.kt:74)
+	at org.gradle.workers.internal.DefaultWorkerServer.execute(DefaultWorkerServer.java:63)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1$1.create(NoIsolationWorkerFactory.java:66)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1$1.create(NoIsolationWorkerFactory.java:62)
+	at org.gradle.internal.classloader.ClassLoaderUtils.executeInClassloader(ClassLoaderUtils.java:100)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1.lambda$execute$0(NoIsolationWorkerFactory.java:62)
+	at org.gradle.workers.internal.NoIsolationWorkerFactory$1$$Lambda$3302/0x00007fd7676b9c00.execute(Unknown Source)
+	at org.gradle.workers.internal.AbstractWorker$1.call(AbstractWorker.java:44)
+	at org.gradle.workers.internal.AbstractWorker$1.call(AbstractWorker.java:41)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:209)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+
+
+> Task :app:mergeExtDexLiteDebug FAILED
+
+> Task :app:compileLiteDebugKotlin
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/gui/GuiSafety.kt:45:147 'when' is exhaustive so 'else' is redundant here.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/gui/android/IrisAccessibilityService.kt:433:29 'var isChecked: Boolean' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/web/WebViewBrowser.kt:139:39 Unnecessary safe call on a non-null receiver of type 'URI'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/DownloadSources.kt:355:37 Elvis operator (?:) always returns the left operand of non-nullable type 'IOException'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/engine/EngineManager.kt:654:70 Unnecessary safe call on a non-null receiver of type 'InferenceEngine'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/engine/remote/RemoteEngine.kt:239:130 Unnecessary safe call on a non-null receiver of type 'String'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:643:56 'static field SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:877:103 'field scaledDensity: Float' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/MainActivity.kt:152:16 'var isStatusBarContrastEnforced: Boolean' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/agent/KnowledgePage.kt:217:91 Unnecessary safe call on a non-null receiver of type 'KnowledgeBase.AddResult'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/AttachmentViews.kt:215:34 'val Icons.Outlined.InsertDriveFile: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.InsertDriveFile.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/AttachmentViews.kt:237:44 'val Icons.Outlined.InsertDriveFile: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.InsertDriveFile.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/CameraStab.kt:26:112 Elvis operator (?:) always returns the left operand of non-nullable type 'BitmapRegionDecoder'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatBanners.kt:155:58 Unnecessary safe call on a non-null receiver of type 'EngineState.Loading'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatScreen.kt:509:44 Unnecessary safe call on a non-null receiver of type 'TourController'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModel.kt:1535:64 Unnecessary safe call on a non-null receiver of type 'EngineState.Ready'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:671:81 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:672:19 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:677:74 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:677:116 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ContextControls.kt:153:62 Unnecessary non-null assertion (!!) on a non-null receiver of type 'String'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ImageEditor.kt:330:43 'val Icons.Outlined.RotateLeft: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.RotateLeft.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/components/GlassSurface.kt:146:49 Unnecessary non-null assertion (!!) on a non-null receiver of type 'HazeState'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/glass/Glass.kt:160:27 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/models/ModelsScreen.kt:924:31 No cast needed.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/theme/AccentFill.kt:30:52 Redundant call of conversion method.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/tour/Tour.kt:273:37 Unnecessary safe call on a non-null receiver of type 'TourStep'.
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:mergeExtDexLiteDebug'.
+> A failure occurred while executing com.android.build.gradle.internal.tasks.DexMergingTaskDelegate
+   > There was a failure while executing work items
+      > A failure occurred while executing com.android.build.gradle.internal.tasks.DexMergingWorkAction
+         > com.android.builder.dexing.DexArchiveMergerException: Error while merging dex archives: 
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 12m 31s
+22 actionable tasks: 22 executed

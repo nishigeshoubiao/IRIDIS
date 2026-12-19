@@ -1,0 +1,104 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFullDebugBuild UP-TO-DATE
+> Task :app:mergeFullDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateFullDebugBuildConfig UP-TO-DATE
+> Task :app:checkFullDebugAarMetadata UP-TO-DATE
+> Task :app:generateFullDebugResValues UP-TO-DATE
+> Task :app:mapFullDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateFullDebugResources UP-TO-DATE
+> Task :app:mergeFullDebugResources UP-TO-DATE
+> Task :app:packageFullDebugResources UP-TO-DATE
+> Task :app:parseFullDebugLocalResources UP-TO-DATE
+> Task :app:createFullDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksFullDebug UP-TO-DATE
+> Task :app:processFullDebugMainManifest UP-TO-DATE
+> Task :app:processFullDebugManifest UP-TO-DATE
+> Task :app:processFullDebugManifestForPackage UP-TO-DATE
+> Task :app:processFullDebugResources UP-TO-DATE
+> Task :app:compileFullDebugKotlin
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/full/java/com/iris/localai/engine/geniex/GenieXEngine.kt:328:25 'when' is exhaustive so 'else' is redundant here.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/gui/android/IrisAccessibilityService.kt:173:29 'var isChecked: Boolean' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/mcp/AttachmentPayload.kt:54:9 'when' is exhaustive so 'else' is redundant here.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/mcp/AttachmentPayload.kt:94:13 'when' is exhaustive so 'else' is redundant here.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/mcp/McpProtocol.kt:287:116 No cast needed.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/plugins/PluginManager.kt:137:30 Redundant creation of Json format. Creating instances for each usage can be slow.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/plugins/PluginManager.kt:143:51 Redundant creation of Json format. Creating instances for each usage can be slow.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/tools/ImageSearchTool.kt:77:29 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/tools/ImageSearchTool.kt:78:70 Unnecessary non-null assertion (!!) on a non-null receiver of type 'String'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/tools/ImageSearchTool.kt:83:29 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/tools/ImageSearchTool.kt:84:70 Unnecessary non-null assertion (!!) on a non-null receiver of type 'String'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/web/WebViewBrowser.kt:139:39 Unnecessary safe call on a non-null receiver of type 'URI'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/data/DownloadSources.kt:355:37 Elvis operator (?:) always returns the left operand of non-nullable type 'IOException'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/engine/EngineManager.kt:193:36 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/engine/EngineManager.kt:654:70 Unnecessary safe call on a non-null receiver of type 'InferenceEngine'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/engine/remote/RemoteEngine.kt:239:130 Unnecessary safe call on a non-null receiver of type 'String'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:643:56 'static field SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:787:87 Unnecessary safe call on a non-null receiver of type 'GuiOcr'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:820:111 Unnecessary safe call on a non-null receiver of type 'GuiOcr'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:877:103 'field scaledDensity: Float' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:947:44 Unnecessary safe call on a non-null receiver of type 'GuiOcr'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/MainActivity.kt:152:16 'var isStatusBarContrastEnforced: Boolean' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/agent/KnowledgePage.kt:217:91 Unnecessary safe call on a non-null receiver of type 'KnowledgeBase.AddResult'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/AttachmentViews.kt:215:34 'val Icons.Outlined.InsertDriveFile: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.InsertDriveFile.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/AttachmentViews.kt:237:44 'val Icons.Outlined.InsertDriveFile: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.InsertDriveFile.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/CameraStab.kt:26:112 Elvis operator (?:) always returns the left operand of non-nullable type 'BitmapRegionDecoder'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatBanners.kt:155:58 Unnecessary safe call on a non-null receiver of type 'EngineState.Loading'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatScreen.kt:507:44 Unnecessary safe call on a non-null receiver of type 'TourController'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModel.kt:1517:64 Unnecessary safe call on a non-null receiver of type 'EngineState.Ready'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:671:81 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:672:19 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:677:74 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModelReply.kt:677:116 Unnecessary safe call on a non-null receiver of type 'GenEvent.Done'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ContextControls.kt:153:62 Unnecessary non-null assertion (!!) on a non-null receiver of type 'String'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ImageEditor.kt:330:43 'val Icons.Outlined.RotateLeft: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Outlined.RotateLeft.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/components/GlassSurface.kt:146:49 Unnecessary non-null assertion (!!) on a non-null receiver of type 'HazeState'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/glass/Glass.kt:160:27 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/models/ModelsScreen.kt:924:31 No cast needed.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:382:40 Unnecessary safe call on a non-null receiver of type 'GenieXSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:388:70 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:399:17 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:399:35 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:402:27 Unnecessary safe call on a non-null receiver of type 'NpuSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:403:30 Unnecessary safe call on a non-null receiver of type 'GenieXSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:405:21 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsViewModel.kt:91:21 Elvis operator (?:) always returns the left operand of non-nullable type 'NpuSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsViewModel.kt:96:39 Unnecessary safe call on a non-null receiver of type 'NpuSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsViewModel.kt:102:24 Elvis operator (?:) always returns the left operand of non-nullable type 'GenieXSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsViewModel.kt:107:48 Unnecessary safe call on a non-null receiver of type 'GenieXSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/theme/AccentFill.kt:30:52 Redundant call of conversion method.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/tour/Tour.kt:273:37 Unnecessary safe call on a non-null receiver of type 'TourStep'.
+
+> Task :app:javaPreCompileFullDebug UP-TO-DATE
+> Task :app:compileFullDebugJavaWithJavac
+> Task :app:mergeFullDebugShaders UP-TO-DATE
+> Task :app:compileFullDebugShaders NO-SOURCE
+> Task :app:generateFullDebugAssets UP-TO-DATE
+> Task :app:mergeFullDebugAssets UP-TO-DATE
+> Task :app:compressFullDebugAssets UP-TO-DATE
+> Task :app:checkFullDebugDuplicateClasses UP-TO-DATE
+> Task :app:desugarFullDebugFileDependencies UP-TO-DATE
+> Task :app:mergeExtDexFullDebug UP-TO-DATE
+> Task :app:dexBuilderFullDebug
+> Task :app:mergeFullDebugGlobalSynthetics UP-TO-DATE
+> Task :app:processFullDebugJavaRes UP-TO-DATE
+> Task :app:mergeFullDebugJavaResource UP-TO-DATE
+> Task :app:mergeLibDexFullDebug UP-TO-DATE
+> Task :app:mergeProjectDexFullDebug
+> Task :app:preFullReleaseBuild UP-TO-DATE
+> Task :app:configureCMakeRelease[arm64-v8a]-2
+> Task :app:buildCMakeRelease[arm64-v8a]-2
+> Task :app:mergeFullDebugJniLibFolders UP-TO-DATE
+> Task :app:mergeFullDebugNativeLibs UP-TO-DATE
+> Task :app:stripFullDebugDebugSymbols UP-TO-DATE
+> Task :app:validateSigningFullDebug UP-TO-DATE
+> Task :app:writeFullDebugAppMetadata UP-TO-DATE
+> Task :app:writeFullDebugSigningConfigVersions UP-TO-DATE
+> Task :app:packageFullDebug
+> Task :app:createFullDebugApkListingFileRedirect
+> Task :app:assembleFullDebug
+
+BUILD SUCCESSFUL in 10m 8s
+39 actionable tasks: 8 executed, 31 up-to-date

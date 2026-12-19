@@ -67,13 +67,13 @@ class V3050201Test {
         // 3.5.5 起去掉最近对话，3.5.6 删掉相关死代码：只剩 ① 无痕 ② 导出 ③ 重命名 ④ 删除
         val e = MenuCapsule.entries(hasCurrent = true, incognito = false, busy = false)
         assertEquals(
-            listOf(MenuCapsule.Kind.INCOGNITO, MenuCapsule.Kind.EXPORT, MenuCapsule.Kind.RENAME, MenuCapsule.Kind.DELETE),
+            listOf(MenuCapsule.Kind.INCOGNITO, MenuCapsule.Kind.EXPORT, MenuCapsule.Kind.CHAT_FILES, MenuCapsule.Kind.RENAME, MenuCapsule.Kind.DELETE) /* 3.7.0 加「本对话的文件」 */,
             e.map { it.kind },
         )
         assertTrue(e.all { it.enabled })
         // 没有当前对话：②③④ 置灰，① 照常
         val none = MenuCapsule.entries(hasCurrent = false, incognito = false, busy = false)
-        assertEquals(listOf(true, false, false, false), none.map { it.enabled })
+        assertEquals(listOf(true, false, false, false, false), none.map { it.enabled })
         // 回复进行中不能新开无痕；已在无痕时随时能关
         assertFalse(MenuCapsule.entries(true, incognito = false, busy = true).first { it.kind == MenuCapsule.Kind.INCOGNITO }.enabled)
         assertTrue(MenuCapsule.entries(true, incognito = true, busy = true).first { it.kind == MenuCapsule.Kind.INCOGNITO }.enabled)
@@ -103,7 +103,7 @@ class V3050201Test {
         assertEquals(MenuCapsule.Release.CLOSE, MenuCapsule.onRelease(-1, true))
         // 竖向胶囊：两头半圆
         assertEquals(MenuCapsule.PAD_DP + MenuCapsule.ROW_DP / 2, MenuCapsule.RADIUS_DP)
-        assertTrue(MenuCapsule.START_SCALE_Y < 1f && MenuCapsule.DIM_DARK > MenuCapsule.DIM_LIGHT)
+        assertTrue(MenuCapsule.DIM_DARK > MenuCapsule.DIM_LIGHT) // 3.6.7：START_SCALE_X/Y 3.6.3 起不再用，已删
     }
 
     @Test fun incognitoRule() {

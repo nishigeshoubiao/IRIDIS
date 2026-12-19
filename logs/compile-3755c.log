@@ -1,0 +1,30 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFullDebugBuild UP-TO-DATE
+> Task :app:generateFullDebugBuildConfig UP-TO-DATE
+> Task :app:checkFullDebugAarMetadata UP-TO-DATE
+> Task :app:generateFullDebugResValues UP-TO-DATE
+> Task :app:mapFullDebugSourceSetPaths
+> Task :app:generateFullDebugResources
+> Task :app:createFullDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksFullDebug UP-TO-DATE
+> Task :app:processFullDebugMainManifest UP-TO-DATE
+> Task :app:processFullDebugManifest UP-TO-DATE
+> Task :app:processFullDebugManifestForPackage UP-TO-DATE
+> Task :app:mergeFullDebugResources
+> Task :app:packageFullDebugResources
+> Task :app:parseFullDebugLocalResources
+> Task :app:processFullDebugResources
+> Task :app:compileFullDebugKotlin
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:379:40 Unnecessary safe call on a non-null receiver of type 'GenieXSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:385:70 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:396:17 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:396:35 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:399:27 Unnecessary safe call on a non-null receiver of type 'NpuSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:400:30 Unnecessary safe call on a non-null receiver of type 'GenieXSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:402:21 Condition is always 'true'.
+
+BUILD SUCCESSFUL in 2m 35s
+15 actionable tasks: 7 executed, 8 up-to-date

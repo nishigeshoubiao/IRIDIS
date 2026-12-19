@@ -2,6 +2,87 @@
 
 发布版本记录见 [GitHub Releases](https://github.com/WWRJ3321/IRIDIS/releases)。本文件从开源首个版本开始记录。
 
+## 3.7.55（合并原作者 3.7.1 更新）
+
+- 同步原作者 3.7.1 的更新内容（3.6.5–3.7.1）：智能体工具拆分成 list / read / write / edit / tidy / web 等并兼容旧工具名、工作区文件清单与先看再答、第三版 config / backup 目录布局、计算器默认关闭、今日新闻按时间过滤并带日期、长网址显示为短链接。
+- 同步 3.7.0：App 内更新、二维语义控制板、主页顶栏三区、本对话的文件、新手引导新步骤、发热两根滑块；同步 3.6.5–3.6.7：新输入框、长按思考档位条、云端模型思考开关、黑白方块太阳系背景、云端上下文 64K–512K。
+- 保留本分支全部自研功能：内置浏览器操控与观看小窗/全屏、浏览器下载、浏览器视觉（截图+坐标点击）、5 个国内直连国外搜索、识图/看图工具、时间感、插件市场、GenUI、B站评论回车提交修复等。
+- 界面统一：插件页、DSH 插件市场、时间感设置、图片理解设置、GenUI 卡片、浏览器观看/下载浮层改用原作者的设置分组、脚注、玻璃卡片和六种语言文案；补充全部自研界面文案的六语翻译。
+
+## 3.7.1
+
+- 智能体的文件工具重新整理成好记的几个：列出、读取、写入、修改、整理（移动或删除，每次都先问你，删了也能撤销），联网也合成一个，能搜、能读网页，还能把文件下载到工作区。老对话里的旧工具名照样能用。
+- 问到文件时智能体会先看再答：每次任务开头它就知道工作区里有哪些文件，不会再说「文件夹是空的」或者编造文件内容；能看图的模型还能直接读工作区里的图片。记忆和知识库它也能查看（只读），改记忆仍然只通过记忆功能。
+- 「下载/IRIDIS」文件夹更整齐了：角色、记忆、知识库、技能都放进 config，原来的备份和日志放进 backup。打开了「全部文件访问」时第一次启动会自动整理一次，重名的文件不会被覆盖（会加「（迁移）」）；没打开时一切照旧放在原处。计算器工具默认关了，需要可以在 设置 › 智能体 打开。
+- 智能体不会再乱读文件了：打招呼、闲聊、一般问题它直接回答，只有你提到文件、工作区、记忆或知识库时才去看；读很长的文件时会告诉你只读了一部分，不会一直往下翻到步数用完。
+- 问「今天的新闻」这类问题时，联网搜索只找最近的结果并标出日期，不会再把几个月前的旧闻当成今天的；回答里的长网址改成显示简短的网站名，点一下就能打开。
+
+### 3.7.1 技术说明（3070101）
+
+- 工具拆开版 11 个（RJ 12-17 21:28 定稿，实测 Qwen3.5-4B 拆开 67% vs 合并 57%）：list（path?/name? 通配/contains? 内容，递归扫描上限 5000、结果 40 条；工作区 + 只读 config/，PDF/Office 取文字层；config/knowledge 逐字没结果时回退知识库检索）、read（offset/limit；图片在能看图的模型上随工具结果进多模态，只留最新一张并缩到识图尺寸）、write（含 append）、edit（old/new，保留 EditPatch 与 line 插入）、tidy（move|delete，只限工作区，permissionFor 恒为询问（拒绝除外），删除整份备份进 agent-undo，文件夹删除按批次一次撤销，移动记录 movedTo 撤销时移回；上限 500 个文件 / 100 MB）、web（query 搜 / url 读 / url+save 下载：SafeHttpClient.download 流式写盘、只连公网、超限报错不截断、200 MB、步骤卡片显示进度、可停止、不覆盖重名加 (1)、可撤销）、plan、skill、screen、generate_image、mcp_*；memory 保留（记忆写入只经它），calculator 保留默认关；删 activate。旧名 list_dir/read_file/write_file/edit_file/search_local/search_files/kb_search/web_search/web_fetch/delete_file/move_file 由 LegacyCalls 换成新工具和参数，ToolCallParser 别名表同步；设置里旧工具名的开关 / 权限搬到新名字（AgentSettings.renamed371，旧键保留）。
+- 路径可见性 AgentPaths：config/（memory 虚拟 USER.md/MEMORY.md、knowledge、characters、skills）只读，write/edit/tidy 拒绝；models/、chats/、backup/ 不对智能体开放（绝对路径、../、IRIDIS/ 前缀都识别）。
+- 提示词：调用示例用真实工具名和参数（list {"path": "."} 等，按开着的工具挑），去掉「工具名 / 参数」占位与「不要照抄示例」；规则改为问到文件 / 工作区 / 记忆 / 知识库先 list/read 再答、不编文件内容（去掉 Use tools only if needed）；新增 # Workspace 段说明 config/memory 是记忆、config/knowledge 是知识库。任务开头在最新用户消息上挂工作区文件名清单（WorkspaceNotes：最多 40 行，超出「还有 N 个」；接着上一轮时只报新增 / 删除，没变化不报），系统提示保持不变。
+- 数据结构（IridisLayout，标记 .iridis-layout-v3）：有全部文件访问（或私有目录模式）时迁移一次：skills/ knowledge/ characters/ → config/，旧 config/ 的备份与日志 → backup/，重名加「（迁移）」不覆盖；下载/IRIDIS 且有全部文件访问时记忆（memory.json）搬到 config/memory，并写 USER.md / MEMORY.md 镜像。标记写上前一切按旧路径读。SkillCatalog / KnowledgeBase（含 SAF 基准）/ CharacterStore / 备份默认位置 / 文件页（新增 backup 系统文件夹）/ 存储空间跟随。StorageLayout.RESERVED 加 backup、chats。
+- 未做：models/ 分 text/voice/embed、聊天记录（conversations + attachments）移到 chats/（见 work/dev-3.7.1.md）。
+- 测试：新增 v37/V3070101Test。
+- 3070102（RJ 12-17 22:24 录屏：只说「你好」，模型连读工作区 ATRI.txt 到 8 步上限）：工作区文件名清单不再挂在最新用户消息上，改放系统提示末尾单独一段「〔工作区现有文件（仅供参考，用户没提到就不要读）〕」，接着上一轮只把变化作为单独标注的一段放在新用户消息前面；判断能否接着上一轮时去掉系统提示里的清单段（WorkspaceNotes.baseSystem）。默认规则改为打招呼 / 闲聊 / 一般问题直接回答不调工具，只有明确提到文件 / 工作区 / 记忆 / 知识库或需要查资料时才用，清单仅供参考；调用示例旁加反例（你好 → 直接回复）；提示词去重精简：# Workspace 段并进 Files 组说明，规则与六个文件 / 联网工具说明缩短，清单上限 40 → 20 行、标题行去掉「要内容先 read」。read 没读完时提示「文件共 N 行，已读到第 X 行」，同一次回复第二次读同一文件起提醒停下作答并告诉用户只读了一部分（progressNote）。步数上限 8 是 AgentSettings.DEFAULT_MAX_STEPS（2.1.0 起未变，3.6.3 只加了「无限」档）。另（同包，RJ 12-17 真机：「今日新闻」搜出几个月前的旧闻、回答里贴整串长网址）：系统提示加一行当前日期（AgentPrompt.todayLine：日期 + 星期 + 时区，不含钟点）；搜索时效词（今天 / 今日 / 现在 → 一天，最新 / 最近 / 新闻 / news → 一周，Fresh）按后端加时间过滤（谷歌 tbs=qdr:d|w、必应网页 filters=ex1:"ez1|ez2"、必应新闻 qft=interval="7|8"、DuckDuckGo df=d|w、SearXNG time_range），过滤后没结果再不过滤搜（「今天」类把日期拼进搜索词）；每条结果尽量带 yyyy-MM-dd 日期（RSS / 页面日期、「3 小时前」、网址里的日期，SearchText.isoDate），时效查询按新到旧排；工具结果最后一行「今天是 …，早于近几天的结果不要当成今日新闻……引用写 [1]、[2]，不要贴整串网址」。渲染兜底：Markdown 里的裸网址显示成主域名短链接（ShortLink.label，沿用原链接样式，点开是完整网址）。测试：v37/V3070102Test。
+
+## 3.7.0
+
+- 可以在 App 里直接更新了：发现新版本时会显示更新内容，点「下载并安装」就在 App 里下载（能看进度、能暂停接着下），下好会检查是不是官方安装包，再交给系统安装，聊天记录和设置都不会丢。GitHub 慢的话，可以在「关于」里填一个下载镜像。
+- 新增语义控制板（设置 › 生成，每个模型自己的参数里也有）：在方块上拖一个圆点，往右回答更放得开、往左更稳，往上更不爱说重复的话，一次就调好温度等七项；正中间是默认。原来的逐项滑块还在「高级」里。
+- 主页布局：顶栏分成左、中、右三段，按钮可以拖到正中间了，主页顶栏也按同样的三段摆。以前的布局照常保留。
+- 新增「本对话的文件」：长按 ☰ 往下拉就能找到，这个对话里发过的图片、音视频、文档和智能体做出来的文件都集中在一起，可以预览、分享、删除（删除前会再问一次）。
+- 新手引导补上了新功能：新输入框、会转的背景、语义控制板、本对话的文件和 App 内更新。看过旧引导的人只会补看这几步，一次。
+- 「性能与资源」里的发热设置简化成两根滑块：「限速温度」到点放慢生成，「终止温度」到点立刻停止并卸载模型；拉到最右边就是「无限制」，不再有开关。原来的「过热暂停」去掉了；以前关着的设置现在显示为「无限制」，开着的温度不变。
+- 语义控制板更简洁，下面直接显示当前数值。
+
+### 3.7.0 技术说明（3070001）
+
+- App 内更新：UpdateCheck 解析 Release 的 assets / body；pickAsset 按本机变体（nativeLibraryDir 里有 libiris_llama_compat.so = 兼容版）挑 apk（名字带 compat / legacy 的给兼容版，去掉 source / debug / lite）；没有匹配的退回打开发布页。AppUpdater 用 HttpDownload.fetchOnce 下到 filesDir/updates/<名>.part（断点续传，取消保留 .part 可继续），进度通知（app_update 频道，带「取消下载」广播 UpdateCancelReceiver）；sha256 先看 SHA256SUMS(.txt)，再看 GitHub asset digest；再用 PackageManager.getPackageArchiveInfo(GET_SIGNING_CERTIFICATES) 核对包名 = 本 App、versionCode 更大、证书全部 = 54219777…3ea4（UpdateCheck.CERT_SHA256），任一不符删文件。安装：FileProvider（files-path updates/）+ REQUEST_INSTALL_PACKAGES；canRequestPackageInstalls() 为假时弹窗引导 ACTION_MANAGE_UNKNOWN_APP_SOURCES，回来自动续装。下载镜像 AppSettings.updateMirror（默认空 = 只用 GitHub，https:// 前缀或含 {url}），镜像优先、失败回 GitHub；App 内不写死任何镜像。弹窗显示 Release 说明（notesText 去 Markdown 记号）。
+- 远程内容：RemoteNotice 读 raw.githubusercontent.com/WWRJ3321/IRIDIS/main/docs/remote.json（公告：id / 多语言 title、body / https url / minVersion / maxVersion / until），跟自动检查更新同一开关、24 小时一次；404 / 坏 JSON 静默；只显示文字，不下发代码。仓库加 docs/remote.json（空列表）。不做代码热修复。
+- 二维语义控制板：data/SemanticPad.kt（三点分段线性：x 温度 0.2/0.7/1.3、Top-P 0.80/0.95/1.00、Top-K 20/40/100、Min-P 0.10/0.05/0.01；y 重复惩罚 1.00/1.10/1.30、窗口 32/64/256、Presence 0/0/0.6），中心 = 默认；落点吸到温度 / 重复惩罚刻度，invert 精确反算，不在曲线上 = 自定义。界面 SemanticPadCard 放在 设置 › 生成 与单模型参数页（按引擎支持项 Mask 只写支持的覆盖）。频率惩罚不在板上。
+- 主页顶栏三区：HomeLayout.Zone（START / CENTER / END，中区只给顶栏）；没用中区时仍编码 v2，用了写 v3「左/中/右」；v2 读回中区为空。主页 TopBarZones 与布局页 TopEditRow / FitRow3 共用 TopZones（中区正中、不压右区，左区拿中区左边剩余）；拖动按最近区落位，中区空时拖动中显示虚线占位格。
+- 聊天文件管理：data/ChatFiles.kt 收集消息（含旧版本、版本分支）附件、智能体步骤图片、write_file / edit_file / move_file 目标、回复里 Markdown 本地图片；ChatFilesSheet（☰ 下拉新增 Kind.CHAT_FILES）按图片 / 音视频 / 文档 / 工作区分组，预览（图片、文本在 App 内，其余 ACTION_VIEW）、分享、删除（ConfirmDialog）；shared_paths 加 files-path attachments/ workspace/。只读现有存储，不改聊天记录格式。
+- 新手引导：TourId 加 COMPOSER_TOOLS / SOLAR / SEMANTIC_PAD / CHAT_FILES / APP_UPDATE，TourScreen 加 ABOUT；AppSettings.tour370Done（tour370_done）；TourLogic.mode：没看过 → 完整，看过旧的 → 只补 NEW_370 一次；「此次更新」等补看结束后再弹。
+- 发热设置（RJ 12-16）：性能与资源只留「限速温度」「终止温度」两根滑块（CompactTempRow，标题 + 值 + 状态一行，滑块紧跟），最右端 = 无限制 = 存 0（ThermalSlider），存储不变所以老设置自动迁移。删除「过热暂停」：CoolDown.kt、AppSettings.coolPauseC / coolStopNow、EngineManager 的 awaitCool / 立即停止 / 接近上限缩短输出与降思考档、ChatViewModelReply 的思考预算收紧、cool267_* 文案（六语）；性能浮窗温度改按限速温度标色（PerfTone 差 2°C 内橙）。
+- 测试：新增 v37/V3070001Test；V267Test 去掉 CoolDown 用例；V3050201 / V3050601 / V3050701 胶囊多一行；V3060701/2/3 release 断言改按 find("3.6.7")；v32 / v35 / V320Zonos 的版本正则放宽到 3.7。
+- 3070002（RJ 12-17 真机反馈「太乱」）：SemanticPadCard 只留标题 + 板，删参数格子 / 底部说明 / 「拖一下调 N 项」胶囊（b370_pad_values / hint / badge 六语删除）；板高 = 宽 × 0.65（PAD_HEIGHT_RATIO），去掉四分之一虚线网格，十字中线 alpha 0.22，轴标签 11sp textTertiary 70%；自定义 = 空心实线圆点 + 标题右侧小灰字「自定义」。设置 › 生成 去掉卡片上方重复的分组标题「语义控制板」（改 GroupGap），它滚到浮动顶栏下时会从返回键右侧露出「…控制板」。测试 v37/V3070002Test。
+- 3070003（RJ 12-17「看不到参数」，取第一包与第二包中间）：板下两行 13sp 次要色小字读数（无格子 / 胶囊底）——横轴「温度 · Top-P · Top-K · Min-P」、竖轴「重复惩罚 · 窗口 · Presence」，行首更淡的小标签（发散度 / 防重复，一行放不下时省掉），窄屏按项换行不截断；拖动时实时变（不等设置写回），与默认（板中心）不同的数字用主题色，拖动中动到的那行稍加深；自定义显示实际生效值；单模型页只列引擎支持的项。纯函数 SemanticPad.readout / movedRows。新文案 b370_pad_k_temp / k_repeat / k_window / row_x / row_y 六语；b370_n7 改为白话。测试 v37/V3070003Test。
+
+## 3.6.7
+
+- 接云端模型（API）时思考按钮能用了：点一下开关思考，长按选深浅。DeepSeek、硅基流动、OpenRouter、智谱等常见服务都按各自的方式打开，思考过程照常折叠显示；服务不支持时会自动按普通方式回答。
+- 通知栏里悬浮窗、模型下载的小图标换成了和其他通知一样的新 IRIDIS 标志。
+- 长按 ☰ 展开的小胶囊更省电，动起来更顺。
+- 主页背景换成了会慢慢转动的黑白方块太阳系（替代原来的游鱼），聊天页也有淡淡的一层，默认打开；不想要可以在 设置 › 外观 里关掉。
+
+### 3.6.7 第 2 包（3060702）
+
+- RJ 12-16：游鱼背景在手机上不动。原因：HomeFish 的帧循环挂在 LocalDecorativeMotion 上（= 页面在前台 && 没在生成 && 系统没开省电 && 视觉效果≠省电 && 系统没「移除动画」），任一不满足时画完首帧就 break，整个静止；RJ 12-16 确认他手机是开了系统省电模式（常顺带把动画缩放设为 0）。
+- 新增 ui/components/HomeSolar.kt（SolarSystem 纯几何 + Clock 帧时钟）取代 HomeFish：同样 6dp 方块点阵、只用灰阶（深色 #E6E6E6 / 浅色 #1E1E1E × 低透明度）。太阳半径 3.4 格、4.5 秒脉动、边缘方块闪；5 颗行星（16 / 26 / 40 / 62 / 96 秒一圈），第 3 颗带卫星（5 秒），第 5 颗带环；轨道斜看（纵横比 0.46）淡灰虚点（预计算、贴格）；轨道外 42 颗星闪烁。角度 = 起始角 + 2π × (累计帧时长 mod 周期)，按整数纳秒取模；时间状态只在 Canvas 绘制阶段读。只在 Lifecycle < STARTED 或离开主页时暂停（回来接着转）；LocalDecorativeMotion=false（省电模式 / 动画缩放 0 / 视觉效果=省电 / 生成中）时降到 15 fps，不停；主页 30 fps；聊天页（有消息）同一层留在消息列表下面，透明度 × 0.4、20 fps，独立 graphicsLayer；主页 ↔ 聊天页浓度用 SolarSystem.Fade 按帧时间缓入缓出 700ms 过渡（中途反向从当前值接着走；省电 / 动画缩放 0 下也渐变），帧循环不因进出对话重启，行星位置连续；不用 Compose 无限过渡 / animate（缩放 0 时跳终值），全由 withFrameNanos 帧时间计算。
+- 设置：homeFish（默认关）→ homeSolar（默认开，新键，老存档读成开）；文案 b363_fish / b363_fish_sub 删除，新增 b367_solar / b367_solar_sub / b367_n4；b367_n3 去掉游鱼字样。删除 HomeFish.kt。
+- 测试：新增 V3060702Test；V3060301Test 游鱼几何改查太阳系接线；V3060701Test 去掉游鱼逐点对比、更新说明条数 3 → 4。
+
+### 3.6.7 第 1 包（3060701）
+
+- GitHub #34（2233zvvf 12-13「在线 api 开不了思考模式」）：RemoteEngine 原来报 supportsThinking = false（按钮置灰），请求体也不带任何思考参数。新增 RemoteThinking（RemoteApi.kt）：按 baseUrl 域名选写法——DeepSeek `thinking{type}` + `reasoning_effort` low/high/max；智谱 / 火山方舟 / Z.ai `thinking{type}`；硅基流动 / 百炼 / 魔搭 `enable_thinking` + `thinking_budget`；OpenRouter `reasoning{enabled,effort}`；OpenAI 开着才带 `reasoning_effort`；Gemini `reasoning_effort`（关 = none）；其他 `enable_thinking` + `chat_template_kwargs.enable_thinking`（选了档位加 `reasoning_effort`）。400 / 422 时去掉思考参数重发一次，并按「供应商 / 模型」记住本次运行内不再带。ModelDetails.thinkEffort = "remote"：档位原样传服务端，本机不按 token 截断思考，手机发热不降云端档位。
+- 通知小图标：FloatingService 原用彩色 ic_iris_mark，DownloadNotifier 用系统下载图标，统一改成白色 ic_stat_iris（悬浮球本身仍用 ic_iris_mark）。
+- 审查遗留：HomeFish 每走一步预算分段（起点 / 方向 / 长度 / 累计长度）和外框，density 先按外框、再按段外框跳过（结果与逐段全算一致，单测逐点对比），画格只扫外框；MenuCapsule 展开动画不再每帧重组——显示与否用 derivedStateOf，位置 / 尺寸放到 offset / layout 阶段，圆角用随动画取值的 Shape。
+- 删除没有引用的代码与文案：ComposerPillStyle.speedBackground / speedContent / SPEED_MID_MIX / MIN_WIDTH_DP / H_PADDING_DP、SettingsScreens.hueMatrix 与 THEME / DELETE_ALL、AgentText.LOCATION_NOTE、AgentPrompt.ASK_FIRST（已由 Prompts 提供）、MenuCapsule.START_SCALE_X / Y、AttachTrayStyle.DRAG_DP 与未用的 dragPx；字符串 b365_n1、b365_n2、chat_92a62b、settings_9efdd4、settings_37200b、settings_4566dc、agent_6b1d8b（六语）。
+- 测试：新增 V3060701Test；V3060601Test 收紧 read_file 断言；V3050201Test 去掉 START_SCALE_Y；V320GridTest 速度配色一条改查「已删」；V3060301Test 胶囊源码检查跟变量改名。
+
+## 3.6.6
+
+- 智能体改文件不用整篇重写了：可以只改其中一段，或在某一行前插入几行，大文件也不容易写坏；还能先看工作区文件夹里有哪些文件再动手。
+- 云端模型的上下文不再跟本地模型一样小：默认 64K，可以在模型设置里调到最多 512K；智能体读文件、网页时一次能看到的内容也跟着窗口变大。
+
+## 3.6.5
+
+- 输入框换了新样子：打字区在上，＋、智能体、思考、技能做成一排圆按钮放在下面，打开的变蓝。长按思考选深浅，点 ＋ 打开拍照、相册、文件。想用旧的，在「外观」里打开「经典输入框」。
+- 思考按钮：长按出来的档位条最前面多了「关」；开着时灯泡的光芒按档位变多，低一道、中三道、高五道。主页布局页的预览也换成新输入框的样子，拖动圆按钮就能换顺序。
+- 语音出字效果更柔和：乱码换得慢了，新字由一团小点聚拢成形，再从模糊变清晰。
+
 ## 3.6.4
 
 - 可以发视频了：画面按时间先后抽几张给能识图的模型看；声音模型听得见就直接听，听不见就先转成文字。

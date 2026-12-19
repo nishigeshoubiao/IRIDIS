@@ -1,0 +1,61 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFullDebugBuild UP-TO-DATE
+> Task :app:mergeFullDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateFullDebugBuildConfig UP-TO-DATE
+> Task :app:checkFullDebugAarMetadata UP-TO-DATE
+> Task :app:generateFullDebugResValues UP-TO-DATE
+> Task :app:mapFullDebugSourceSetPaths
+> Task :app:generateFullDebugResources
+> Task :app:createFullDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksFullDebug UP-TO-DATE
+> Task :app:processFullDebugMainManifest UP-TO-DATE
+> Task :app:processFullDebugManifest UP-TO-DATE
+> Task :app:processFullDebugManifestForPackage UP-TO-DATE
+> Task :app:javaPreCompileFullDebug UP-TO-DATE
+> Task :app:mergeFullDebugShaders UP-TO-DATE
+> Task :app:compileFullDebugShaders NO-SOURCE
+> Task :app:generateFullDebugAssets UP-TO-DATE
+> Task :app:mergeFullDebugResources
+> Task :app:mergeFullDebugAssets UP-TO-DATE
+> Task :app:packageFullDebugResources
+> Task :app:compressFullDebugAssets UP-TO-DATE
+> Task :app:parseFullDebugLocalResources
+> Task :app:checkFullDebugDuplicateClasses UP-TO-DATE
+> Task :app:desugarFullDebugFileDependencies UP-TO-DATE
+> Task :app:mergeExtDexFullDebug UP-TO-DATE
+> Task :app:mergeLibDexFullDebug UP-TO-DATE
+> Task :app:preFullReleaseBuild UP-TO-DATE
+> Task :app:processFullDebugResources
+> Task :app:configureCMakeRelease[arm64-v8a]-2
+> Task :app:buildCMakeRelease[arm64-v8a]-2
+> Task :app:mergeFullDebugJniLibFolders UP-TO-DATE
+> Task :app:mergeFullDebugNativeLibs UP-TO-DATE
+> Task :app:stripFullDebugDebugSymbols UP-TO-DATE
+> Task :app:validateSigningFullDebug UP-TO-DATE
+> Task :app:writeFullDebugAppMetadata UP-TO-DATE
+> Task :app:writeFullDebugSigningConfigVersions UP-TO-DATE
+> Task :app:compileFullDebugKotlin
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/markdown/GenuiBlock.kt:305:9 'var databaseEnabled: Boolean' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:379:40 Unnecessary safe call on a non-null receiver of type 'GenieXSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:385:70 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:396:17 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:396:35 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:399:27 Unnecessary safe call on a non-null receiver of type 'NpuSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:400:30 Unnecessary safe call on a non-null receiver of type 'GenieXSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:402:21 Condition is always 'true'.
+
+> Task :app:compileFullDebugJavaWithJavac
+> Task :app:dexBuilderFullDebug
+> Task :app:mergeFullDebugGlobalSynthetics UP-TO-DATE
+> Task :app:processFullDebugJavaRes
+> Task :app:mergeFullDebugJavaResource
+> Task :app:mergeProjectDexFullDebug
+> Task :app:packageFullDebug
+> Task :app:createFullDebugApkListingFileRedirect
+> Task :app:assembleFullDebug
+
+BUILD SUCCESSFUL in 4m 50s
+39 actionable tasks: 16 executed, 23 up-to-date

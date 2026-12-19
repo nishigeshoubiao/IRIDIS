@@ -23,7 +23,6 @@ import com.iris.localai.engine.EngineState
 import com.iris.localai.engine.NpuState
 import com.iris.localai.engine.NpuSupport
 import com.iris.localai.engine.llama.LlamaHtpRuntime
-import com.iris.localai.engine.resources.CoolDown
 import com.iris.localai.engine.resources.LiveResourcePolicy
 import com.iris.localai.engine.resources.ResourceTier
 import com.iris.localai.engine.resources.ThermalCutoff
@@ -164,9 +163,7 @@ object SettingsText {
     val PERFORMANCE: String get() = I18n.s(R.string.settings_3969dc)
     val VOICE: String get() = I18n.s(R.string.settings_078b04)
     val API_OFF: String get() = I18n.s(R.string.settings_21d98a)
-    val THEME: String get() = I18n.s(R.string.settings_37200b)
     val APPEARANCE: String get() = I18n.s(R.string.settings_b4c216)
-    val DELETE_ALL: String get() = I18n.s(R.string.settings_4566dc)
     /** 设置 › 存储空间. */
     val STORAGE: String get() = I18n.s(R.string.settings_7c3347)
     val DIAGNOSTICS: String get() = I18n.s(R.string.settings_2f5693)
@@ -463,6 +460,13 @@ fun GenerationPage(vm: SettingsViewModel, onBack: () -> Unit) {
                 ) { v -> vm.update { it.copy(thinkingBudget = (v / 256).toInt() * 256) } }
             }
 
+            // 3.7.0 二维语义控制板：一次拖动联动温度 / Top-P / Top-K / Min-P / 重复惩罚 / 惩罚窗口 / Presence；逐项滑块在下面（多数在「高级」里）
+            // 3.7.0 第二包：卡片自己有标题，这里不再加同名分组标题（滚到顶栏下面会从返回键旁露出「…控制板」）
+            GroupGap()
+            SettingsGroup(Modifier.tourTarget(TourId.SEMANTIC_PAD)) {
+                SemanticPadCard(com.iris.localai.data.SemanticPad.of(s), onChange = { p -> vm.update { com.iris.localai.data.SemanticPad.apply(it, p) } })
+            }
+
             SectionTitle(I18n.s(R.string.settings_74de60))
             SettingsGroup {
                 SliderRow(I18n.s(R.string.settings_fa7b28), TokenLimit.toSlider(s.maxNewTokens, 8192, 256), 256f..8448f, TokenLimit.label(s.maxNewTokens, " tokens"), subtitle = SettingsText.MAX_NEW) { v -> vm.update { it.copy(maxNewTokens = TokenLimit.fromSlider(v, 8192, 256)) } }
@@ -642,54 +646,31 @@ fun PerformancePage(vm: SettingsViewModel, onBack: () -> Unit, onOpen: (Settings
                 Divider()
                 val thermal by ThermalGovernor.status.collectAsStateWithLifecycle()
                 val nowText = if (thermal.tempC.isNaN()) I18n.s(R.string.settings_80ef0f) else I18n.s(R.string.settings_137d5c, Math.round(thermal.tempC * 10) / 10.0)
-                SwitchRow(
-                    I18n.s(R.string.settings_3bee9a), s.thermalLimitC > 0, icon = IrisIcons.Gauge,
-                    subtitle = if (s.thermalLimitC == 0) I18n.s(R.string.settings_9f3765, nowText)
+                // 3.7.0（RJ 12-16 定）：发热只留两根滑块，没有开关，拉到最右端 = 「无限制」（= 关，存 0）。
+                // 存的值不变：原来关着的本来就是 0 → 显示在最右端；开着的保留原温度（ThermalSlider）。「过热暂停」整套删掉。
+                val TG = com.iris.localai.engine.resources.ThermalGovernor
+                val TC = ThermalCutoff
+                val TS = com.iris.localai.data.ThermalSlider
+                // ① 限速温度：到点降速（原温度限速）
+                CompactTempRow(
+                    I18n.s(R.string.settings_d31153),
+                    value = if (TS.unlimited(s.thermalLimitC)) I18n.s(R.string.b370_unlimited) else "${s.thermalLimitC}°C",
+                    subtitle = if (TS.unlimited(s.thermalLimitC)) I18n.s(R.string.b370_limit_off, nowText)
                     else if (thermal.throttling) I18n.s(R.string.settings_b8b90f, nowText, thermal.capTps)
-                    else I18n.s(R.string.settings_f1bd75, nowText),
-                ) { on -> vm.update { it.copy(thermalLimitC = if (on) 42 else 0) } }
-                Fold(s.thermalLimitC > 0) {
-                    SliderRow(
-                        I18n.s(R.string.settings_d31153), s.thermalLimitC.toFloat(), 35f..50f, "${s.thermalLimitC}°C",
-                        subtitle = I18n.s(R.string.settings_d3af4c),
-                        steps = 14,
-                    ) { v -> vm.update { it.copy(thermalLimitC = v.toInt().coerceIn(35, 50)) } }
-                }
+                    else I18n.s(R.string.b370_limit_on, nowText, s.thermalLimitC),
+                    position = TS.position(s.thermalLimitC, TG.MIN_C, TG.MAX_C),
+                    range = TS.range(TG.MIN_C, TG.MAX_C), steps = TS.steps(TG.MIN_C, TG.MAX_C),
+                ) { v -> vm.update { it.copy(thermalLimitC = TS.value(v, TG.MIN_C, TG.MAX_C)) } }
                 Divider()
-                // 过热暂停：到上限说完这条再暂停，降 3°C 自动继续；接近上限时少算。不降速。
-                SwitchRow(
-                    I18n.s(R.string.cool267_title), s.coolPauseC > 0, icon = IrisIcons.Gauge,
-                    subtitle = if (s.coolPauseC == 0) I18n.s(R.string.cool267_off)
-                    else I18n.s(R.string.cool267_on, s.coolPauseC, s.coolPauseC - CoolDown.HYST_C.toInt()),
-                ) { on -> vm.update { it.copy(coolPauseC = if (on) CoolDown.DEFAULT_C else 0) } }
-                Fold(s.coolPauseC > 0) {
-                    Column {
-                        SliderRow(
-                            I18n.s(R.string.cool267_limit), s.coolPauseC.toFloat(),
-                            CoolDown.MIN_C.toFloat()..com.iris.localai.engine.resources.CoolDown.MAX_C.toFloat(),
-                            "${s.coolPauseC}°C",
-                            subtitle = I18n.s(R.string.cool267_note),
-                            steps = CoolDown.MAX_C - CoolDown.MIN_C - 1,
-                        ) { v -> vm.update { it.copy(coolPauseC = CoolDown.sanitize(kotlin.math.round(v).toInt())) } }
-                        SwitchRow(I18n.s(R.string.cool267_stop), s.coolStopNow, subtitle = I18n.s(R.string.cool267_stop_sub)) { on -> vm.update { it.copy(coolStopNow = on) } }
-                    }
-                }
-                Divider()
-                // 终止温度 — hard stop + unload everything (no auto reload).
-                SwitchRow(
-                    I18n.s(R.string.settings_6f5c6c), s.thermalCutoffC > 0, icon = IrisIcons.Power,
-                    subtitle = if (s.thermalCutoffC == 0) I18n.s(R.string.settings_e5ffc0, nowText)
-                    else I18n.s(R.string.settings_a5ae10, s.thermalCutoffC),
-                ) { on -> vm.update { it.copy(thermalCutoffC = if (on) ThermalCutoff.DEFAULT_C else 0) } }
-                Fold(s.thermalCutoffC > 0) {
-                    SliderRow(
-                        I18n.s(R.string.settings_82a989), s.thermalCutoffC.toFloat(),
-                        ThermalCutoff.MIN_C.toFloat()..com.iris.localai.engine.resources.ThermalCutoff.MAX_C.toFloat(),
-                        "${s.thermalCutoffC}°C",
-                        subtitle = I18n.s(R.string.settings_153dc8),
-                        steps = ThermalCutoff.MAX_C - ThermalCutoff.MIN_C - 1,
-                    ) { v -> vm.update { it.copy(thermalCutoffC = ThermalCutoff.sanitize(kotlin.math.round(v).toInt())) } }
-                }
+                // ② 终止温度：到点立刻停止并卸载所有模型，要手动重新加载（原终止温度）
+                CompactTempRow(
+                    I18n.s(R.string.settings_6f5c6c),
+                    value = if (TS.unlimited(s.thermalCutoffC)) I18n.s(R.string.b370_unlimited) else "${s.thermalCutoffC}°C",
+                    subtitle = if (TS.unlimited(s.thermalCutoffC)) I18n.s(R.string.b370_cutoff_off, nowText)
+                    else I18n.s(R.string.b370_cutoff_on, nowText, s.thermalCutoffC),
+                    position = TS.position(s.thermalCutoffC, TC.MIN_C, TC.MAX_C),
+                    range = TS.range(TC.MIN_C, TC.MAX_C), steps = TS.steps(TC.MIN_C, TC.MAX_C),
+                ) { v -> vm.update { it.copy(thermalCutoffC = TS.value(v, TC.MIN_C, TC.MAX_C)) } }
                 Divider()
                 SwitchRow(I18n.s(R.string.settings_3ffddc), s.keepScreenOn, icon = Icons.Outlined.ScreenLockPortrait) { on -> vm.update { it.copy(keepScreenOn = on) } }
                 Divider()
@@ -990,18 +971,6 @@ object AboutFlow {
     }
 }
 
-/** 色相旋转矩阵（[deg] 度），给彩蛋的光斑变色。 */
-private fun hueMatrix(deg: Float): androidx.compose.ui.graphics.ColorMatrix {
-    val r = Math.toRadians(deg.toDouble()); val cos = Math.cos(r).toFloat(); val sin = Math.sin(r).toFloat()
-    val lr = 0.213f; val lg = 0.715f; val lb = 0.072f
-    return androidx.compose.ui.graphics.ColorMatrix(floatArrayOf(
-        lr + cos * (1 - lr) + sin * (-lr), lg + cos * (-lg) + sin * (-lg), lb + cos * (-lb) + sin * (1 - lb), 0f, 0f,
-        lr + cos * (-lr) + sin * 0.143f, lg + cos * (1 - lg) + sin * 0.140f, lb + cos * (-lb) + sin * (-0.283f), 0f, 0f,
-        lr + cos * (-lr) + sin * (-(1 - lr)), lg + cos * (-lg) + sin * lg, lb + cos * (1 - lb) + sin * lb, 0f, 0f,
-        0f, 0f, 0f, 1f, 0f,
-    ))
-}
-
 /** every bundled / downloadable third-party component with its license. */
 internal val OPEN_SOURCE = listOf(
     "llama.cpp" to I18n.s(R.string.settings_bdd372),
@@ -1235,7 +1204,7 @@ private fun RuntimeRack(vm: SettingsViewModel, onOpen: (SettingsPage) -> Unit) {
             listOf(e.details.activeBackend.label, "${(e.details.contextLength / 1024).coerceAtLeast(1)}K", ResourceTier.of(s.resourceTier).label)
         }.orEmpty(),
         agentMode = ag.agentMode, agentRunning = live.agentRunning, tool = live.tool, toolGroup = live.toolGroup, stepsDone = live.stepsDone,
-        webOn = ag.isEnabled(WebSearchTool) || ag.isEnabled(WebFetchTool),
+        webOn = ag.isEnabled(com.iris.localai.agent.tools.WebTool),
         voicePacks = packs.values.count { it == PackState.Installed }, voiceActive = live.voiceActive,
         apiRunning = api.running, apiPort = api.port, apiError = api.error,
         memoryOn = mem.enabled,
@@ -1393,10 +1362,27 @@ fun AppearancePage(vm: SettingsViewModel, onBack: () -> Unit) {
                 ) { on -> vm.update { it.copy(dynamicBlend = on) } }
                 Divider()
                 SwitchRow(
-                    I18n.s(R.string.b363_fish), s.homeFish, enabled = !s.solidBackground,
-                    subtitle = I18n.s(R.string.b363_fish_sub),
+                    I18n.s(R.string.b367_solar), s.homeSolar, enabled = !s.solidBackground,
+                    subtitle = I18n.s(R.string.b367_solar_sub),
                     icon = IrisIcons.Blend,
-                ) { on -> vm.update { it.copy(homeFish = on) } }
+                ) { on -> vm.update { it.copy(homeSolar = on) } }
+                // 3.6.7 第 3 包：主页长按拖过位置才可点；点了回到对准 LOGO
+                Fold(s.homeSolar && !s.solidBackground) { androidx.compose.foundation.layout.Column {
+                    Divider()
+                    SettingsRow(
+                        I18n.s(R.string.b367_solar_reset),
+                        subtitle = I18n.s(R.string.b367_solar_reset_sub),
+                        icon = IrisIcons.Blend,
+                        enabled = s.solarOffsetY >= 0f,
+                        onClick = { vm.update { it.copy(solarOffsetY = -1f) } },
+                    )
+                } }
+                Divider()
+                SwitchRow(
+                    I18n.s(R.string.b365_classic), s.classicComposer,
+                    subtitle = I18n.s(R.string.b365_classic_sub),
+                    icon = IrisIcons.Blend,
+                ) { on -> vm.update { it.copy(classicComposer = on) } }
                 Divider()
                 SettingsRow(
                     I18n.s(R.string.settings_ac429c),
@@ -1557,4 +1543,37 @@ private fun VisionQualityRow(vm: SettingsViewModel, current: Int) {
         { i -> vm.setVisionSide(options[i].side) },
         subtitle = I18n.s(R.string.settings_f81386),
     )
+}
+
+/**
+ * 3.7.0：扁一点的温度滑块行——标题 + 当前值一行、状态说明一行，滑块紧跟其下，上下间距比 [SliderRow] 小。
+ * 滑块最右端由调用方定义为「无限制」。
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun CompactTempRow(
+    title: String, value: String, subtitle: String,
+    position: Float, range: ClosedFloatingPointRange<Float>, steps: Int,
+    onChange: (Float) -> Unit,
+) {
+    val c = Iris.colors
+    Column(Modifier.fillMaxWidth().padding(start = IrisDimens.rowPadding, end = IrisDimens.rowPadding, top = IrisDimens.space8, bottom = 0.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = IrisType.row, color = c.text, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(IrisDimens.space12))
+            Text(value, style = IrisType.secondary.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = c.textSecondary)
+        }
+        Text(subtitle, style = IrisType.rowSummary, color = c.textTertiary, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+        androidx.compose.material3.Slider(
+            value = position.coerceIn(range), onValueChange = onChange, valueRange = range, steps = steps,
+            colors = androidx.compose.material3.SliderDefaults.colors(
+                thumbColor = c.accent, activeTrackColor = c.accent, inactiveTrackColor = c.surfaceVariant,
+                activeTickColor = androidx.compose.ui.graphics.Color.Transparent, inactiveTickColor = androidx.compose.ui.graphics.Color.Transparent,
+            ),
+            interactionSource = interaction,
+            thumb = { com.iris.localai.ui.components.SliderKnob(interaction) },
+            modifier = Modifier.height(36.dp),
+        )
+    }
 }

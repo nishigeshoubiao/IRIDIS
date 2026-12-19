@@ -1,0 +1,6 @@
+ninja: Entering directory `build-native-htp'
+[0/1] Re-running CMake...
+/bin/sh: 1: /tmp/cmake-pip/cmake/data/bin/cmake: not found
+FAILED: build.ninja 
+/tmp/cmake-pip/cmake/data/bin/cmake --regenerate-during-build -S/home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/cpp -B/home/user/Doubao/chats/38434502590628610/IRIDIS/build-native-htp
+ninja: error: rebuilding 'build.ninja': subcommand failed

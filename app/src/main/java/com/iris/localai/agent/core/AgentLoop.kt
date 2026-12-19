@@ -60,8 +60,6 @@ object AgentPrompt {
         val n = modelName.orEmpty().lowercase()
         return if (QWEN_HINTS.any { n.contains(it) }) CallStyle.QWEN else CallStyle.FENCE
     }
-    /** the 先问清楚 rule (one line; only when the switch is on). */
-    const val ASK_FIRST = "- Task or image request missing key details (what, style, size, which file…)? Ask 1–2 short questions first and wait; don't guess. Clear requests: just do it."
 
     private val QWEN_HINTS = listOf("qwen", "agents-a1", "agents_a1", "hermes", "qwq", "minicpm4", "internlm3")
 
@@ -90,6 +88,8 @@ object AgentPrompt {
         memory: String = "",
         /** 先问清楚: vague task / image request → ask 1–2 short questions first. */
         askFirst: Boolean = false,
+        /** 3.7.1 第二包：今天（日期、星期、时区；不含钟点，一天内逐字不变，不影响 KV 缓存）。null = 不写。 */
+        today: java.time.ZonedDateTime? = java.time.ZonedDateTime.now(),
     ): String = buildString {
         // fixed tool order whatever the caller passes (byte-identical prefix for the KV cache).
         val tools = tools.distinct().sortedBy { t -> TOOL_ORDER.indexOf(t.name).let { if (it < 0) Int.MAX_VALUE else it } }
@@ -105,18 +105,16 @@ object AgentPrompt {
 
         append("# Tool calls\n")
         append("Call a tool with ONLY this, then stop and wait:\n")
-        if (style == CallStyle.QWEN) {
-            // placeholder example — small models copied the old read_file("notes/todo.md") literally.
-            append("<tool_call>\n{\"name\": \"工具名\", \"arguments\": {\"参数\": \"值\"}}\n</tool_call>\n")
-        } else {
-            append("```tool\n{\"tool\": \"工具名\", \"args\": {\"参数\": \"值\"}}\n```\n")
-        }
-        append("- 不要照抄示例。\n")
+        // 3.7.1：示例用真实工具名和真实参数（实测 2B 会照抄「工具名 / 参数」占位，照抄真实调用至少能跑）
+        val ex = example(tools)
+        append(callBlock(ex.first, ex.second, style)).append('\n')
         append("- One call per reply, valid JSON. Results come in <tool_response>; never write one.\n")
         append("- Only the names below; asked about tools, reply in words.\n")
-        append("- 正文里写「我将调用/请稍等/正在搜索」不算调用：需要工具时必须直接输出上面的 tool 代码块并停止。\n")
+        // 3.7.1 第二包（RJ 12-17 22:24：只说「你好」也去读工作区文件）：示例旁边放一条不调用的反例
+        append("- No tool needed: just answer, e.g. 你好 → 你好！有什么可以帮你？\n")
+        append("- 正文里写「我将调用/请稍等/正在搜索/正在定位/接下来我将…」不算调用：需要工具时必须直接输出上面的 tool 代码块并停止；不能只写一句「请稍等」就结束。\n")
         append("- 绝不编造工具结果或链接（如 example.com）；只有 <tool_response> 里的内容才是真实结果。\n")
-        append("- 工具失败时不要连续重试同一个工具（尤其 rate limit、配额限制、Invalid arguments、路径/参数错误）：立即换另一个可用工具，或直接按已有信息回答；例外：browser 找不到元素、点空了、没点中输入框只是页面没到位，不算真失败——先 browser(action=read) 看最新元素编号、换文字或按截图 x,y 坐标多试几次，不要就此放弃。MCP 限流/报错时优先改用内置 web_search / image_search。\n\n")
+        append("- 工具失败时不要连续重试同一个工具（尤其 rate limit、配额限制、Invalid arguments、路径/参数错误）：立即换另一个可用工具，或直接按已有信息回答；例外：browser 找不到元素、点空了、没点中输入框只是页面没到位，不算真失败——先 browser(action=read) 看最新元素编号、换文字或按截图 x,y 坐标多试几次，不要就此放弃。MCP 限流/报错时优先改用内置 web / image_search。\n\n")
 
         if (tools.isNotEmpty()) {
             // grouped, one shared hint per group. Group order and tool order are fixed
@@ -139,21 +137,25 @@ object AgentPrompt {
                 append("## ").append(ToolGroup.OTHER.title).append('\n')
                 plain.sortedBy { it.group.ordinal }.forEach { append(it.promptLine).append('\n') }
             }
-            if (tools.any { it.name == "web_search" }) {
+            val webOn = tools.any { it.name == WebTool.name || it.name == "web_search" }
+            if (webOn) {
                 append("- 问「最新/今天/发布/价格/版本」：搜索词必须带当前年月（如 2026年12月）；先看每条结果的发布日期，若没提到最新版本或日期很旧，必须换更具体的关键词（具体版本号/官网 release notes + 当前年月）再搜，严禁拿旧页面当「最新」。\n")
             }
-            if (tools.any { it.name == "web_search" }) {
-                append("- 工具选择：用户说「搜/查/搜索一下/找一下/看看」某样东西，或问新闻、价格、版本、天气、人物、作品、地点、概念、常识等任何外部信息：一律用 web_search 搜网页（问最新/新闻加 news=true），禁止用 search_local 查这些。search_local 只查用户自己的本机资料（工作区文件、知识库、之前的聊天记录），只有用户明确说「在我发给你的文件/知识库/之前聊过的记录里找」或找本地文件时才用。search_local 没找到就立刻改用 web_search，不要换关键词反复搜本地；search_local 搜到的旧聊天内容也不能当作网上的最新信息。\n")
+            if (webOn) {
+                append("- 工具选择：用户说「搜/查/搜索一下/找一下/看看」某样东西，或问新闻、价格、版本、天气、人物、作品、地点、概念、常识等任何外部信息：一律用 web 联网搜网页或读那页，禁止用 list 查这些。list 只查用户自己的工作区文件和 config/，只有用户明确说「在我发给你的文件/之前聊过的记录里找」或找本地文件时才用；list 没找到就立刻改用 web，不要换关键词反复搜本地；list 搜到的旧记录也不能当作网上的最新信息。\n")
             }
-            if (tools.any { it.name == "web_search" || it.name == SkillTool.name }) {
-                append("- 遇到看不懂的网络梗/黑话/缩写/游戏术语（如「路边」「五连跳」）：不要直接反问用户；先结合上下文理解，可先 skill(name=\"懂梗助手\") 查常见梗词典，并用 web_search 搜「词 + 什么梗/什么意思/游戏名」核实。解释梗最多 1~2 句，然后必须直接回答用户真正的问题（问比较/评价/是不是，就给出明确结论），不能只解释梗就结束。\n")
+            if (webOn || tools.any { it.name == SkillTool.name }) {
+                append("- 遇到看不懂的网络梗/黑话/缩写/游戏术语（如「路边」「五连跳」）：不要直接反问用户；先结合上下文理解，可先 skill(name=\"懂梗助手\") 查常见梗词典，并用 web 搜「词 + 什么梗/什么意思/游戏名」核实。解释梗最多 1~2 句，然后必须直接回答用户真正的问题（问比较/评价/是不是，就给出明确结论），不能只解释梗就结束。\n")
             }
-            if (tools.any { it.name == "image_search" || it.name == "web_search" }) {
+            if (tools.any { it.name == "browser" }) {
+                append("- 用 browser 找视频/文章：先 read，优先点快照里标了 [视频] 的链接；标了 [活动/广告/推广，不是视频] 或 [直播，不是视频] 的卡片不要点；点错进了活动页/广告页就直接 browser(action=back) 返回换一个，不要反问用户。\n")
+            }
+            if (tools.any { it.name == "image_search" } || webOn) {
                 append("- 用户发来图片只让你识别/提取/翻译图片上的文字（如「识别图片上面的英文」「翻译图里的字」）：直接读图回答，不要调用 image_search、web_search、firecrawl 或抓网页；image_search 用于反查图片内容本身（出处/作品/角色/人物/画师/同款/地点等）。\n")
             }
             if (tools.any { it.name == "image_search" }) {
                 append("- 用户发来图片并问出处、电影/电视剧/综艺/动漫/漫画、明星/演员/歌手/人物、画师/画手/插画师/作者，或问这是什么/同款/哪里拍的等任何识图来源问题：第一步必须直接调用 image_search()（无参数，会上传本轮图片匹配 SauceNAO / trace.moe / ascii2d / IQDB / 百度识图，覆盖动漫、插画、画师、影视、明星等类型）；在它返回前不要调用 firecrawl_scrape、firecrawl_search、web_search、skill 或浏览器。\n")
-        append("- image_search 返回后若仍没有确定答案（置信度低、只有画面描述、候选不明确），必须再用内置 web_search 搜索 OCR 文字/水印/UP主名/画面主体描述 + 电影/动漫/演员/明星/画师 交叉核实（若 MCP 搜索失败/限流仍优先用内置 web_search，不要重复调用同一个失败 MCP）；电影/明星/演员类不要只凭画面猜。\n")
+        append("- image_search 返回后若仍没有确定答案（置信度低、只有画面描述、候选不明确），必须再用内置 web 搜索 OCR 文字/水印/UP主名/画面主体描述 + 电影/动漫/演员/明星/画师 交叉核实（若 MCP 搜索失败/限流仍优先用内置 web，不要重复调用同一个失败 MCP）；电影/明星/演员类不要只凭画面猜。\n")
             }
             if (tools.any { it.name == "generate_image" }) {
                 append("- 只有用户明确要求「生成/画/修改一张图片」时才调用 generate_image。用户只是让你写/改写/优化/翻译提示词（尤其视频提示词），或要求生成视频时：禁止调用 generate_image，也不要反复思考要不要画图，直接用文字输出提示词/回答。\n")
@@ -171,6 +173,9 @@ object AgentPrompt {
         } else {
             append("# Tools\nNo tools are enabled; answer in plain text.\n")
         }
+        // 3.7.1 第二包（RJ 12-17：「今日新闻」把几个月前的旧闻当今天的）：一行当前日期
+        today?.let { append('\n').append(todayLine(it)).append('\n') }
+        // 3.7.1 第二包：原 # Workspace 段与 Files 组说明重复，并进 ToolGroup.FILES.hint；文件名清单由 WorkspaceNotes 接在系统提示末尾
         if (planFirst && tools.any { it.name == PlanTool.name }) {
             append("\n# Plan mode\n- For a task with several steps: first call plan(action: set, steps: [...]), then show the plan in one short reply and ask the user to confirm. Start only after the user agrees.\n")
         }
@@ -201,6 +206,40 @@ object AgentPrompt {
         val m = cal.get(java.util.Calendar.MONTH) + 1
         val d = cal.get(java.util.Calendar.DAY_OF_MONTH)
         return "【时效校验｜当前 ${y}年${m}月${d}日】上面的搜索结果可能包含旧页面。回答「最新」前必须核对每条结果的发布日期；若没有本月/最新版本的信息，换具体版本号、官网 release notes 加上「${y}年${m}月」再搜一次，禁止把旧结果直接说成最新。"
+    }
+
+    /**
+     * 3.7.1：调用示例——第一个开着的工具配一组真实参数（list 在前：照抄也只是列一下工作区）。
+     * 没有对应的工具时用 list。纯函数。
+     */
+    fun example(tools: List<AgentTool>): Pair<String, String> {
+        val names = tools.map { it.name }.toSet()
+        return EXAMPLES.firstOrNull { it.first in names } ?: EXAMPLES.first()
+    }
+
+    /** (工具名, arguments 的 JSON)；按优先顺序。 */
+    val EXAMPLES: List<Pair<String, String>> = listOf(
+        "list" to "{\"path\": \".\"}",
+        "read" to "{\"path\": \"report.md\"}",
+        "web" to "{\"query\": \"今天的新闻\"}",
+        "plan" to "{\"action\": \"show\"}",
+        "skill" to "{\"name\": \"daily-news\"}",
+        "memory" to "{\"action\": \"add\", \"target\": \"user\", \"content\": \"喜欢喝咖啡\"}",
+        "generate_image" to "{\"prompt\": \"a cat on a sofa\"}",
+        "calculator" to "{\"expression\": \"12*7\"}",
+        "browser" to "{\"action\": \"open\", \"url\": \"https://www.bilibili.com\"}",
+    )
+
+    /** 一个调用块（Qwen 标签或 ```tool 围栏）。 */
+    fun callBlock(name: String, args: String, style: CallStyle): String =
+        if (style == CallStyle.QWEN) "<tool_call>\n{\"name\": \"$name\", \"arguments\": $args}\n</tool_call>"
+        else "```tool\n{\"tool\": \"$name\", \"args\": $args}\n```"
+
+    /** 「Today: 2026-12-17 Thursday, Asia/Hong_Kong (UTC+08:00)」。 */
+    fun todayLine(now: java.time.ZonedDateTime): String {
+        val off = now.offset.id.let { if (it == "Z") "+00:00" else it }
+        val day = now.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH)
+        return "Today: ${now.toLocalDate()} $day, ${now.zone.id} (UTC$off)"
     }
 
     const val MAX_SKILLS_LISTED = 12
@@ -250,8 +289,9 @@ fun retryHint(error: String): String =
     /** the model announced a tool call in prose but emitted none — nudge it to actually call. */
     fun promisedCallHint(suggest: String?, available: List<String>): String {
         val pick = if (suggest != null && suggest in available) "调用 $suggest" else "调用最合适的工具（可选：${available.take(18).joinToString()}）"
-        return "<tool_response>\nError: 你上一轮只在正文里说要用工具，没有真正发出工具调用，所以没有任何工具执行。" +
-            "不要编造任何结果或链接。现在立刻只输出一个 tool 代码块，${pick}，然后停止。如果确实没有合适工具，直接如实告诉用户工具不可用。\n</tool_response>"
+        val browserHint = if ("browser" in available) "若在操控浏览器，调用 browser（先 action=read 看当前页面）继续" else ""
+        return "<tool_response>\nError: 你上一轮只在正文里说要做（如「请稍等 / 正在定位」），没有真正发出工具调用，所以这一步什么也没有执行。" +
+            "不要编造结果、链接或「已完成」。现在立刻只输出一个 tool 代码块，${pick}${if (browserHint.isNotEmpty()) "（$browserHint）" else ""}，然后停止。如果确实做完了，就直接给最终结果；没有合适工具就如实说明。\n</tool_response>"
     }
 
     const val ANSWER_NOW = "(Your last reply was empty. Answer the user now in Chinese with what the tool results above show: key facts, dates, sources. No tool call; keep thinking short.)"
@@ -365,7 +405,7 @@ class AgentLoop(
         val failedRaw = ArrayList<String>()
         var retryStep: AgentStep? = null
         // the tolerant parser fallback recognises exactly the tools of this run.
-        ToolCallParser.knownTools = tools.map { it.name }.toSet()
+        ToolCallParser.knownTools = tools.map { it.name }.toSet() + LegacyCalls.NAMES
         while (true) {
             currentCoroutineContext().ensureActive()
             pendingNotes()?.takeIf { it.isNotBlank() }?.let { injectNote(msgs, it) }
@@ -407,7 +447,13 @@ class AgentLoop(
                     // 小模型经常只在正文里写「我将调用 image_search()/请稍等」却不真的发调用，下一轮就编造结果（example.com）。
                     // 识别这种「只承诺不调用」：推它真的发出调用，最多两次；仍不调用就如实报错，不展示编造内容。
                     val promiseTool = promisedTool(answer, tools.map { it.name })
-                    if (promiseTool != null || (steps.none { it.tool != FORMAT_ERROR } && looksLikePromise(answer))) {
+                    val hadRealStep = steps.any { it.tool != FORMAT_ERROR }
+                    // 3.7.56：以前只在「还没执行过任何工具」时才拦截「请稍等/我将调用」这类空承诺；已经做过几步后模型
+                    // 说「请稍等，我正在定位评论输入框」却不再发工具调用时，会被当成最终回答直接结束（用户看到思考结束了它还说要继续）。
+                    // 现在只要正文像「马上要做」的承诺，不管之前做过几步都推它真的发出调用，最多两次。
+                    val promise = promiseTool != null ||
+                        (if (hadRealStep) looksLikeStopPromise(answer) else looksLikePromise(answer))
+                    if (promise) {
                         if (promiseRetried < 2 && calls < maxSteps) {
                             promiseRetried++
                             android.util.Log.w(AGENT_TAG, "promised a tool call without calling (nudge $promiseRetried): suggest=$promiseTool")
@@ -415,10 +461,13 @@ class AgentLoop(
                             msgs += PromptMessage(PromptMessage.USER, AgentPrompt.promisedCallHint(promiseTool, tools.map { it.name }))
                             continue
                         }
-                        if (promiseTool != null && steps.none { it.tool != FORMAT_ERROR }) {
-                            return AgentOutcome("（我还没真正调用工具：上一条只是在文字里说要用 ${promiseTool}，工具没有执行，也没有任何搜索结果。请再发一次「用图片搜索」或「继续」重试。）",
-                                steps.toList(), AgentStop.ERROR, "模型只承诺调用 $promiseTool 但没有发出调用")
+                        if (hadRealStep) {
+                            return AgentOutcome("（我刚才说要继续操作，但这一轮没有真正发出工具调用，所以停在这里了。请回复「继续」让我接着做。）",
+                                steps.toList(), AgentStop.ERROR, "模型只说要继续操作但没有发出工具调用")
                         }
+                        val what = promiseTool ?: "工具"
+                        return AgentOutcome("（我还没真正调用工具：上一条只是在文字里说要用 ${what}，工具没有执行，也没有任何结果。请再发一次「继续」重试。）",
+                            steps.toList(), AgentStop.ERROR, "模型只承诺调用 $what 但没有发出调用")
                     }
                     val clean = ToolRollup.stripEcho(answer.trim())
                     if (clean.isBlank()) {
@@ -503,6 +552,11 @@ class AgentLoop(
                     var call = p.call
                     // a misnamed call (ls/cat/…) is fixed to a real tool silently.
                     val avail = tools.map { it.name }.toSet()
+                    // 3.7.1：旧工具名（list_dir / read_file / search_local / web_search …）换成新工具和参数
+                    if (call.name !in avail) LegacyCalls.translate(call.name.trim().lowercase(), call.args)?.takeIf { it.first in avail }?.let { (n, a) ->
+                        android.util.Log.i(AGENT_TAG, "legacy: ${call.name} -> $n")
+                        call = call.copy(name = n, args = a)
+                    }
                     if (call.name !in avail) ToolCallParser.canonicalizeName(call.name, avail)?.let { fixed0 ->
                         android.util.Log.i(AGENT_TAG, "alias: ${call.name} -> $fixed0")
                         call = call.copy(name = fixed0)
@@ -516,7 +570,7 @@ class AgentLoop(
                     if (tool != null && call.name in disabledTools) {
                         val note = if (call.name == "browser" && call.name in loginBlocked)
                             ToolResult(false, "Error: 浏览器停在登录/扫码页面等待用户登录，现在不要继续操作浏览器。请直接用一两句话告诉用户：当前页面需要登录，请点开「观看」（或通知里的浏览器）用手机扫码登录，登录完成后回复「继续」。", "等待用户扫码登录")
-                        else ToolResult(false, "Error: 工具 ${call.name} 本轮已因失败/限流被停用，禁止再次调用。请改用其他工具（如 web_search、image_search）或直接回答用户。", "本轮已停用（请换工具）")
+                        else ToolResult(false, "Error: 工具 ${call.name} 本轮已因失败/限流被停用，禁止再次调用。请改用其他工具（如 web、image_search）或直接回答用户。", "本轮已停用（请换工具）")
                         msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, call))
                         msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(call.name, note))
                         continue
@@ -536,7 +590,7 @@ class AgentLoop(
                     val freshIntent = SearchText.looksFresh(call.args.toString()) || msgs.takeLast(12).any {
                         it.role == PromptMessage.USER && !it.content.startsWith("<tool_response>") && SearchText.looksFresh(it.content)
                     }
-                    val searchTool = tool != null && (call.name == WebSearchTool.name || call.name.contains("search", true))
+                    val searchTool = tool != null && (call.name == WebTool.name || call.name == WebSearchTool.name || call.name.contains("search", true))
                     if (searchTool && freshIntent) {
                         val enriched = SearchText.enrichSearchArgs(call.args)
                         if (enriched != call.args) {
@@ -668,9 +722,9 @@ class AgentLoop(
                     // canonical block: it matches what the engine decoded, so the KV cache is kept.
                     msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, call))
                     val shown = if (searchTool && freshIntent && result.ok) result.copy(output = result.output + "\n" + AgentPrompt.freshSearchNote()) else result
-                    // 3.7.48: 带视觉的模型——工具给的图（浏览器截图）附在这条最新的工具结果消息上。
+                    // 3.7.1 read 图片 + 3.7.48 浏览器截图：图跟着这条工具结果给能看图的模型。
                     // 同时清掉历史里的旧图：本地 mtmd 只吃最后一条带图消息，旧截图留着只会占上下文、误导模型看旧画面。
-                    val vis = shown.visionImages
+                    val vis = result.seeImages + shown.visionImages
                     if (vis.isNotEmpty()) {
                         for (k in 0 until msgs.size) if (msgs[k].images.isNotEmpty()) msgs[k] = msgs[k].copy(images = emptyList())
                     }
@@ -731,8 +785,16 @@ class AgentLoop(
         if (text.contains("```tool") || text.contains("<tool_call>") || text.contains("<|tool_call>")) return false
         val t = text.trim()
         if (t.length > 400) return false
-        val intent = Regex("(我将|我来|正在|准备|即将|稍等|请稍等|稍候|马上|立刻|这就|开始|尝试|重新执行|再次尝试|已准备好).{0,12}(使用|调用|搜索|搜图|识图|执行|进行|查找|查询|检索|尝试)")
-        return intent.containsMatchIn(t) || Regex("(正在|请稍等|稍候).{0,8}(搜索|处理|查询|调用)").containsMatchIn(t)
+        val intent = Regex("(我将|我来|正在|准备|即将|稍等|请稍等|稍候|马上|立刻|这就|开始|尝试|重新执行|再次尝试|已准备好).{0,12}(使用|调用|搜索|搜图|识图|执行|进行|查找|查询|检索|尝试|定位|点击|输入|打开|滚动|操作|提交|填写|发布|评论|点赞|查看|继续)")
+        return intent.containsMatchIn(t) || Regex("(正在|请稍等|稍候|接下来).{0,10}(搜索|处理|查询|调用|定位|点击|输入|打开|操作|查看|总结|评论|点赞|继续)").containsMatchIn(t)
+    }
+
+    /** 做过工具步骤后，只有很短、明显是「马上继续做」的句子才算空承诺；带完整结果的正常回答不拦。 */
+    private fun looksLikeStopPromise(text: String): Boolean {
+        if (text.contains("```tool") || text.contains("<tool_call>") || text.contains("<|tool_call>")) return false
+        val t = text.trim()
+        if (t.length > 200) return false
+        return looksLikePromise(t)
     }
 
     /** 从承诺文本里挑出它说要用、且真实存在的工具名（如 image_search / mcp_x_firecrawl_search）。 */

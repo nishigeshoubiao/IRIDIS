@@ -1,0 +1,42 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFullDebugBuild UP-TO-DATE
+> Task :app:mergeFullDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateFullDebugBuildConfig
+> Task :app:checkFullDebugAarMetadata
+> Task :app:generateFullDebugResValues FROM-CACHE
+> Task :app:mapFullDebugSourceSetPaths
+> Task :app:generateFullDebugResources
+> Task :app:createFullDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksFullDebug FROM-CACHE
+> Task :app:processFullDebugMainManifest
+> Task :app:processFullDebugManifest
+> Task :app:processFullDebugManifestForPackage
+> Task :app:javaPreCompileFullDebug FROM-CACHE
+> Task :app:mergeFullDebugShaders
+> Task :app:compileFullDebugShaders NO-SOURCE
+> Task :app:generateFullDebugAssets UP-TO-DATE
+> Task :app:mergeFullDebugResources
+> Task :app:mergeFullDebugAssets
+> Task :app:packageFullDebugResources
+> Task :app:parseFullDebugLocalResources FROM-CACHE
+> Task :app:processFullDebugResources
+> Task :app:compressFullDebugAssets
+> Task :app:checkFullDebugDuplicateClasses
+> Task :app:desugarFullDebugFileDependencies FROM-CACHE
+> Task :app:compileFullDebugKotlin
+> Task :app:mergeExtDexFullDebug
+> Task :app:mergeLibDexFullDebug FROM-CACHE
+> Task :app:preFullReleaseBuild UP-TO-DATE
+
+> Task :app:configureCMakeRelease[arm64-v8a]-2
+C/C++: CMAKE_BUILD_TYPE=Release
+
+> Task :app:buildCMakeRelease[arm64-v8a]-2
+C/C++: ninja: Entering directory `/home/user/Doubao/chats/38434502590628610/IRIDIS/app/.cxx/Release/50j2f1v5/arm64-v8a'
+C/C++: /home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/cpp/imagegen/qnn_imagegen.cpp:74:12: warning: unused function 'operator+' [-Wunused-function]
+C/C++:    74 | inline Str operator+(Str a, const Str& b) { a += b; return a; }
+C/C++:       |            ^~~~~~~~
+C/C++: 1 warning generated.

@@ -1,0 +1,67 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preLiteDebugBuild UP-TO-DATE
+> Task :app:mergeLiteDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateLiteDebugBuildConfig FROM-CACHE
+> Task :app:generateLiteDebugResValues FROM-CACHE
+> Task :app:checkLiteDebugAarMetadata
+> Task :app:mapLiteDebugSourceSetPaths
+> Task :app:generateLiteDebugResources FROM-CACHE
+> Task :app:mergeLiteDebugResources FROM-CACHE
+> Task :app:packageLiteDebugResources FROM-CACHE
+> Task :app:parseLiteDebugLocalResources FROM-CACHE
+> Task :app:createLiteDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksLiteDebug FROM-CACHE
+> Task :app:processLiteDebugMainManifest FROM-CACHE
+> Task :app:processLiteDebugManifest FROM-CACHE
+> Task :app:processLiteDebugManifestForPackage FROM-CACHE
+> Task :app:processLiteDebugResources FROM-CACHE
+> Task :app:javaPreCompileLiteDebug FROM-CACHE
+> Task :app:mergeLiteDebugShaders
+> Task :app:compileLiteDebugShaders NO-SOURCE
+> Task :app:generateLiteDebugAssets UP-TO-DATE
+> Task :app:mergeLiteDebugAssets
+> Task :app:compressLiteDebugAssets FROM-CACHE
+> Task :app:compileLiteDebugKotlin
+> Task :app:checkLiteDebugDuplicateClasses
+> Task :app:desugarLiteDebugFileDependencies FROM-CACHE
+> Task :app:mergeExtDexLiteDebug FROM-CACHE
+> Task :app:mergeLibDexLiteDebug FROM-CACHE
+> Task :app:preLiteReleaseBuild UP-TO-DATE
+> Task :app:configureCMakeRelease[arm64-v8a]
+> Task :app:buildCMakeRelease[arm64-v8a]
+> Task :app:mergeLiteDebugJniLibFolders
+> Task :app:mergeLiteDebugNativeLibs
+> Task :app:stripLiteDebugDebugSymbols
+> Task :app:validateSigningLiteDebug
+> Task :app:writeLiteDebugAppMetadata
+> Task :app:writeLiteDebugSigningConfigVersions
+
+> Task :app:compileLiteDebugKotlin
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/privileged/PrivilegedClient.kt:95:133 Argument type mismatch: actual type is 'PrivilegedClient.Status', but 'Throwable?' was expected.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/privileged/PrivilegedCore.kt:104:37 Unresolved reference 'tap'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/privileged/PrivilegedCore.kt:105:38 Unresolved reference 'tap'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/privileged/PrivilegedCore.kt:372:9 This annotation is not applicable to target 'local variable'. Applicable targets: field
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/privileged/PrivilegedCore.kt:586:33 Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'AccessibilityNodeInfo?'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/privileged/PrivilegedCore.kt:592:38 Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'AccessibilityNodeInfo?'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/privileged/PrivilegedMain.kt:4:20 Unresolved reference 'ActivityThread'.
+
+> Task :app:compileLiteDebugKotlin FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileLiteDebugKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Compilation error. See log for more details
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 3m 4s
+31 actionable tasks: 15 executed, 16 from cache

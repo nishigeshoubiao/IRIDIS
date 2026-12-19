@@ -1,0 +1,61 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFullDebugBuild UP-TO-DATE
+> Task :app:mergeFullDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateFullDebugBuildConfig
+> Task :app:checkFullDebugAarMetadata UP-TO-DATE
+> Task :app:generateFullDebugResValues UP-TO-DATE
+> Task :app:mapFullDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateFullDebugResources UP-TO-DATE
+> Task :app:mergeFullDebugResources UP-TO-DATE
+> Task :app:packageFullDebugResources UP-TO-DATE
+> Task :app:parseFullDebugLocalResources UP-TO-DATE
+> Task :app:createFullDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksFullDebug UP-TO-DATE
+> Task :app:processFullDebugMainManifest
+> Task :app:processFullDebugManifest
+> Task :app:javaPreCompileFullDebug FROM-CACHE
+> Task :app:mergeFullDebugShaders
+> Task :app:compileFullDebugShaders NO-SOURCE
+> Task :app:generateFullDebugAssets UP-TO-DATE
+> Task :app:mergeFullDebugAssets
+> Task :app:compressFullDebugAssets FROM-CACHE
+> Task :app:processFullDebugManifestForPackage
+> Task :app:checkFullDebugDuplicateClasses
+> Task :app:desugarFullDebugFileDependencies FROM-CACHE
+> Task :app:mergeExtDexFullDebug FROM-CACHE
+> Task :app:processFullDebugResources
+> Task :app:mergeLibDexFullDebug FROM-CACHE
+> Task :app:preFullReleaseBuild UP-TO-DATE
+> Task :app:configureCMakeRelease[arm64-v8a]-2
+> Task :app:compileFullDebugKotlin
+> Task :app:buildCMakeRelease[arm64-v8a]-2
+
+> Task :app:compileFullDebugKotlin
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/web/WebViewBrowser.kt:63:27 Unresolved reference 'BUSY_WAIT_S'.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/web/WebViewBrowser.kt:67:15 Conflicting declarations:
+companion object Companion : Any
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/web/WebViewBrowser.kt:509:13 Only one companion object is allowed per class.
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/web/WebViewBrowser.kt:509:23 Conflicting declarations:
+companion object Companion : Any
+e: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/WatchAndDownload.kt:41:39 Unresolved reference 'ComposerPill'.
+
+> Task :app:compileFullDebugKotlin FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileFullDebugKotlin'.
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork
+   > Compilation error. See log for more details
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 4m 44s
+25 actionable tasks: 12 executed, 5 from cache, 8 up-to-date

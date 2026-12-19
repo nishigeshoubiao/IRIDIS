@@ -24,7 +24,7 @@ import java.util.Locale
  * instead of repeating the same advice in every tool line (keeps the prompt small as tools grow).
  */
 enum class ToolGroup(val title: String, val label: String, val hint: String) {
-    FILES("Files", "文件", "workspace-relative paths; read before edit"),
+    FILES("Files", "文件", "paths relative to the workspace; config/ is read-only (memory: change only with memory, knowledge, characters, skills); read before edit"),
     WEB("Web", "联网", "you are online; never say you have no internet"),
     PHONE("Phone", "手机", "asks user first"),
     TASKS("Tasks", "定时", ""),
@@ -56,6 +56,8 @@ data class ToolResult(
     val images: List<String> = emptyList(),
     /** 3.7.48: 给带视觉的模型看的图片（本机绝对路径，附在这条工具结果消息上，不写进 output 文本）。 */
     val visionImages: List<String> = emptyList(),
+    /** 3.7.1 read：交给模型看的图片（本机绝对路径），跟着这次工具结果进提示（只在能看图的模型上）。 */
+    val seeImages: List<String> = emptyList(),
 )
 
 /** Everything a tool touches, injected so the tools stay testable on the JVM. */
@@ -123,9 +125,16 @@ class ToolEnv(
     val selectedSkills: List<String> = emptyList(),
     /** Android application context (for virtual-screen launches from phone/screen tools). */
     val context: android.content.Context? = null,
-    /** 3.7.48: 当前模型能直接看图（带视觉的本地模型 / 支持图片的外部模型）——浏览器截图、按坐标点击可用。 */
+    /** 3.7.1：只读的 config/（记忆、知识库、角色、技能）；null = 没有。 */
+    val config: ConfigView? = null,
+    /** 3.7.48: 当前模型能直接看图（带视觉的本地模型 / 支持图片的外部模型）——浏览器截图、read 读图片可用。 */
     val vision: Boolean = false,
-)
+    /** 3.7.1：web(save) 的下载器；null = 不可用。 */
+    val downloader: WebDownloader? = null,
+) {
+    /** 3.7.1 第二包：这次任务里每个文件被 read 了几次（同一个 ToolEnv = 同一次回复），用来提示读到哪了。 */
+    internal val reads: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
+}
 
 /** one stand-alone model call (no chat history), used by process_file. */
 fun interface ChunkLlm {
@@ -197,7 +206,7 @@ object ReadFileTool : AgentTool {
     override val name = "read_file"
     override val label = "读取文件"
     override val description = "读取工作区里的文本文件"
-    override val promptLine = "read_file(path, offset?, limit?): ≤200 lines"
+    override val promptLine = "read_file(path, offset?, limit?)"
     override val risk = ToolRisk.READ
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
@@ -215,7 +224,8 @@ object ReadFileTool : AgentTool {
         if (looksBinary(bytes)) return ToolResult(false, "Error: binary file (${bytes.size} bytes), cannot show as text", "二进制文件")
         val lines = String(bytes, Charsets.UTF_8).split("\n")
         val offset = (Args.int(args, "offset", "start", "line") ?: 1).coerceAtLeast(1)
-        val limit = (Args.int(args, "limit", "lines", "count") ?: 200).coerceIn(1, 2000)
+        // 3.6.6：默认行数跟工具结果额度走（云端模型窗口大，一次能读更多；本地仍是 200 行）
+        val limit = (Args.int(args, "limit", "lines", "count") ?: defaultLines(env)).coerceIn(1, 2000)
         val from = (offset - 1).coerceAtMost(lines.size)
         // stop at whole lines that fit the output budget, so the "continue at" line is exact.
         var to = from
@@ -235,6 +245,9 @@ object ReadFileTool : AgentTool {
         return ToolResult(true, capTokens(header + body, env.outputTokens) + footer, summary)
     }
 }
+
+/** 3.6.6：read_file 不给 limit 时读多少行：200 行 × 结果额度 / 900（200..2000）。 */
+internal fun defaultLines(env: ToolEnv): Int = (200L * env.outputTokens / 900).toInt().coerceIn(200, 2000)
 
 object WriteFileTool : AgentTool {
     override val group = ToolGroup.FILES
@@ -279,6 +292,97 @@ object WriteFileTool : AgentTool {
             return ToolResult(false, "Error: cannot write $rel: ${e.message}" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
         }
         return ToolResult(true, "OK: ${if (existed) "overwrote" else "created"} $rel ($n bytes)", "${if (existed) "已覆盖" else "已新建"} $rel · $n 字节")
+    }
+}
+
+/**
+ * 3.6.6 恢复 `edit_file`（2.2.13 删掉后只能整篇覆盖，大文件小模型写不完整）：
+ * 查找 → 替换一段（[EditPatch]：精确 → 换行归一 → 忽略缩进逐行），或不给 old、给 line 时在第 line 行前插入。
+ * 修改前自动备份，可撤销。
+ */
+object EditFileTool : AgentTool {
+    override val group = ToolGroup.FILES
+    override val name = "edit_file"
+    override val label = "修改文件"
+    override val description = "只改文件的一段或在某行前插入（修改前自动备份，可撤销）"
+    override val promptLine = "edit_file(path, old, new, all?): replace exact text; or new + line=N to insert before line N"
+    override val risk = ToolRisk.WRITE
+
+    /** 在第 [line] 行（1 起）前插入 [new]；超过行数 = 追加到末尾。纯函数。 */
+    fun insert(text: String, new: String, line: Int): String {
+        val nl = if (text.contains("\r\n")) "\r\n" else "\n"
+        val lines = if (text.isEmpty()) mutableListOf() else text.split(nl).toMutableList()
+        // 末尾换行留下的空串不算一行：追加时插在它前面
+        val trailing = lines.isNotEmpty() && lines.last().isEmpty()
+        val count = if (trailing) lines.size - 1 else lines.size
+        val at = (line - 1).coerceIn(0, count)
+        lines.addAll(at, new.replace("\r\n", "\n").removeSuffix("\n").split("\n"))
+        return lines.joinToString(nl)
+    }
+
+    override fun run(args: JsonObject, env: ToolEnv): ToolResult {
+        val path = requirePath(args)
+        val old = Args.str(args, "old", "old_string", "old_text", "search", "find")
+        val new = Args.str(args, "new", "new_string", "new_text", "replace", "replacement", "content", "text")
+            ?: throw IllegalArgumentException("缺少参数 new")
+        val line = Args.int(args, "line", "insert_line", "before_line", "at")
+        val all = Args.bool(args, "all", "replace_all") ?: false
+        if (old.isNullOrEmpty() && line == null) throw IllegalArgumentException("缺少参数 old（或给 line 在该行前插入）")
+        val f = env.sandbox.resolve(path)
+        if (f == env.sandbox.root || f.isDirectory) return ToolResult(false, "Error: $path is a directory", "是文件夹")
+        val rel = env.sandbox.relative(f)
+        val direct = f.isFile && f.canRead() && f.canWrite()
+        val extBytes = if (!direct) env.external?.read(rel, MAX_FILE_BYTES) else null
+        if (!direct && extBytes == null) return if (f.isFile) ToolResult(false, "Error: no write access to $path" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限") else notFound(path, env)
+        if (direct && f.length() > MAX_FILE_BYTES) return ToolResult(false, "Error: file too large (${f.length()} bytes)", "文件过大")
+        val bytes = if (direct) f.readBytes() else extBytes!!
+        if (looksBinary(bytes)) return ToolResult(false, "Error: binary file, cannot edit as text", "二进制文件")
+        val text = String(bytes, Charsets.UTF_8)
+        val (out, okText, okSummary) = if (old.isNullOrEmpty()) {
+            Triple(insert(text, new, line!!), "OK: inserted ${new.lines().size} line(s) before line $line of $rel", "已插入 $rel · 第 $line 行前")
+        } else when (val r = EditPatch.apply(text, old, new, all)) {
+            is EditPatch.Result.Err -> return ToolResult(false, "Error: ${r.message}", r.message.substringBefore('；').take(40))
+            is EditPatch.Result.Ok -> Triple(r.text,
+                "OK: edited $rel (${r.replacements} replacement${if (r.replacements > 1) "s" else ""}${if (r.fuzzy) ", whitespace-insensitive match" else ""})",
+                "已修改 $rel · ${r.replacements} 处")
+        }
+        if (direct) {
+            env.undo.snapshot(env.sandbox, f, "修改", env.clock())
+            try { f.writeText(out, Charsets.UTF_8) } catch (e: java.io.IOException) {
+                return ToolResult(false, "Error: cannot write $rel: ${e.message}", "无写入权限")
+            }
+        } else {
+            env.undo.snapshotBytes(env.sandbox, f, extBytes, "修改", env.clock())
+            if (env.external?.write(rel, out.toByteArray(Charsets.UTF_8)) != true)
+                return ToolResult(false, "Error: no write access to $rel" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
+        }
+        return ToolResult(true, okText, okSummary)
+    }
+}
+
+/** 3.6.6 恢复 `list_dir`：read_file 报错里一直让模型用它，但 2.2.13 后它不存在了。 */
+object ListDirTool : AgentTool {
+    override val group = ToolGroup.FILES
+    override val name = "list_dir"
+    override val label = "列出目录"
+    override val description = "列出工作区文件夹里的文件"
+    override val promptLine = "list_dir(path?)"
+    override val risk = ToolRisk.READ
+    private const val MAX_ITEMS = 200
+
+    override fun run(args: JsonObject, env: ToolEnv): ToolResult {
+        val path = Args.str(args, "path", "dir", "folder") ?: "."
+        val d = env.sandbox.resolve(path)
+        val ext = env.external?.list(env.sandbox.relative(d)).orEmpty()
+        if (!d.isDirectory && ext.isEmpty()) return if (d.isFile) ToolResult(false, "Error: $path is a file; use read_file", "是文件") else ToolResult(false, "Error: not a folder: $path", "不是文件夹")
+        val own = (d.listFiles() ?: emptyArray()).map { ExternalFiles.Entry(it.name, it.isDirectory, if (it.isFile) it.length() else 0) }
+        val items = (own + ext.filter { e -> own.none { it.name == e.name } })
+            .filter { !it.name.startsWith(".") }
+            .sortedWith(compareBy({ !it.isDir }, { it.name.lowercase() }))
+        if (items.isEmpty()) return ToolResult(true, "(empty folder)", "空文件夹")
+        val lines = items.take(MAX_ITEMS).map { if (it.isDir) it.name + "/" else "${it.name}  (${it.size} B)" }
+        val more = if (items.size > MAX_ITEMS) "\n…and ${items.size - MAX_ITEMS} more" else ""
+        return ToolResult(true, capTokens(lines.joinToString("\n") + more, env.outputTokens), "${items.size} 项")
     }
 }
 
@@ -537,12 +641,19 @@ object AgentTools {
      * memory, plan, web_search, screen, skill, generate_image). ActivateTool is internal.
      */
     val all: List<AgentTool> = listOf(
-        ReadFileTool, WriteFileTool, SearchLocalTool, MemoryTool, PlanTool, WebSearchTool,
-        BrowserTool, SkillTool, GenerateImageTool, CalculatorTool, AttachmentTool, ImageSearchTool, ReadImageTool, ActivateTool,
+        // 3.7.1 拆开版：list · read · write · edit · tidy · web · plan · skill · screen · generate_image（+ memory、calculator、mcp_*）；删 activate
+        // 本分支保留：browser（内置浏览器操控）+ 补齐的 attachment / image_search / read_image
+        ListTool, ReadTool, WriteTool, EditTool, TidyTool, MemoryTool, PlanTool, WebTool,
+        BrowserTool, SkillTool, GenerateImageTool, CalculatorTool, AttachmentTool, ImageSearchTool, ReadImageTool,
     )
 
-    /** Older tools still recognised in saved chats and by name (no longer offered to the model). */
+    /**
+     * Older tools still recognised in saved chats and by name (no longer offered to the model).
+     * 3.7.1：list_dir / read_file / write_file / edit_file / search_local / web_search / activate 也退到这里；
+     * 模型再写这些名字时由 [LegacyCalls] 换成新工具执行。
+     */
     private val legacy: List<AgentTool> = listOf(
+        ListDirTool, ReadFileTool, WriteFileTool, EditFileTool, SearchLocalTool, WebSearchTool, ActivateTool,
         SearchFilesTool, RecallTool, WebFetchTool, PhoneTool,
     )
 
@@ -550,12 +661,15 @@ object AgentTools {
      * tools offered only while their backing exists (kb_search: the knowledge folder has
      * files), so they cost no prompt tokens otherwise. Not in [all] / the settings tool list.
      */
-    val onDemand: List<AgentTool> = listOf(KbSearchTool)
+    val onDemand: List<AgentTool> = emptyList()
+
+    /** 3.7.1：kb_search 并进 list(path="config/knowledge", contains=…)；只留作旧名识别。 */
+    private val retired: List<AgentTool> = listOf(KbSearchTool)
 
     /** the enabled MCP tools (already capped), set by AgentContainer; empty on the JVM. */
     @Volatile var mcp: () -> List<AgentTool> = { emptyList() }
 
-    fun byName(name: String): AgentTool? = all.firstOrNull { it.name == name } ?: onDemand.firstOrNull { it.name == name } ?: legacy.firstOrNull { it.name == name }
+    fun byName(name: String): AgentTool? = all.firstOrNull { it.name == name } ?: onDemand.firstOrNull { it.name == name } ?: legacy.firstOrNull { it.name == name } ?: retired.firstOrNull { it.name == name }
         ?: name.takeIf { it.startsWith("mcp_") }?.let { n -> runCatching { mcp() }.getOrDefault(emptyList()).firstOrNull { it.name == n } }
 
     /**

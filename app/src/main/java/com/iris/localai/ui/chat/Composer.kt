@@ -267,6 +267,8 @@ fun Composer(
     layout: HomeLayout = HomeLayout.DEFAULT,
     /** 3.5.4 第 2 包：抽屉耳朵那一排左边的小胶囊（状态在上、上下文额度在下）。 */
     trayStart: (@Composable () -> Unit)? = null,
+    /** 3.6.5（RJ 选方案 E）：新输入框——文字在上，＋ / 智能体 / 思考 / 技能 一排在下；false = 经典两层。 */
+    modern: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val c = Iris.colors
@@ -296,6 +298,7 @@ fun Composer(
         backdrop = backdrop,
         start = trayStart,
         modifier = Modifier.tourTarget(TourId.ATTACH),
+        showEar = !modern,
     )
     Column(
         Modifier
@@ -363,7 +366,7 @@ fun Composer(
                         onClick = onToggleThinking,
                         onDisabledClick = onThinkingUnsupported,
                         onPick = onThinkLevel,
-                        icon = IrisIcons.Think,
+                        icon = IrisIcons.think(state.deepThinking && state.thinkingSupported, state.thinkLevel),
                         modifier = Modifier.tourTarget(TourId.THINK),
                     )
                     // 3.7.44: 「观看」紧挨着「思考」—— 看智能体操控浏览器（点按小窗 / 长按选小窗或全屏）。
@@ -393,7 +396,7 @@ fun Composer(
                 else -> {}
             }
         }
-        if (!layout.isEmpty(HomeLayout.Row.UPPER)) {
+        if (!modern && !layout.isEmpty(HomeLayout.Row.UPPER)) {
             LayoutRow(layout, HomeLayout.Row.UPPER, Modifier, renderItem)
         }
         AnimatedVisibility(
@@ -420,8 +423,8 @@ fun Composer(
         val fieldAlpha by animateFloatAsState(if (dictMode == DictationOverlay.Mode.FULL) 0f else 1f, androidx.compose.animation.core.tween(90), label = "fieldAlpha")
         // 3.5.4（I-050）：下排只有右边按钮（默认＝语音）时，文字区和它们同一排——输入框就是上下两层。
         // 3.5.4 第 2 包：下排一律和文字区同排（左边按钮 · 文字区 · 右边按钮），布局页预览同一结构。
-        val lowerStart = layout.start(HomeLayout.Row.LOWER)
-        val lowerEnd = layout.end(HomeLayout.Row.LOWER)
+        val lowerStart = if (modern) emptyList() else layout.start(HomeLayout.Row.LOWER)
+        val lowerEnd = if (modern) emptyList() else layout.end(HomeLayout.Row.LOWER)
         // 3.5.6（审查 7）：下排按钮多时文字区至少留 [ComposerInline.TEXT_MIN_DP]；左组超出部分横向滑动
         var lowerRowPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
         var lowerEndPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -479,7 +482,7 @@ fun Composer(
                     readOnly = recording,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = ComposerInline.FIELD_MIN_DP.dp) // 3.5.4 第 2 包：输入框加高（RJ：做大一点）
+                        .heightIn(min = (if (modern) ComposerInline.FIELD_MIN_MODERN_DP else ComposerInline.FIELD_MIN_DP).dp) // 3.6.5 第三包：新输入框文字区矮一点； 3.5.4 第 2 包：输入框加高（RJ：做大一点）
                         .graphicsLayer { alpha = fieldAlpha }
                         .onGloballyPositioned { lc ->
                             val y = lc.positionInWindow().y
@@ -532,6 +535,43 @@ fun Composer(
                 horizontalArrangement = Arrangement.spacedBy(IrisSpace.S),
             ) { lowerEnd.forEach { key(it) { renderItem(it) } } }
         }
+        }
+        // 3.6.5 方案 E：工具一排在下——＋ · 细分隔 · 模式按钮（开着才展开成点阵胶囊）· 右边语音 / 发送
+        if (modern) {
+            Row(Modifier.fillMaxWidth().tourTarget(TourId.COMPOSER_TOOLS).padding(top = IrisSpace.XS, bottom = IrisSpace.XS), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(IrisSpace.S),
+                ) {
+                    // 3.6.5 第二包（RJ「做成一坨了，不符合软件风格」）：全用原来的胶囊按钮——关着是同色小圆钮只有图标，开着才是蓝色胶囊带字
+                    val grow = Modifier // 3.6.5 第三包：点了不再展开（RJ），开着只变蓝
+                    ComposerPill(ComposerText.ATTACH, selected = false, toggle = false, onClick = { trayOpen = !trayOpen }, icon = IrisIcons.Plus, compact = true, showText = false)
+                    ComposerModernStyle.tools(layout).forEach { item -> key(item) {
+                        when (item) {
+                            HomeItem.AGENT -> ComposerPill(
+                                ComposerText.AGENT, selected = state.agentMode, onClick = onToggleAgent, icon = IrisIcons.Agent,
+                                compact = true, showText = false, modifier = grow.tourTarget(TourId.AGENT),
+                            )
+                            HomeItem.THINK -> ThinkPill(
+                                ComposerText.THINK, thinking = state.deepThinking, level = state.thinkLevel,
+                                enabled = state.thinkingSupported, onClick = onToggleThinking,
+                                onDisabledClick = onThinkingUnsupported, onPick = onThinkLevel,
+                                icon = IrisIcons.think(state.deepThinking && state.thinkingSupported, state.thinkLevel), modifier = grow.tourTarget(TourId.THINK),
+                                showText = false,
+                            )
+                            HomeItem.SKILLS -> ComposerPill(
+                                ComposerText.SKILLS, selected = state.refs.isNotEmpty(), toggle = false,
+                                onClick = { catalog = refCatalog(); skillSheet = true }, icon = IrisIcons.Skill,
+                                compact = true, showText = false, modifier = grow.tourTarget(TourId.SKILLS),
+                            )
+                            else -> {}
+                        }
+                    } }
+                }
+                Spacer(Modifier.width(IrisSpace.S))
+                renderItem(HomeItem.VOICE)
+            }
         }
     }
     }
@@ -643,6 +683,7 @@ object ResourcePopupMath {
 internal object ComposerInline {
     /** 文字区最小高度（3.5.4 第 2 包 44 → 60 dp，约两行）。 */
     const val FIELD_MIN_DP = 60
+    const val FIELD_MIN_MODERN_DP = 48
     /** 语音按钮离底边：与最后一行文字的中线对齐（文字区上下各 12 dp 内边距）。 */
     const val BOTTOM_PAD_DP = 4
     /** 3.5.6（审查 7）：文字区保底宽度。 */

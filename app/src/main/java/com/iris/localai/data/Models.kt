@@ -386,13 +386,8 @@ data class AppSettings(
     val thinkLevel: Int = 0,
     /** 思考自动收起——正文开始输出时把思考块收起。默认关（保持现状）。 */
     val autoFoldThinking: Boolean = false,
-    /**
-     * 过热断续（Edge0 + llama 通用）：电池温度到这个值（°C，38–55；0 = 关）后，当前回答照常说完，
-     * 之后新的生成先「降温中」等待，降到 [coolPauseC] − 3 °C 自动继续。降温靠暂停和少算，不靠降速。
-     */
-    val coolPauseC: Int = 45,
-    /** 到温度上限时立即停止当前回答（默认否：说完再停）。 */
-    val coolStopNow: Boolean = false,
+    // 3.7.0：2.6.7 的「过热暂停」coolPauseC / coolStopNow 删除（RJ 12-16：发热只留 限速温度、终止温度 两根滑块）；
+    // 老存档里的这两个键被 ignoreUnknownKeys 忽略。
 
     // ---- 2.1.0 ----
     /** 触感反馈: haptics for sends, steps, long-press, sliders… (ui/feedback/IrisFeedback). */
@@ -417,8 +412,18 @@ data class AppSettings(
     val backgroundScrim: Int = 40,
     /** 外观 ›「动态混色背景」: drifting theme-colour blobs at the home top. Default off. */
     val dynamicBlend: Boolean = false,
-    /** 3.6.3：外观 ›「游鱼背景」：主页空白时点阵鱼在后面游。默认关。 */
-    val homeFish: Boolean = false,
+    /**
+     * 3.6.7 第 2 包：外观 ›「太阳系背景」：主页黑白方块太阳系在后面转，聊天页淡淡一层。默认开（RJ 12-16）。
+     * 取代 3.6.3 的 homeFish（默认关）；新键名，老用户存档里没有这个键 → 读成 true；旧 homeFish 键被 ignoreUnknownKeys 忽略。
+     */
+    val homeSolar: Boolean = true,
+    /**
+     * 3.6.7 第 3 包（RJ 12-16）：背景行星中心的位置 = 中心 y / 画面高（0.15–0.85）；负数 = 默认，对准主页 LOGO 中心。
+     * 主页空白处长按 2 秒上下拖动设置，拖回 LOGO 附近吸住 = 默认；外观 ›「恢复默认位置」清回 -1。
+     */
+    val solarOffsetY: Float = -1f,
+    /** 3.6.5：外观 ›「经典输入框」：换回上下两层的旧输入框（默认关 = 新输入框，工具一排在下）。 */
+    val classicComposer: Boolean = false,
     /** 外观 ›「纯色背景」: one plain colour; no gradients, glow, blend, glass or picture. */
     val solidBackground: Boolean = false,
     /** 语音 › 朗读引擎: "local" (本机模型 / 克隆音色) or "system" (Android 系统 TTS). */
@@ -473,6 +478,17 @@ data class AppSettings(
     val lastUpdateCheck: Long = 0L,
     /** 用户选了「忽略此版本」的 tag（如 v3.3.0）。 */
     val skippedUpdateTag: String = "",
+
+    // ---- 3.7.0 ----
+    /** App 内更新的下载镜像（https://，可含 {url}）；空 = 只用 GitHub（默认）。App 里不写死任何镜像。 */
+    val updateMirror: String = "",
+    /** 新手引导 3.7.0 新增步骤看过了（看过旧导览的用户只补看这几步一次；全新安装走完整导览时一起记为看过）。 */
+    @kotlinx.serialization.SerialName("tour370_done")
+    val tour370Done: Boolean = false,
+    /** 远程公告（docs/remote.json）看过的 id。 */
+    val noticesSeen: Set<String> = emptySet(),
+    /** 上次拉远程公告的时间（毫秒），跟自动检查更新一样每 24 小时最多一次。 */
+    val lastNoticeCheck: Long = 0L,
 )
 
 /** How a conversation's history is fitted into the model's context window. */

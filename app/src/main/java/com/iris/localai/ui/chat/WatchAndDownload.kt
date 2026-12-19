@@ -35,7 +35,9 @@ import com.iris.localai.R
 import com.iris.localai.agent.web.BrowserWatch
 import com.iris.localai.agent.web.IrisDownloads
 import com.iris.localai.ui.browser.BrowserViewer
+import com.iris.localai.ui.components.glassSurface
 import com.iris.localai.ui.theme.Iris
+import com.iris.localai.ui.theme.IrisRadius
 import com.iris.localai.ui.theme.IrisSpace
 import com.iris.localai.ui.theme.IrisType
 import kotlinx.coroutines.delay
@@ -115,8 +117,7 @@ internal fun DownloadProgressBar(modifier: Modifier = Modifier) {
         modifier
             .fillMaxWidth()
             .padding(horizontal = IrisSpace.M, vertical = 4.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(c.surfaceVariant.copy(alpha = 0.92f))
+            .glassSurface(IrisRadius.mediumShape, elevation = 0.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

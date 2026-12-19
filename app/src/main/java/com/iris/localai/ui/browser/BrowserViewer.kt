@@ -43,6 +43,7 @@ import com.iris.localai.IrisApp
 import com.iris.localai.R
 import com.iris.localai.I18n
 import com.iris.localai.ui.components.PressableIcon
+import com.iris.localai.ui.components.glassSurface
 import com.iris.localai.ui.theme.Iris
 import com.iris.localai.ui.theme.IrisType
 import kotlin.math.roundToInt
@@ -112,16 +113,13 @@ fun MiniBrowserWindow(modifier: Modifier = Modifier) {
             .offset { IntOffset(off.x.roundToInt(), off.y.roundToInt()) }
             .width(210.dp)
             .height(320.dp)
-            .shadow(14.dp, shape, clip = false)
-            .clip(shape)
-            .background(c.surface)
-            .border(1.dp, c.outline.copy(alpha = 0.6f), shape),
+            .glassSurface(shape),
     ) {
         // 拖动条 / 顶栏：只有这里拖动小窗，画面区域仍可点击滚动。
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(c.surfaceVariant.copy(alpha = 0.95f))
+                .background(c.surfaceVariant)
                 .pointerInput(Unit) {
                     detectDragGestures { change, drag ->
                         change.consume()
@@ -136,8 +134,8 @@ fun MiniBrowserWindow(modifier: Modifier = Modifier) {
                 Text(I18n.s(R.string.v3743_watch_title), style = IrisType.caption, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (st.url.isNotBlank()) Text(st.url.substringAfter("://").take(32), style = IrisType.micro, color = c.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            PressableIcon(Icons.Outlined.OpenInFull, "全屏观看", size = 30.dp, iconSize = 16.dp, tint = c.textSecondary, onClick = { BrowserViewer.openFull() })
-            PressableIcon(Icons.Outlined.Close, "关闭小窗", size = 30.dp, iconSize = 16.dp, tint = c.textSecondary, onClick = { BrowserViewer.closeMini() })
+            PressableIcon(Icons.Outlined.OpenInFull, I18n.s(R.string.v3744_watch_full), size = 30.dp, iconSize = 16.dp, tint = c.textSecondary, onClick = { BrowserViewer.openFull() })
+            PressableIcon(Icons.Outlined.Close, I18n.s(R.string.v3746_watch_close), size = 30.dp, iconSize = 16.dp, tint = c.textSecondary, onClick = { BrowserViewer.closeMini() })
         }
         AndroidView(
             factory = {

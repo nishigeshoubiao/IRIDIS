@@ -1,0 +1,40 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFullDebugBuild UP-TO-DATE
+> Task :app:mergeFullDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateFullDebugBuildConfig FROM-CACHE
+> Task :app:generateFullDebugResValues FROM-CACHE
+> Task :app:checkFullDebugAarMetadata
+> Task :app:mapFullDebugSourceSetPaths
+> Task :app:generateFullDebugResources FROM-CACHE
+> Task :app:mergeFullDebugResources FROM-CACHE
+> Task :app:packageFullDebugResources FROM-CACHE
+> Task :app:parseFullDebugLocalResources FROM-CACHE
+> Task :app:createFullDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksFullDebug FROM-CACHE
+> Task :app:processFullDebugMainManifest FROM-CACHE
+> Task :app:processFullDebugManifest FROM-CACHE
+> Task :app:processFullDebugManifestForPackage FROM-CACHE
+> Task :app:processFullDebugResources FROM-CACHE
+> Task :app:javaPreCompileFullDebug FROM-CACHE
+> Task :app:mergeFullDebugShaders
+> Task :app:compileFullDebugShaders NO-SOURCE
+> Task :app:generateFullDebugAssets UP-TO-DATE
+> Task :app:mergeFullDebugAssets
+> Task :app:compressFullDebugAssets FROM-CACHE
+> Task :app:checkFullDebugDuplicateClasses
+> Task :app:desugarFullDebugFileDependencies FROM-CACHE
+> Task :app:compileFullDebugKotlin
+> Task :app:mergeExtDexFullDebug FROM-CACHE
+> Task :app:mergeLibDexFullDebug FROM-CACHE
+> Task :app:preFullReleaseBuild UP-TO-DATE
+> Task :app:configureCMakeRelease[arm64-v8a]-2
+> Task :app:buildCMakeRelease[arm64-v8a]-2
+> Task :app:mergeFullDebugJniLibFolders
+> Task :app:mergeFullDebugNativeLibs
+> Task :app:stripFullDebugDebugSymbols
+> Task :app:validateSigningFullDebug
+> Task :app:writeFullDebugAppMetadata
+> Task :app:writeFullDebugSigningConfigVersions

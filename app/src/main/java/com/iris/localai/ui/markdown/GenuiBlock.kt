@@ -1,5 +1,8 @@
 package com.iris.localai.ui.markdown
 
+import com.iris.localai.I18n
+import com.iris.localai.R
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
@@ -108,9 +111,9 @@ internal fun GenuiBroken(onSend: (String) -> Unit, fallback: @Composable () -> U
             .padding(IrisDimens.space12),
         verticalArrangement = Arrangement.spacedBy(IrisDimens.space8),
     ) {
-        Text("GenUI 卡片格式不完整，未能渲染", style = com.iris.localai.ui.theme.IrisType.row, color = c.text)
-        Text("小模型生成的 JSON 可能有漏引号/括号或把 children 放进了 props。下面保留源码，也可以让 AI 重新生成一张合法卡片。", style = com.iris.localai.ui.theme.IrisType.secondary, color = c.textSecondary)
-        IrisButton("让 AI 重新生成 GenUI 卡片", {
+        Text(I18n.s(R.string.v3755_genui_invalid_title), style = com.iris.localai.ui.theme.IrisType.row, color = c.text)
+        Text(I18n.s(R.string.v3755_genui_invalid_desc), style = com.iris.localai.ui.theme.IrisType.secondary, color = c.textSecondary)
+        IrisButton(I18n.s(R.string.v3755_genui_regenerate), {
             onSend("上一张 GenUI 卡片 JSON 格式不完整，无法渲染。请重新输出一个严格合法、括号和引号完整闭合的 schemaJson 代码块：根节点 Page，state/methods 紧跟 componentName，children 直接放在组件节点下而不是 props 里，p/h2/h3 的文字放 children，JSExpression 的 value 必须是双引号字符串；展示看板时不要写 JS 函数。只输出这个代码块。")
         }, style = IrisButtonStyle.Tonal, compact = true)
     }
@@ -139,9 +142,9 @@ internal fun GenuiCard(source: String, onSend: (String) -> Unit, fallback: @Comp
         ) {
             Icon(IrisIcons.Plug, null, tint = c.textTertiary, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(IrisDimens.space6))
-            Text("GenUI 界面", color = c.textTertiary, fontSize = IrisFontSize.XS, modifier = Modifier.weight(1f))
-            GenuiAction(IrisIcons.Code, if (showSource) "预览" else "源码") { showSource = !showSource }
-            GenuiAction(IrisIcons.Copy, if (copied) "已复制" else "复制") {
+            Text(I18n.s(R.string.v3755_genui_label), color = c.textTertiary, fontSize = IrisFontSize.XS, modifier = Modifier.weight(1f))
+            GenuiAction(IrisIcons.Code, I18n.s(if (showSource) R.string.v3755_genui_preview else R.string.v3755_genui_source)) { showSource = !showSource }
+            GenuiAction(IrisIcons.Copy, I18n.s(if (copied) R.string.v3755_genui_copied else R.string.v3755_genui_copy)) {
                 clipboard.setText(AnnotatedString(source)); copied = true
             }
         }
@@ -197,7 +200,7 @@ private fun GenuiWeb(doc: String, onSend: (String) -> Unit, onGone: () -> Unit) 
                 )
             }
         } else if (contentHeight <= 0) {
-            Text("GenUI 界面", color = c.textTertiary, fontSize = IrisFontSize.XS, modifier = Modifier.align(Alignment.Center))
+            Text(I18n.s(R.string.v3755_genui_label), color = c.textTertiary, fontSize = IrisFontSize.XS, modifier = Modifier.align(Alignment.Center))
         }
     }
 }

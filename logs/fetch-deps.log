@@ -1,0 +1,13 @@
+llama.cpp: present
+llama.cpp: native-patches/llama-les.patch already applied
+llama.cpp: native-patches/llama-mmap-prefetch.patch already applied
+llama.cpp: native-patches/ggml-sched-host-overlap.patch already applied
+llama.cpp: native-patches/llama-les-lco.patch already applied
+llama.cpp: native-patches/llama-lco-inplace.patch already applied
+sherpa-onnx: present
+MNN: downloading prebuilt (9f097c5fdd48e0cac4468d4cc53a828794d96888)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:--  0:00:01 --:--:--     0  0     0    0     0    0     0      0      0 --:--:--  0:00:02 --:--:--     0  3 6391k    3  254k    0     0  89477      0  0:01:13  0:00:02  0:01:11 89478100 6391k  100 6391k    0     0  1990k      0  0:00:03  0:00:03 --:--:-- 1991k
+qnn-api headers: fetching geniex-qairt-plugin@2c3d4fcd2e3c8c917da6308c1459ccf83086b29f
+done

@@ -1,0 +1,42 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFullDebugBuild UP-TO-DATE
+> Task :app:generateFullDebugBuildConfig
+> Task :app:checkFullDebugAarMetadata UP-TO-DATE
+> Task :app:generateFullDebugResValues UP-TO-DATE
+> Task :app:mapFullDebugSourceSetPaths
+> Task :app:generateFullDebugResources
+> Task :app:createFullDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksFullDebug UP-TO-DATE
+> Task :app:mergeFullDebugResources
+> Task :app:processFullDebugMainManifest
+> Task :app:packageFullDebugResources
+> Task :app:processFullDebugManifest
+> Task :app:processFullDebugManifestForPackage
+> Task :app:parseFullDebugLocalResources
+> Task :app:processFullDebugResources
+> Task :app:compileFullDebugKotlin
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/tools/ImageSearchTool.kt:93:29 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/tools/ImageSearchTool.kt:94:78 Unnecessary non-null assertion (!!) on a non-null receiver of type 'String'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/tools/ImageSearchTool.kt:105:29 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/tools/ImageSearchTool.kt:105:78 Unnecessary non-null assertion (!!) on a non-null receiver of type 'String'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/agent/web/WebViewBrowser.kt:184:39 Unnecessary safe call on a non-null receiver of type 'URI'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:643:56 'static field SOFT_INPUT_ADJUST_RESIZE: Int' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:787:87 Unnecessary safe call on a non-null receiver of type 'GuiOcr'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:820:111 Unnecessary safe call on a non-null receiver of type 'GuiOcr'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:877:103 'field scaledDensity: Float' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/floating/FloatingService.kt:947:44 Unnecessary safe call on a non-null receiver of type 'GuiOcr'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/MainActivity.kt:152:16 'var isStatusBarContrastEnforced: Boolean' is deprecated. Deprecated in Java.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/chat/ChatViewModel.kt:1519:64 Unnecessary safe call on a non-null receiver of type 'EngineState.Ready'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:382:40 Unnecessary safe call on a non-null receiver of type 'GenieXSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:388:70 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:399:17 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:399:35 Condition is always 'true'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:402:27 Unnecessary safe call on a non-null receiver of type 'NpuSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:403:30 Unnecessary safe call on a non-null receiver of type 'GenieXSupport'.
+w: file:///home/user/Doubao/chats/38434502590628610/IRIDIS/app/src/main/java/com/iris/localai/ui/settings/SettingsScreens.kt:405:21 Condition is always 'true'.
+
+BUILD SUCCESSFUL in 4m 49s
+15 actionable tasks: 12 executed, 3 up-to-date

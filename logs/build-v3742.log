@@ -1,0 +1,52 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.11.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFullDebugBuild UP-TO-DATE
+> Task :app:mergeFullDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateFullDebugBuildConfig UP-TO-DATE
+> Task :app:checkFullDebugAarMetadata UP-TO-DATE
+> Task :app:generateFullDebugResValues UP-TO-DATE
+> Task :app:mapFullDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateFullDebugResources UP-TO-DATE
+> Task :app:mergeFullDebugResources UP-TO-DATE
+> Task :app:packageFullDebugResources UP-TO-DATE
+> Task :app:parseFullDebugLocalResources UP-TO-DATE
+> Task :app:createFullDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksFullDebug UP-TO-DATE
+> Task :app:processFullDebugMainManifest UP-TO-DATE
+> Task :app:processFullDebugManifest UP-TO-DATE
+> Task :app:processFullDebugManifestForPackage UP-TO-DATE
+> Task :app:processFullDebugResources UP-TO-DATE
+> Task :app:compileFullDebugKotlin UP-TO-DATE
+> Task :app:javaPreCompileFullDebug FROM-CACHE
+> Task :app:compileFullDebugJavaWithJavac
+> Task :app:mergeFullDebugShaders
+> Task :app:compileFullDebugShaders NO-SOURCE
+> Task :app:generateFullDebugAssets UP-TO-DATE
+> Task :app:mergeFullDebugAssets
+> Task :app:compressFullDebugAssets FROM-CACHE
+> Task :app:desugarFullDebugFileDependencies FROM-CACHE
+> Task :app:checkFullDebugDuplicateClasses
+> Task :app:dexBuilderFullDebug
+> Task :app:mergeExtDexFullDebug FROM-CACHE
+> Task :app:mergeFullDebugGlobalSynthetics FROM-CACHE
+> Task :app:processFullDebugJavaRes
+> Task :app:mergeLibDexFullDebug FROM-CACHE
+> Task :app:mergeFullDebugJavaResource
+> Task :app:preFullReleaseBuild UP-TO-DATE
+> Task :app:configureCMakeRelease[arm64-v8a]-2
+> Task :app:mergeProjectDexFullDebug
+> Task :app:buildCMakeRelease[arm64-v8a]-2
+> Task :app:mergeFullDebugJniLibFolders
+> Task :app:validateSigningFullDebug
+> Task :app:writeFullDebugAppMetadata
+> Task :app:writeFullDebugSigningConfigVersions
+> Task :app:mergeFullDebugNativeLibs
+> Task :app:stripFullDebugDebugSymbols
+> Task :app:packageFullDebug
+> Task :app:createFullDebugApkListingFileRedirect
+> Task :app:assembleFullDebug
+
+BUILD SUCCESSFUL in 8m 19s
+39 actionable tasks: 18 executed, 6 from cache, 15 up-to-date

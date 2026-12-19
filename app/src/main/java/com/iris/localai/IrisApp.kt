@@ -17,7 +17,6 @@ import com.iris.localai.engine.EngineState
 import com.iris.localai.engine.NpuIds
 import com.iris.localai.engine.load.LoadKeepAlivePolicy
 import com.iris.localai.engine.load.LoadTelemetry
-import com.iris.localai.engine.resources.CoolDown
 import com.iris.localai.engine.resources.ThermalCutoff
 import com.iris.localai.engine.resources.ThermalGovernor
 import com.iris.localai.imagegen.ImageGenDownloader
@@ -89,7 +88,7 @@ class AppContainer(app: Application) {
     } }
     val voiceStore = VoiceModelStore(app)
     /** 角色卡: Download/IRIDIS/characters (or filesDir/iridis/characters). */
-    val characters = CharacterStore({ agent.appRoot }, File(app.filesDir, "iridis/characters"))
+    val characters = CharacterStore({ com.iris.localai.agent.workspace.IridisLayout.configRoot(agent.appRoot) }, File(app.filesDir, "iridis/characters"))
     /** 本地翻译. */
     val translator by lazy { Translator(engine, settings, TranslatePackStore(app), scope) }
     val recognizer = SpeechRecognizer(app, voiceStore, settings)
@@ -210,10 +209,6 @@ class IrisApp : Application() {
             }
             registerReceiver(r, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))?.let { r.onReceive(this, it) }
         }
-        CoolDown.poll = {
-            runCatching { registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) }
-                .getOrNull()?.takeIf { it != Int.MIN_VALUE }?.let { it / 10f } ?: Float.NaN
-        }
         // remember the download source that last worked (自动 tries it first).
         DownloadSources.lastGood = DownloadSource.byName(container.settings.current.lastGoodSource)
         DownloadSources.onLastGood = { src -> container.settings.update { it.copy(lastGoodSource = src.name) } }
@@ -221,7 +216,6 @@ class IrisApp : Application() {
             container.settings.settings.collect {
                 ThermalGovernor.setLimit(it.thermalLimitC)
                 ThermalCutoff.setCutoff(it.thermalCutoffC)
-                CoolDown.setLimit(it.coolPauseC, it.coolStopNow)
             }
         }
         // 终止温度: battery broadcasts can be sparse, so also poll (cheap: sticky intent +
@@ -274,6 +268,9 @@ class IrisApp : Application() {
             // Download/IRIDIS is the resource root now; its old user files move into workspace/ once.
             runCatching { container.agent.migrateLayout() }.onFailure { android.util.Log.w("IrisWorkspace", "layout migration failed", it) }.getOrNull()
                 ?.let { r -> StorageLayout.notice(r)?.let { container.agent.workspaceNote.value = it } }
+            // 3.7.1：第三版布局（config/ backup/，记忆进 config/memory）；看不到全部文件时不动
+            runCatching { container.agent.migrateV3() }.onFailure { android.util.Log.w("IrisWorkspace", "layout v3 migration failed", it) }.getOrNull()
+                ?.let { r -> com.iris.localai.agent.workspace.IridisLayout.notice(r)?.let { container.agent.workspaceNote.value = it } }
         }
         // the raw history index (recall) follows every save; once, it indexes the saved conversations.
         container.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
