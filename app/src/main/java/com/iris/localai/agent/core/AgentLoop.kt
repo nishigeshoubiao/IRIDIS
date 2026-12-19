@@ -151,6 +151,8 @@ object AgentPrompt {
             }
             if (tools.any { it.name == "browser" }) {
                 append("- 用 browser 找视频/文章：先 read，优先点快照里标了 [视频] 的链接；标了 [活动/广告/推广，不是视频] 或 [直播，不是视频] 的卡片不要点；点错进了活动页/广告页就直接 browser(action=back) 返回换一个，不要反问用户。\n")
+                append("- 用户已经给了网址/链接（http… 或 github.com/… 等）：第一步直接 browser(action=\"open\", url=\"完整网址\") 打开，禁止把网址当关键词丢进 web_search 或搜索引擎；如果已经在搜索结果页且第一条/明显匹配的就是目标链接，立刻 browser(action=\"click\", id=编号) 点进去，不能只看搜索摘要就回答。\n")
+                append("- 下载 GitHub 仓库里编译好的 APK：打开仓库页后先 read，点 Releases 链接（或页面里的最新 release / .apk 文件链接）进去，再 browser(action=\"download\", url=完整链接)（或点 .apk 资源链接）；只有下载工具确认成功才说已下载，没有发布 APK 就如实说明。\n")
             }
             if (tools.any { it.name == "image_search" } || webOn) {
                 append("- 用户发来图片只让你识别/提取/翻译图片上的文字（如「识别图片上面的英文」「翻译图里的字」）：直接读图回答，不要调用 image_search、web_search、firecrawl 或抓网页；image_search 用于反查图片内容本身（出处/作品/角色/人物/画师/同款/地点等）。\n")
@@ -398,6 +400,7 @@ class AgentLoop(
         var nudged = false
         var toolPushed = false
         var promiseRetried = 0
+        var plainRetry = 0
         // 3.7.39: 本轮临时停用反复失败/限流的工具，避免小模型被同一个 MCP 错误卡十几步、烧光上下文。
         val failedToolCount = HashMap<String, Int>()
         val disabledTools = HashSet<String>()
@@ -453,8 +456,8 @@ class AgentLoop(
                     // 3.7.56：以前只在「还没执行过任何工具」时才拦截「请稍等/我将调用」这类空承诺；已经做过几步后模型
                     // 说「请稍等，我正在定位评论输入框」却不再发工具调用时，会被当成最终回答直接结束（用户看到思考结束了它还说要继续）。
                     // 现在只要正文像「马上要做」的承诺，不管之前做过几步都推它真的发出调用，最多两次。
-                    val promise = promiseTool != null ||
-                        (if (hadRealStep) looksLikeStopPromise(answer) else looksLikePromise(answer))
+                    val promise = tools.isNotEmpty() && (promiseTool != null ||
+                        (if (hadRealStep) looksLikeStopPromise(answer) else looksLikePromise(answer)))
                     if (promise) {
                         if (promiseRetried < 2 && calls < maxSteps) {
                             promiseRetried++
@@ -516,6 +519,20 @@ class AgentLoop(
                     msgs += PromptMessage(PromptMessage.USER, AgentPrompt.retryHint(p.error))
                 }
                 is ParsedReply.Call -> {
+                    // 3.7.59：本轮没有给任何工具（如「你能干嘛」能力介绍）却硬发调用：忽略调用，让它用文字直接答。
+                    if (tools.isEmpty()) {
+                        if (plainRetry == 0) {
+                            plainRetry++
+                            carry = AgentCarry.join(carry, ToolCallParser.visibleText(answer)).trim()
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                            msgs += PromptMessage(PromptMessage.USER, "No tools are enabled for this turn. Answer the user's question directly in plain words; do not call any tool.")
+                            continue
+                        }
+                        val kept = carry; carry = ""
+                        val text = AgentCarry.join(kept, ToolCallParser.stripCalls(answer)).trim()
+                        return AgentOutcome(text.ifBlank { "我可以聊天、回答问题；启用工具后还能帮你联网搜索、识图、操作网页。你想做什么可以直接告诉我。" },
+                            steps.toList(), AgentStop.DONE)
+                    }
                     retried = false
                     failedRaw.clear()
                     if (calls >= maxSteps) return finishAtLimit(msgs, fixed, p)

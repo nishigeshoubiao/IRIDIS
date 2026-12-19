@@ -52,6 +52,20 @@ object PromptIntent {
     }
 
     fun isVideoRelated(text: String): Boolean = VIDEO_WORD.containsMatchIn(text)
+
+    /**
+     * 3.7.59：用户在问「你能干嘛 / 你会什么 / 你有什么功能」——直接用文字介绍能力，绝不调用工具
+     * （小模型容易在能力问题里乱调 image_search，然后回一句「请上传图片」）。
+     */
+    private val CAPABILITY_Q = Regex("^(你|您)(现在|到底|都)?(能|会|可以)?(帮我)?(干|做|帮|聊)?(嘛|啥|什么|哪些|什么功能|什么能力|啥功能|干什么|做什么|帮什么|帮啥|干嘛|干啥|做什么用|有什么用|干嘛用)(的)?$|^(你|您)(现在|到底|都)?(有|还有)(什么|哪些|啥)(功能|能力|本事|用处|用)|^介绍一下(你|您)?(自己|你自己|的能力|的功能)|^(你|您)是谁$|^你是什么(模型|ai|助手)$")
+    fun isCapabilityQuestion(text: String): Boolean {
+        var t = text.trim().lowercase()
+        if (t.isEmpty() || t.length > 30) return false
+        t = t.replace(Regex("[\\s，,。.!！?？~～、]"), "")
+        for (g in listOf("你好", "您好", "嗨", "哈喽", "hello", "hi")) if (t.startsWith(g)) { t = t.removePrefix(g); break }
+        if (t.isEmpty()) return false
+        return CAPABILITY_Q.containsMatchIn(t)
+    }
 }
 
 /** 3.7.13: 身份/简单对比/写提示词等不需要长推理的问题，直接回答（关闭思考，避免几秒~几十秒的空想）。 */

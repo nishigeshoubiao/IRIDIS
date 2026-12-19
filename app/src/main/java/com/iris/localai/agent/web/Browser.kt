@@ -53,7 +53,7 @@ object BrowserTool : AgentTool {
     override val name = "browser"
     override val label = "浏览器调用"
     override val description = "让智能体直接操控内置浏览器：打开网页、点击（按元素编号 id、按文字如 点赞、或带视觉的模型按截图坐标 x+y 点击图片/图标）、输入、滚动、返回、看图、下载文件（支持 JavaScript 和登录）。普通查资料请用网页搜索，不需要它。"
-    override val promptLine = "browser(action: open|read|click|type|press|scroll|back|shot|download, url?, id?, text?, x?, y?, submit?, key?): drive the in-app browser; read lists clickable elements (including comment boxes / buttons inside dynamic sections, shown as input:rich; inputs are tagged ←评论框 or ←弹幕框, buttons tagged （发弹幕，不是评论）); click takes id OR text (label like 点赞) OR x+y (0-1000 relative screenshot coords — click images/icons/cards); type(id=…, text=…, submit?: bool) fills input:rich/textarea boxes — id 只填纯数字（如 44，不要写 [44]）；发 B站评论最稳的做法：先 read 找标着「←评论框」的输入框（placeholder 常是「天青色等烟雨，评论区在等你」），然后一步 browser(action=type, id=评论框编号, text=评论内容, submit=true)：工具会自动在评论区找「发布」按钮点击（找不到会自动往下滚再找，仍找不到就按 Ctrl+Enter/回车），结果末尾的 [提交结果] 会写明是否点到、输入框是否已清空；提交后看最新截图/快照确认输入框已空并且评论列表里出现了你发的评论，没出现就 scroll(direction=down) 后 read 找「发布」点 click(text=发布) 或按截图坐标 click(x,y) 点蓝色「发布」按钮，直到真的发出去；NEVER click the 发送 button at the top of the page (that sends 弹幕, not a comment); press(key=Enter) presses Enter on the focused/last typed box (自动优先点旁边的发布/提交按钮，找不到才回车); scroll(direction: down|up|top|bottom); shot = look at the page again; with a vision model every action returns a screenshot (red ring = where you clicked; grid lines mark 250/500/750); when looking for a video/article, prefer links tagged [视频] (href has /video/BV…) and avoid cards tagged [活动/广告/推广，不是视频] or 直播 — if you land on an activity/ad page by mistake, call browser(action=back) and pick a real [视频] link instead of asking the user; download waits until finished and reports the real size or failure — only say 下载完成 when the tool says so"
+    override val promptLine = "browser(action: open|read|click|type|press|scroll|back|shot|download, url?, id?, text?, x?, y?, submit?, key?): drive the in-app browser; read lists clickable elements (including comment boxes / buttons inside dynamic sections, shown as input:rich; inputs are tagged ←评论框 or ←弹幕框, buttons tagged （发弹幕，不是评论）); click takes id OR text (label like 点赞) OR x+y (0-1000 relative screenshot coords — click images/icons/cards); type(id=…, text=…, submit?: bool) fills input:rich/textarea boxes — id 只填纯数字（如 44，不要写 [44]）；发 B站评论最稳的做法：先 read 找标着「←评论框」的输入框（placeholder 常是「天青色等烟雨，评论区在等你」），然后一步 browser(action=type, id=评论框编号, text=评论内容, submit=true)：工具会自动在评论区找「发布」按钮点击（找不到会自动往下滚再找，仍找不到就按 Ctrl+Enter/回车），结果末尾的 [提交结果] 会写明是否点到、输入框是否已清空；提交后看最新截图/快照确认输入框已空并且评论列表里出现了你发的评论，没出现就 scroll(direction=down) 后 read 找「发布」点 click(text=发布) 或按截图坐标 click(x,y) 点蓝色「发布」按钮，直到真的发出去；NEVER click the 发送 button at the top of the page (that sends 弹幕, not a comment); press(key=Enter) presses Enter on the focused/last typed box (自动优先点旁边的发布/提交按钮，找不到才回车); scroll(direction: down|up|top|bottom); shot = look at the page again; with a vision model every action returns a screenshot (red ring = where you clicked; grid lines mark 250/500/750); when looking for a video/article, prefer links tagged [视频] (href has /video/BV…) and avoid cards tagged [活动/广告/推广，不是视频] or 直播 — if you land on an activity/ad page by mistake, call browser(action=back) and pick a real [视频] link instead of asking the user; download waits until finished and reports the real size or failure — only say 下载完成 when the tool says so; when the user already gave a URL, open that exact URL with browser(action=open, url=…) instead of searching, and on search results click the matching link (browser(action=click, id=…)) instead of answering from snippets; to download a repo APK, open the repo page, click Releases / latest release, then click or download the .apk asset link and only report success after the download tool confirms it"
     override val risk = ToolRisk.NETWORK
     // 3.7.43: no longer gated by 联网搜索 — on by default, allowed without asking, so the agent can
     // freely navigate/click/type/download. The user can watch it from the notification or the launcher shortcut.
@@ -233,12 +233,28 @@ object BrowserText {
             "请直接用一两句话告诉用户：当前页面需要登录，请点开「观看」（或通知里的浏览器）用手机扫码登录，登录完成后回复「继续」，然后等待用户回复。"
     }.getOrNull()
 
+    /** 3.7.59: 小模型常把用户给的网址混在搜索短语里（如「github github.com/owner/repo」）；把里面的完整网址拆出来直接打开。 */
+    private val URL_IN_TEXT: Regex by lazy {
+        Regex("(?i)https?://[A-Za-z0-9\\-._~:/?#@!$&'*+,;=%]+|(?:www\\.)?(?:[a-z0-9-]+\\.)+(?:com|cn|org|net|io|dev|app|me|top|xyz|edu|gov)(?:/[A-Za-z0-9\\-._~:/?#@!$&'*+,;=%]*)?")
+    }
+    fun extractDirectUrl(raw: String): String? {
+        val u = raw.trim()
+        if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
+            return u.takeWhile { !it.isWhitespace() }.trimEnd('.', ',', ';', ')', '。', '，', '；')
+        }
+        if (u.contains('.') && !u.contains(' ')) return u
+        val m = URL_IN_TEXT.find(u)?.value ?: return null
+        val clean = m.trimEnd('.', ',', ';', ')', '。', '，', '；')
+        return if (clean.startsWith("http", true)) clean else "https://$clean"
+    }
+
     fun normalizeUrl(raw: String): String {
         val u = raw.trim()
         return when {
-            u.startsWith("http://", true) || u.startsWith("https://", true) -> u
+            u.startsWith("http://", true) || u.startsWith("https://", true) -> u.takeWhile { !it.isWhitespace() }
             u.contains('.') && !u.contains(' ') -> "https://$u"
-            else -> "https://www.bing.com/search?q=" + java.net.URLEncoder.encode(u, "UTF-8")
+            else -> extractDirectUrl(u)
+                ?: ("https://www.bing.com/search?q=" + java.net.URLEncoder.encode(u, "UTF-8"))
         }
     }
 

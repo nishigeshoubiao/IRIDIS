@@ -314,8 +314,21 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         if (com.iris.localai.agent.core.PromptIntent.isPromptWriting(userTextNow)) {
             tools = tools.filterNot { it.name == GenerateImageTool.name }
         }
+        // 3.7.59：问「你能干嘛 / 有什么功能」时直接用文字介绍，本轮禁用全部工具（避免乱调 image_search 回「请上传图片」）。
+        val capabilityQuestion = com.iris.localai.agent.core.PromptIntent.isCapabilityQuestion(userTextNow)
+        val toolsForCapability = tools
+        if (capabilityQuestion) tools = emptyList()
+        // 3.7.59：用户已经发了网址/链接时，直接用 browser 打开这个网址（不再先拿去 web_search）。
+        val directUrl = directUrlFor(conversation.value.messages, userTextNow)
+        if (directUrl != null && !explicitSearchWanted(userTextNow)) {
+            val hasBrowser = tools.any { it.name == "browser" }
+            val hasWeb = tools.any { it.name == "web" }
+            if (hasBrowser || hasWeb) tools = tools.filterNot { it.name == "web_search" || (hasBrowser && it.name == "web") }
+        }
+        val directUrlNote = if (directUrl != null) "\n\n<direct_url>\n用户已经给了网址：$directUrl\n涉及这个链接时不要把它当搜索关键词，不要调用 web_search 或搜索引擎；第一步直接 browser(action=\"open\", url=\"$directUrl\") 打开它（没有 browser 再用 web(url=\"$directUrl\")）。打开后先 browser(action=\"read\") 看真实页面；要下载 APK 就继续点 Releases / 最新版本 / .apk 链接再用 browser(action=\"download\", url=…)；如果打开的是搜索结果页，第一条明显是目标链接就立刻 browser(action=\"click\", id=编号) 点进去，绝不能只看搜索摘要就回答。\n</direct_url>" else ""
         // 3.7.6: 用户发了图片并在问出处/什么动漫/谁画的 → 第一步强制先走 image_search（不让 MCP/联网搜索抢跑）
         val visionModel = ready?.details?.supportsVision == true
+        val capabilityNote = if (capabilityQuestion) capabilityBlock(toolsForCapability, visionModel) else ""
         // 3.7.48: 浏览器截图只给真正能看图的模型——本地视觉模型（挂了 mmproj）直接可以；
         // 外部模型要支持图片（或之前成功带图请求过），否则文字模型会被服务端 400（NO_VISION）。
         val remoteKey = ready?.model?.fileName
@@ -354,7 +367,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         val visionBrowserBlock = if (browserVision) "\n\n<vision_browser>\n当前模型能直接看见图片；内置浏览器（browser 工具）每次操作后都会附上最新页面截图（红圈 = 你上一次点击的位置；淡青网格线标了 250/500/750 坐标刻度）。\n- 先看截图再下结论：截图 + 页面标题/URL 才是真实状态。说「已打开视频页 / 已点赞 / 已评论」之前，截图里必须真的有对应变化；截图没变就是刚才没点中。禁止编造成功，禁止说「模拟的操作结果」。\n- 点图片、视频封面、图标、卡片、任意位置：browser(action=click, x=…, y=…)，x,y 是 0-1000 相对坐标（可借网格线估位置；左上 (0,0)，右下 (1000,1000)，正中间 (500,500)）。\n- 点按钮/文字/输入框前先 browser(action=read)：快照会列出当前可点的元素编号（包括动态加载的评论框 input:rich；评论区没出现就先 scroll down 再 read）。快照里带「←评论框」标记的是评论框（placeholder 常是「天青色等烟雨，评论区在等你」）；带「←弹幕框，不是评论」的是视频顶部的弹幕输入框；按钮后面标「（发弹幕，不是评论）」的是发弹幕的「发送」，绝对不要点。点击用 click(id=…)，快照里没看到目标再用 click(text=文字)。\n- 写评论的固定顺序（B站新版评论区回车不提交，一定要点「发布」；页面窄的时候「发布」按钮可能要先往下滑评论区才出现）：① read 找带「←评论框」标记的 input:rich / textarea，记下纯数字编号（id 写 44，不要写 [44]）→ ② 一步调用 browser(action=type, id=评论框编号, text=评论内容, submit=true)：工具会自动在评论区找「发布」按钮并点击，找不到会自动往下滚一屏再找、再按 Ctrl+Enter/回车，结果末尾的 [提交结果] 会写明是否点到、输入框是否已清空 → ③ 看返回的最新截图和 [提交结果]：如果输入框里文字还在、评论列表里没有你的评论，就是还没发出去——按截图找到蓝色「发布」按钮用 browser(action=click, x=…, y=…) 点，或 browser(action=scroll, direction=down) 后 read 找标着「←发布按钮」的 button 再 click(id=…)/click(text=发布)；多试几次直到输入框清空且评论出现在列表里 → ④ 只有截图/快照里真的看到你的评论才能说「已评论」；没看到就如实说卡在哪一步，绝不能编造成功。严禁点击页面顶部弹幕栏的「发送」按钮——那是发弹幕，不是评论。" else ""
         val attachBlock = com.iris.localai.util.io.Attachments.agentBlock(
             userAttachments, com.iris.localai.agent.mcp.McpAttachHints.build(tools),
-        ) + skillBlock + GenuiNative.turnBlock(userTextNow) + (if (imageOriginFirst) "\n\n<must_use_image_search>\n用户发了图片并问的是图片本身（出处 / 动漫 / 电影 / 电视剧 / 综艺 / 明星 / 演员 / 歌手 / 人物 / 画师 / 画手 / 插画师 / 作者 / 同款 / 地点 / 商品等任何类型）：第一步必须直接调用 image_search()（无参数，App 会自动把本轮图片上传 SauceNAO / trace.moe / ascii2d / IQDB / 百度识图 图库）。在 image_search 返回之前禁止先调用 firecrawl_scrape、firecrawl_search、web_search、skill、浏览器或任何其他工具，也不要凭画面描述猜。\n</must_use_image_search>" else "") + ocrDirectNote + visionBrowserBlock + lookupNudge(userTextNow, tools)
+        ) + skillBlock + GenuiNative.turnBlock(userTextNow) + (if (imageOriginFirst) "\n\n<must_use_image_search>\n用户发了图片并问的是图片本身（出处 / 动漫 / 电影 / 电视剧 / 综艺 / 明星 / 演员 / 歌手 / 人物 / 画师 / 画手 / 插画师 / 作者 / 同款 / 地点 / 商品等任何类型）：第一步必须直接调用 image_search()（无参数，App 会自动把本轮图片上传 SauceNAO / trace.moe / ascii2d / IQDB / 百度识图 图库）。在 image_search 返回之前禁止先调用 firecrawl_scrape、firecrawl_search、web_search、skill、浏览器或任何其他工具，也不要凭画面描述猜。\n</must_use_image_search>" else "") + ocrDirectNote + visionBrowserBlock + lookupNudge(userTextNow, tools) + capabilityNote + directUrlNote
         val history = if (attachBlock.isEmpty()) history0 else history0.toMutableList().also { h ->
             val i = h.indexOfLast { it.role == PromptMessage.USER && !it.content.startsWith("<tool_response>") }
             if (i >= 0) h[i] = h[i].copy(content = h[i].content + attachBlock)
@@ -516,3 +529,40 @@ private fun lookupNudge(userText: String, tools: List<AgentTool>): String {
     if (!LOOKUP_CUE.containsMatchIn(t)) return ""
     return "\n\n<auto_lookup>\n用户这句「" + t + "」可能是在说你不认识的网络梗/主播/人名/新词/事件：不要反问「你是指什么 / 想让我帮你做什么」，也不要问「要不要我搜」——先直接调用 web(query=\"" + t + " 什么梗 什么意思\")（或 web_search）搜一下，查清楚后用 1~2 句解释，再按当前角色和上下文直接回答或接话；如果确实是普通问候/闲聊就正常回答。\n</auto_lookup>"
 }
+
+
+/** 3.7.59: 回答「你能干嘛」时列出的真实能力（按本轮实际启用的工具生成）。 */
+private fun capabilityBlock(tools: List<AgentTool>, vision: Boolean): String {
+    val names = tools.map { it.name }.toSet()
+    val lines = ArrayList<String>()
+    lines += "- 本地离线聊天、问答、写作、翻译、总结"
+    if (vision) lines += "- 看图，识别、提取或翻译图片里的文字和内容"
+    if ("image_search" in names) lines += "- 你发图片后，反查图片出处、人物、作品、画师、同款等"
+    if ("web" in names || "web_search" in names) lines += "- 联网搜索实时信息（新闻、价格、版本、天气等）和读网页"
+    if ("browser" in names) lines += "- 打开并操作网页（比如找视频、看页面）"
+    if ("generate_image" in names) lines += "- 生成或修改图片"
+    if (names.any { it == "list" || it == "read" || it == "write" || it == "edit" || it == "tidy" }) lines += "- 读写、整理工作区里的文件"
+    if ("memory" in names) lines += "- 记住你的偏好和长期信息"
+    if ("skill" in names) lines += "- 使用已安装的技能"
+    if (names.any { it.startsWith("mcp_") }) lines += "- 调用你接入的 MCP 工具"
+    return "\n\n<capability_question>\n用户是在问你能做什么/有什么功能：直接用自然的中文口头回答（可以用简短列表），只提下面真实可用的能力，不要逐个念内部工具名，不要调用任何工具，不要要求用户上传图片。\n" +
+        lines.joinToString("\n") + "\n</capability_question>"
+}
+
+
+/** 3.7.59：从用户这句话（或紧邻的上一句「这个/链接」）里找完整网址。 */
+private val URL_FIND = Regex("(?i)https?://[A-Za-z0-9\\-._~:/?#@!$&'*+,;=%]+|(?:www\\.)?(?:[a-z0-9-]+\\.)+(?:com|cn|org|net|io|dev|app|me|top|xyz|edu|gov)(?:/[A-Za-z0-9\\-._~:/?#@!$&'*+,;=%]*)?")
+private fun urlsIn(text: String): List<String> = URL_FIND.findAll(text).map {
+    it.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '。', '，', '；', '！', '？', '）', '】')
+}.filter { it.length >= 4 }.distinct().toList()
+private fun directUrlFor(messages: List<ChatMessage>, userTextNow: String): String? {
+    urlsIn(userTextNow).firstOrNull()?.let { return it }
+    if (Regex("这个|链接|地址|网址|仓库|页面|它|下载|打开|访问|apk|release|github", RegexOption.IGNORE_CASE).containsMatchIn(userTextNow)) {
+        for (m in messages.filter { it.role == Role.USER }.takeLast(5).dropLast(1).asReversed()) {
+            urlsIn(m.content).firstOrNull()?.let { return it }
+        }
+    }
+    return null
+}
+private fun explicitSearchWanted(text: String): Boolean =
+    Regex("搜一下|搜搜|搜索|搜网页|上网搜|网上搜|查资料|百度一下|谷歌一下|百度搜|必应搜").containsMatchIn(text)
