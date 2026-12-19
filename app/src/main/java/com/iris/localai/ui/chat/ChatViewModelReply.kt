@@ -265,7 +265,7 @@ internal fun ChatViewModel.planFor(conv: Conversation, ready: EngineState.Ready?
         "\n" + com.iris.localai.agent.core.TimeSense.line() else ""
     val baseSystem = withLang(cardSystem(conv, eff.systemPrompt, ready).trim()) + "\n\n" + com.iris.localai.agent.core.NowTime.line() + timeSenseLine +
         "\n" + com.iris.localai.agent.core.ModelIdentity.line(ready?.model?.displayName) +
-        "\n【网络梗理解】遇到「路边」「五连跳」这类网络梗/黑话/游戏术语：先用 1~2 句话解释最可能的意思（例如「路边」常是「路边一条狗」的省略，指菜、弱、没存在感），不要只反问用户；然后必须直接回答用户真正的问题（比较、评价或是不是），不能只解释梗就结束。不确定时说明是语境推测，智能体模式可联网核实。" + genuiSystem
+        "\n【网络梗理解】遇到「路边」「五连跳」「康神开播了」这类网络梗/黑话/新词/人名/游戏术语：不要反问用户，也绝不要问「要不要我帮你查 / 要不要联网搜」——直接给出最可能的解释（1~2 句，不确定就说明是语境推测），然后回答或接话；角色扮演保持角色口吻直接接话，不要停下来征求同意。智能体模式下不知道就直接联网搜索后再回答。" + genuiSystem
     // 智能体 history carries earlier tool steps (rolled up); a compaction summary replaces
     // the folded messages; the frozen long-term memory joins the system prompt.
     val active = ContextAssembly.active(conv.messages, conv.contextStartAfterId, withTools = agent, vision = ready?.details?.supportsVision == true)

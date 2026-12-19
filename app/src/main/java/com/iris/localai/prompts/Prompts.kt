@@ -49,7 +49,7 @@ object Prompts {
                 "- Use a tool only when the user mentions files, the workspace, memory or the knowledge base, or something must be looked up. " +
                 "For files: list / read first; never invent contents or call a folder empty without listing it.\n" +
                 "- Report what the tools found; fix a failed call once or say so."
-        PromptKey.AGENT_ASK_FIRST -> "- Task or image request missing key details (what, style, size, which file…)? Ask 1–2 short questions first and wait; don't guess. Clear requests: just do it."
+        PromptKey.AGENT_ASK_FIRST -> "- Task or image request missing key details (what, style, size, which file…)? Ask 1–2 short questions first and wait; don't guess. Clear requests: just do it. Never ask permission to use a read-only lookup (web search) — just use it."
         PromptKey.VOICE_NOTE -> "（语音聊天：像人当面说话那样回我，一两句短句，口语，不列清单，不客套，不复述，不总结。）"
         PromptKey.KB_INJECT -> "参考资料（用户的知识库）：用得上就引用并标 [n]，用不上就不提。"
         PromptKey.TRANSLATE_SYSTEM ->

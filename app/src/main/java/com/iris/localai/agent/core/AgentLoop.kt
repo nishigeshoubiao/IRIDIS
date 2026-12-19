@@ -101,6 +101,8 @@ object AgentPrompt {
         // "then report their findings" was lost in the 2.1.6 trim ("When done, answer briefly
         // with what you did"): small models ended a news search with "已搜索" or nothing at all.
         if (askFirst) append(com.iris.localai.prompts.Prompts.get(com.iris.localai.prompts.PromptKey.AGENT_ASK_FIRST)).append('\n')
+        // 3.7.58: 删掉「懂梗助手」技能——不懂就自己搜，禁止反问用户或先征求同意。
+        append("- 遇到不懂的东西（网络梗/黑话/新词/缩写/人名/主播/事件，如「康神开播了」「路边」「五连跳」）：不要反问用户「你是指什么」「想让我帮你做什么」，也不要问「要不要我帮你查 / 要不要联网搜」；有联网工具就直接搜「原句 + 什么梗/什么意思/是谁」，查清楚后用 1~2 句解释并直接回答或接话（角色扮演也直接搜完按角色口吻说）；没有联网工具就按已有知识给出最可能的解释，不要停下来问。先问清楚只用于缺少关键信息的创作、生成、修改、删除、登录/付款任务。\n")
         append('\n')
 
         append("# Tool calls\n")
@@ -144,8 +146,8 @@ object AgentPrompt {
             if (webOn) {
                 append("- 工具选择：用户说「搜/查/搜索一下/找一下/看看」某样东西，或问新闻、价格、版本、天气、人物、作品、地点、概念、常识等任何外部信息：一律用 web 联网搜网页或读那页，禁止用 list 查这些。list 只查用户自己的工作区文件和 config/，只有用户明确说「在我发给你的文件/之前聊过的记录里找」或找本地文件时才用；list 没找到就立刻改用 web，不要换关键词反复搜本地；list 搜到的旧记录也不能当作网上的最新信息。\n")
             }
-            if (webOn || tools.any { it.name == SkillTool.name }) {
-                append("- 遇到看不懂的网络梗/黑话/缩写/游戏术语（如「路边」「五连跳」）：不要直接反问用户；先结合上下文理解，可先 skill(name=\"懂梗助手\") 查常见梗词典，并用 web 搜「词 + 什么梗/什么意思/游戏名」核实。解释梗最多 1~2 句，然后必须直接回答用户真正的问题（问比较/评价/是不是，就给出明确结论），不能只解释梗就结束。\n")
+            if (webOn) {
+                append("- 不知道的梗/词/人/事（如「康神开播了」「路边」「五连跳」）：必须直接调用 web(query=\"原词 + 什么梗/什么意思/是谁\") 或 web_search 搜一下，再解释并回答/接话；不要反问用户，也不要问要不要搜；解释最多 1~2 句，然后必须直接回答用户真正的问题（问比较/评价/是不是，就给出明确结论）。搜不到就按字面和上下文给出最可能的解释并说明是推测，不要编造出处。\n")
             }
             if (tools.any { it.name == "browser" }) {
                 append("- 用 browser 找视频/文章：先 read，优先点快照里标了 [视频] 的链接；标了 [活动/广告/推广，不是视频] 或 [直播，不是视频] 的卡片不要点；点错进了活动页/广告页就直接 browser(action=back) 返回换一个，不要反问用户。\n")
