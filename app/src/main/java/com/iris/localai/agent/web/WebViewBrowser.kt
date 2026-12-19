@@ -64,6 +64,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     @Volatile private var shotSeq = 0
     /** 3.7.54: 上一次 clickText 是否因为点到「发弹幕的发送按钮」而被拦下（给浏览器工具报准确的原因）。 */
     @Volatile private var clickBlocked: String? = null
+    /** 3.7.57: 最近一次提交评论（type submit=true / press Enter）的真实结果说明，只对当次工具调用有效。 */
+    @Volatile private var submitNote: String? = null
 
     /**
      * the `browser` tool and 浏览器搜索 share this one WebView, so every call holds this lock
@@ -73,6 +75,7 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
 
     private fun <T> exclusive(block: () -> T): T {
         if (!gate.tryLock(BUSY_WAIT_S, TimeUnit.SECONDS)) throw IllegalStateException("浏览器正忙，请稍后再试")
+        submitNote = null
         try { return block() } finally { gate.unlock() }
     }
 
@@ -251,7 +254,31 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val t = System.currentTimeMillis()
         val r = js(BrowserScripts.type(id, text, submit)) ?: return@exclusive null
         if (!r.contains("ok")) return@exclusive null
-        if (submit) settle(t) else pause(300)
+        if (!submit) { pause(300); return@exclusive readSnapshot() }
+        // 3.7.57: 不再只靠回车（B站新版评论区回车不提交）——先等输入后的按钮渲染出来，再点旁边的「发布」按钮；
+        // 没清空就往下滚一屏重试（用户反馈往下滑「发布」才出现），最后把真实结果告诉模型，避免它瞎猜。
+        pause(430)
+        var sub = jsString(js(BrowserScripts.submitLast()))
+        pause(1100)
+        var present = jsString(js(BrowserScripts.typeStillPresent()))
+        if (present == "yes" && sub != "noinput") {
+            js(BrowserScripts.scroll("down"))
+            pause(650)
+            val sub2 = jsString(js(BrowserScripts.submitLast()))
+            if (sub2.startsWith("clicked") || sub2 == "enter") sub = sub2
+            pause(1100)
+            present = jsString(js(BrowserScripts.typeStillPresent()))
+        }
+        val btn = if (sub.startsWith("clicked")) sub.removePrefix("clicked:") else ""
+        submitNote = when {
+            sub == "noinput" -> "找不到刚输入的输入框，没有提交"
+            present == "no" -> if (btn.isNotEmpty()) "已自动点击「$btn」提交，输入框已清空" else "没找到「发布」按钮，已按 Ctrl+Enter/回车提交，输入框已清空"
+            present == "gone" -> if (btn.isNotEmpty()) "已自动点击「$btn」，输入框已消失（多半已发出，请看截图确认）" else "已按回车提交，输入框已消失（请看截图确认）"
+            btn.isNotEmpty() -> "已自动点击「$btn」，但输入框里的文字还在——可能没发出去，请看截图确认并用 click(x,y)/click(text=发布) 再点一次"
+            else -> "没找到「发布」按钮，已按回车但输入框里的文字还在——请 scroll(direction=down) 后 read 找「发布」按钮再点，或按截图坐标 click(x,y) 点蓝色「发布」按钮"
+        }
+        settle(t)
+        pause(500)
         readSnapshot()
     }
 
@@ -279,16 +306,42 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
 
     override fun lastClickBlocked(): String? = clickBlocked
 
-    /** 3.7.54: 按一下键盘键（默认 Enter）——焦点/上次输入的框在评论框时，回车提交评论。 */
+    /** 3.7.54: 按一下键盘键（默认 Enter）——焦点/上次输入的框在评论框时，回车提交评论。3.7.57: Enter 优先点旁边的发布按钮。 */
     override fun press(key: String): PageSnapshot? = exclusive {
         lastTap = null
         val t = System.currentTimeMillis()
-        val r = js(BrowserScripts.press(key.ifBlank { "Enter" })) ?: return@exclusive null
-        if (!r.contains("ok")) return@exclusive null
+        val k = key.ifBlank { "Enter" }
+        val r = jsString(js(BrowserScripts.press(k)))
+        if (!r.contains("ok") && !r.startsWith("clicked") && r != "enter") return@exclusive null
+        if (k.equals("Enter", true)) {
+            pause(1000)
+            var present = jsString(js(BrowserScripts.typeStillPresent()))
+            var sub = r
+            if (present == "yes" && sub != "noinput") {
+                js(BrowserScripts.scroll("down"))
+                pause(650)
+                val r2 = jsString(js(BrowserScripts.submitLast()))
+                if (r2.startsWith("clicked") || r2 == "enter") sub = r2
+                pause(1000)
+                present = jsString(js(BrowserScripts.typeStillPresent()))
+            }
+            val btn = if (sub.startsWith("clicked")) sub.removePrefix("clicked:") else ""
+            submitNote = when {
+                present == "no" -> if (btn.isNotEmpty()) "已自动点击「$btn」提交，输入框已清空" else "已按回车提交，输入框已清空"
+                present == "gone" -> "输入框已消失（多半已提交，请看截图确认）"
+                btn.isNotEmpty() -> "已自动点击「$btn」，但输入框里的文字还在——请看截图确认，没发出去就再用 click(x,y) 点「发布」"
+                else -> "已按回车但输入框里的文字还在——请看截图确认，没发出去就 scroll(direction=down) 后点「发布」"
+            }
+            settle(t)
+            pause(500)
+            return@exclusive readSnapshot()
+        }
         settle(t)
         pause(600)
         readSnapshot()
     }
+
+    override fun lastSubmitNote(): String? = submitNote
 
     override fun scroll(direction: String): PageSnapshot? = exclusive {
         lastTap = null
@@ -817,6 +870,65 @@ try{e.click();}catch(x){}
 return res;})()
 """.trimIndent()
 
+    /** 3.7.57: shared JS for submitting a comment/chat input: find the nearby 发布/提交/发送 button (including inside
+     * Shadow DOM), click it once; if none is found (or hidden), fall back to Ctrl+Enter + Enter key events. */
+    private const val SUBMIT_JS = """
+function __irisAll2(root,o){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)__irisAll2(e.shadowRoot,o);o.push(e);}return o;}
+function __irisClean2(s){return (s||'').replace(/\s+/g,' ').trim();}
+function __irisSubmit2(el){
+  if(!el)return 'noinput';
+  function vis(e){try{var r=e.getBoundingClientRect();return r.width>0&&r.height>0;}catch(x){return false;}}
+  var er;try{er=el.getBoundingClientRect();}catch(x){er={left:0,top:0,width:0,height:0};}
+  var ex=er.left+er.width/2,ey=er.top+er.height/2;
+  var dm=false;
+  try{var ed=el;for(var k=0;k<5&&ed;k++){var tx=((ed.getAttribute&&(ed.getAttribute('placeholder')||ed.getAttribute('aria-placeholder')||ed.getAttribute('aria-label')||ed.getAttribute('title')))||'')+' '+(typeof ed.className=='string'?ed.className:'')+' '+(ed.tagName||'');if(/弹幕|danmaku|dm-text|dm-input/i.test(tx)){dm=true;break;}ed=ed.parentElement||(ed.getRootNode&&ed.getRootNode().host)||null;}}catch(x){}
+  var roots=[];try{var rr=el.getRootNode();while(rr){roots.push(rr);if(rr.host)rr=rr.host.getRootNode();else break;}}catch(x){}
+  roots.push(document);
+  var seen=[];var cands=[];
+  for(var ri=0;ri<roots.length;ri++){var arr=[];try{arr=__irisAll2(roots[ri],[]);}catch(x){}
+    for(var i=0;i<arr.length;i++){var e=arr[i];if(seen.indexOf(e)>=0)continue;seen.push(e);if(e===el||(e.contains&&e.contains(el)))continue;
+      var txt=__irisClean2(e.innerText||e.textContent||'');var al=__irisClean2((e.getAttribute('aria-label')||'')+' '+(e.getAttribute('title')||''));var cls=(typeof e.className=='string'?e.className:'');
+      var hay=(txt+' '+al+' '+cls).toLowerCase();var tl=txt.toLowerCase();
+      var exact=/^(?:发布|发表|提交|发表评论|发布评论|发送|reply|post|publish|submit|send)(?![\s\S])/.test(tl);
+      var fuzzy=/(发布|发表|提交|publish|submit|reply-btn|send-btn)/.test(hay);
+      if(!exact&&!fuzzy)continue;
+      if(/(取消|cancel|回复\s*ta|回复他|回复她|回复@)/.test(tl))continue;
+      if(e.disabled||e.getAttribute('aria-disabled')=='true')continue;
+      if(!vis(e))continue;
+      var r=e.getBoundingClientRect();var dx=(r.left+r.width/2)-ex,dy=(r.top+r.height/2)-ey;var d=Math.sqrt(dx*dx+dy*dy);
+      var wt=0;
+      if(tl==='发送'){ if(dm){wt-=800;} else { var er1=null,er2=null;try{er1=e.getRootNode();er2=el.getRootNode();}catch(x){} if(er1!==er2)continue; if(d>250)continue; wt+=600; } }
+      else if(tl==='发布'||tl==='发表'||tl==='提交'||tl==='发表评论'||tl==='发布评论'){ wt-=1000; }
+      else { wt-=400; }
+      if(d>900)continue;
+      if(/comment|reply/.test(hay))wt-=200;
+      var tag=(e.tagName||'').toLowerCase();var hasSr=e.shadowRoot?700:0;var isBtn=(tag=='button'||e.getAttribute('role')=='button'||/(btn|button|publish|submit|confirm)/i.test(hay))?-600:0;
+      cands.push({e:e,s:wt+d+hasSr+isBtn+(r.width*r.height)/20000});
+    }
+  }
+  if(cands.length){cands.sort(function(a,b){return a.s-b.s;});var btn=cands[0].e;
+    try{btn.scrollIntoView({block:'center'});}catch(x){}
+    var r=btn.getBoundingClientRect();var o={bubbles:true,cancelable:true,composed:true,view:window,clientX:r.left+r.width/2,clientY:r.top+r.height/2};
+    try{btn.dispatchEvent(new PointerEvent('pointerdown',o));}catch(x){}
+    try{btn.dispatchEvent(new MouseEvent('mousedown',o));}catch(x){}
+    try{btn.dispatchEvent(new PointerEvent('pointerup',o));}catch(x){}
+    try{btn.dispatchEvent(new MouseEvent('mouseup',o));}catch(x){}
+    try{btn.click();}catch(x){}
+    var nm=__irisClean2(btn.innerText||btn.getAttribute('aria-label')||'提交');
+    return 'clicked:'+nm;
+  }
+  return __irisEnter2(el);
+}
+function __irisEnter2(el){
+  try{el.focus&&el.focus();}catch(x){}
+  var mk=function(ty,ctrl){var ev=new KeyboardEvent(ty,{key:'Enter',code:'Enter',keyCode:13,which:13,ctrlKey:!!ctrl,bubbles:true,cancelable:true,composed:true});try{Object.defineProperty(ev,'keyCode',{get:function(){return 13;}});Object.defineProperty(ev,'which',{get:function(){return 13;}});Object.defineProperty(ev,'charCode',{get:function(){return 13;}});}catch(x){}return ev;};
+  var kd=mk('keydown',true);try{el.dispatchEvent(kd);}catch(x){} if(!kd.defaultPrevented){try{el.dispatchEvent(mk('keypress',true));}catch(x){}} try{el.dispatchEvent(mk('keyup',true));}catch(x){}
+  var kd2=mk('keydown',false);try{el.dispatchEvent(kd2);}catch(x){} if(!kd2.defaultPrevented){try{el.dispatchEvent(mk('keypress',false));}catch(x){}} try{el.dispatchEvent(mk('keyup',false));}catch(x){}
+  if(el.form){try{if(el.form.requestSubmit)el.form.requestSubmit();else el.form.submit();}catch(x){}}
+  return 'enter';
+}
+"""
+
     fun type(id: Int, text: String, submit: Boolean): String {
         val lit = kotlinx.serialization.json.JsonPrimitive(text).toString()
         return """
@@ -841,30 +953,48 @@ if(e.isContentEditable||e.getAttribute('role')=='textbox'){
   e.dispatchEvent(new Event('input',{bubbles:true,composed:true}));e.dispatchEvent(new Event('change',{bubbles:true,composed:true}));
 }
 window.__irisLastType=('$id');
-if($submit){
-  // 3.7.54: 按真实键盘的回车发送（keydown/keypress/keyup，并补上 keyCode=13——有些组件只认 keyCode/which）。
-  var mk=function(ty){var ev=new KeyboardEvent(ty,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true});try{Object.defineProperty(ev,'keyCode',{get:function(){return 13;}});Object.defineProperty(ev,'which',{get:function(){return 13;}});Object.defineProperty(ev,'charCode',{get:function(){return 13;}});}catch(x){}return ev;};
-  var kd=mk('keydown');e.dispatchEvent(kd);
-  if(!kd.defaultPrevented)e.dispatchEvent(mk('keypress'));
-  e.dispatchEvent(mk('keyup'));
-  if(e.form){if(e.form.requestSubmit)e.form.requestSubmit();else e.form.submit();}
-}
+window.__irisLastEl=e;
 return 'ok';})()
 """.trimIndent()
     }
 
-    /** 3.7.54: 在当前焦点/上一次输入的框上按键（默认 Enter）——B站评论输入后按回车提交。 */
+    /** 3.7.57: after type() — find and click the nearby 发布/提交 button (scrolling it into view), or keyboard fallback. */
+    fun submitLast() = """
+(function(){
+$SUBMIT_JS
+var el=window.__irisLastEl||null;
+if(!el||!el.isConnected){
+  el=null;
+  if(window.__irisLastType){var a=__irisAll2(document,[]);for(var i=0;i<a.length;i++){if(a[i].getAttribute&&a[i].getAttribute('data-iris')==(''+window.__irisLastType)){el=a[i];break;}}}
+}
+if(!el){try{var ae=document.activeElement;while(ae&&ae.shadowRoot&&ae.shadowRoot.activeElement)ae=ae.shadowRoot.activeElement;if(ae&&ae!==document.body&&ae!==document.documentElement)el=ae;}catch(x){}}
+return __irisSubmit2(el);})()
+""".trimIndent()
+
+    /** 3.7.57: is the text we just typed still sitting in the input? yes / no / gone(元素被重渲染了). */
+    fun typeStillPresent() = """
+(function(){
+var el=window.__irisLastEl;
+if(!el||!el.isConnected)return 'gone';
+var t='';
+try{if(el.isContentEditable||el.getAttribute('role')=='textbox')t=el.innerText||el.textContent||'';else t=el.value||'';}catch(x){t='';}
+t=(t||'').replace(/\s+/g,' ').trim();
+return t.length?'yes':'no';})()
+""".trimIndent()
+
+    /** 3.7.54: 在当前焦点/上一次输入的框上按键（默认 Enter）——B站评论输入后回车提交。3.7.57: Enter 先点旁边的发布按钮。 */
     fun press(key: String) = """
 (function(){
+$SUBMIT_JS
 var k=${jsStr(key)};var map={Enter:13,Escape:27,Tab:9,Backspace:8,Space:32,ArrowDown:40,ArrowUp:38};var kc=map[k]||(k.length==1?k.toUpperCase().charCodeAt(0):0);
-function all(root,o){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)all(e.shadowRoot,o);o.push(e);}return o;}
 var el=null;try{var ae=document.activeElement;while(ae&&ae.shadowRoot&&ae.shadowRoot.activeElement)ae=ae.shadowRoot.activeElement;if(ae&&ae!==document.body&&ae!==document.documentElement)el=ae;}catch(x){}
-if(!el&&window.__irisLastType){var a=all(document,[]);for(var i=0;i<a.length;i++){if(a[i].getAttribute&&a[i].getAttribute('data-iris')==(''+window.__irisLastType)){el=a[i];break;}}}
+if(!el&&window.__irisLastEl&&window.__irisLastEl.isConnected)el=window.__irisLastEl;
+if(!el&&window.__irisLastType){var a=__irisAll2(document,[]);for(var i=0;i<a.length;i++){if(a[i].getAttribute&&a[i].getAttribute('data-iris')==(''+window.__irisLastType)){el=a[i];break;}}}
 if(!el)return 'noinput';
+if(k=='Enter')return __irisSubmit2(el);
 try{el.focus&&el.focus();}catch(x){}
 var mk=function(ty){var ev=new KeyboardEvent(ty,{key:k,code:k,keyCode:kc,which:kc,bubbles:true,cancelable:true,composed:true});try{Object.defineProperty(ev,'keyCode',{get:function(){return kc;}});Object.defineProperty(ev,'which',{get:function(){return kc;}});Object.defineProperty(ev,'charCode',{get:function(){return kc;}});}catch(x){}return ev;};
 var kd=mk('keydown');el.dispatchEvent(kd);if(kd.defaultPrevented===false)el.dispatchEvent(mk('keypress'));el.dispatchEvent(mk('keyup'));
-if(k=='Enter'&&el.tagName=='INPUT'&&el.form){if(el.form.requestSubmit)el.form.requestSubmit();else el.form.submit();}
 return 'ok';})()
 """.trimIndent()
 

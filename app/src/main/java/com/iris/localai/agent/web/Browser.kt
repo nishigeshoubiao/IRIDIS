@@ -38,6 +38,8 @@ interface BrowserDriver {
     fun press(key: String): PageSnapshot? = null
     /** 3.7.54: 上一次 clickText 被拦下时的原因（如把发弹幕的「发送」当成评论提交拦下）。 */
     fun lastClickBlocked(): String? = null
+    /** 3.7.57: 最近一次 type(submit=true) / press(Enter) 提交评论的结果说明（是否真的点到发布/输入框有没有清空）。 */
+    fun lastSubmitNote(): String? = null
 }
 
 /**
@@ -51,7 +53,7 @@ object BrowserTool : AgentTool {
     override val name = "browser"
     override val label = "浏览器调用"
     override val description = "让智能体直接操控内置浏览器：打开网页、点击（按元素编号 id、按文字如 点赞、或带视觉的模型按截图坐标 x+y 点击图片/图标）、输入、滚动、返回、看图、下载文件（支持 JavaScript 和登录）。普通查资料请用网页搜索，不需要它。"
-    override val promptLine = "browser(action: open|read|click|type|press|scroll|back|shot|download, url?, id?, text?, x?, y?, submit?, key?): drive the in-app browser; read lists clickable elements (including comment boxes / buttons inside dynamic sections, shown as input:rich; inputs are tagged ←评论框 or ←弹幕框, buttons tagged （发弹幕，不是评论）); click takes id OR text (label like 点赞) OR x+y (0-1000 relative screenshot coords — click images/icons/cards); type(id=…, text=…, submit?: bool) fills input:rich/textarea boxes — id 只填纯数字（如 44，不要写 [44]）；发 B站评论：先 read 找标着「←评论框」的输入框（placeholder 常是「天青色等烟雨，评论区在等你」），type(id=评论框编号, text=评论内容) 把字打进去，再 scroll(direction=down) 滚到评论区底部，read 找到「发布」按钮（可能在 bili-comments 的 Shadow DOM 里）后 click(id=发布按钮编号) 或 click(text=发布)；也可以 type(..., submit=true) / press(key=Enter) 试回车提交，截图里评论没出现在列表里就继续点「发布」；NEVER click the 发送 button at the top of the page (that sends 弹幕, not a comment); press(key=Enter) presses Enter on the focused/last typed box; scroll(direction: down|up); shot = look at the page again; with a vision model every action returns a screenshot (red ring = where you clicked; grid lines mark 250/500/750); when looking for a video/article, prefer links tagged [视频] (href has /video/BV…) and avoid cards tagged [活动/广告/推广，不是视频] or 直播 — if you land on an activity/ad page by mistake, call browser(action=back) and pick a real [视频] link instead of asking the user; download waits until finished and reports the real size or failure — only say 下载完成 when the tool says so"
+    override val promptLine = "browser(action: open|read|click|type|press|scroll|back|shot|download, url?, id?, text?, x?, y?, submit?, key?): drive the in-app browser; read lists clickable elements (including comment boxes / buttons inside dynamic sections, shown as input:rich; inputs are tagged ←评论框 or ←弹幕框, buttons tagged （发弹幕，不是评论）); click takes id OR text (label like 点赞) OR x+y (0-1000 relative screenshot coords — click images/icons/cards); type(id=…, text=…, submit?: bool) fills input:rich/textarea boxes — id 只填纯数字（如 44，不要写 [44]）；发 B站评论最稳的做法：先 read 找标着「←评论框」的输入框（placeholder 常是「天青色等烟雨，评论区在等你」），然后一步 browser(action=type, id=评论框编号, text=评论内容, submit=true)：工具会自动在评论区找「发布」按钮点击（找不到会自动往下滚再找，仍找不到就按 Ctrl+Enter/回车），结果末尾的 [提交结果] 会写明是否点到、输入框是否已清空；提交后看最新截图/快照确认输入框已空并且评论列表里出现了你发的评论，没出现就 scroll(direction=down) 后 read 找「发布」点 click(text=发布) 或按截图坐标 click(x,y) 点蓝色「发布」按钮，直到真的发出去；NEVER click the 发送 button at the top of the page (that sends 弹幕, not a comment); press(key=Enter) presses Enter on the focused/last typed box (自动优先点旁边的发布/提交按钮，找不到才回车); scroll(direction: down|up|top|bottom); shot = look at the page again; with a vision model every action returns a screenshot (red ring = where you clicked; grid lines mark 250/500/750); when looking for a video/article, prefer links tagged [视频] (href has /video/BV…) and avoid cards tagged [活动/广告/推广，不是视频] or 直播 — if you land on an activity/ad page by mistake, call browser(action=back) and pick a real [视频] link instead of asking the user; download waits until finished and reports the real size or failure — only say 下载完成 when the tool says so"
     override val risk = ToolRisk.NETWORK
     // 3.7.43: no longer gated by 联网搜索 — on by default, allowed without asking, so the agent can
     // freely navigate/click/type/download. The user can watch it from the notification or the launcher shortcut.
@@ -123,10 +125,10 @@ object BrowserTool : AgentTool {
                     val hint2 = if (env.vision) "；已附上当前画面" else ""
                     return ToolResult(
                         false,
-                        "Error: 没有点击「$blocked」——页面顶部的「发送」是发弹幕的按钮，不是评论！发 B站评论：" +
-                            "先 browser(action=read) 找到标着「←评论框」的输入框编号（如 input:rich），browser(action=type, id=评论框编号, text=评论内容) 把字打进去；" +
-                            "然后 browser(action=scroll, direction=down) 滚到评论区底部，read 找到「发布」按钮（标着 ←发布/提交按钮，可能在 bili-comments 的 Shadow DOM 里）后 click(id=发布按钮编号) 或 click(text=发布)；" +
-                            "也可以 type(..., submit=true) 或 press(key=Enter) 试回车提交，截图里评论没出现在列表里就继续点「发布」。$hint2。" +
+                        "Error: 没有点击「$blocked」——页面顶部的「发送」是发弹幕的按钮，不是评论！发 B站评论最稳的做法：" +
+                            "先 browser(action=read) 找到标着「←评论框」的输入框编号（如 input:rich），然后一步 browser(action=type, id=评论框编号, text=评论内容, submit=true)：" +
+                            "工具会自动找评论区的「发布」按钮并点击（找不到会往下滚一屏再找、再回车），[提交结果] 会写明是否点到、输入框有没有清空；" +
+                            "看最新截图确认：输入框清空且评论出现在列表里才算成功，没出现就 scroll(direction=down) 后 read 找「发布」按钮 click(id=…) 或 click(text=发布)，或按截图坐标 click(x,y) 点蓝色「发布」。$hint2。" +
                             "本次点击没有成功，不要对用户说已评论。",
                         "点到了发弹幕的按钮（已拦下）",
                         visionImages = listOfNotNull(shot),
@@ -136,7 +138,7 @@ object BrowserTool : AgentTool {
                     else if (env.vision) "；已附上当前画面：看准目标改用 x,y 点击（0-1000 相对坐标），或 browser(action=read) 看最新元素编号（评论框、发布按钮等动态内容也在里面）"
                     else "；先 browser(action=read) 看页面上的元素编号或文字"
                 val commentHint = if ((clickLabel ?: "").contains("发送") || (clickLabel ?: "").contains("发布"))
-                    "；注意：B站评论区底部的「发布」才是评论提交按钮（可能要先把评论区往下滚到底才出现，DOM 在 bili-comments 的 Shadow DOM 里），页面顶部弹幕栏的「发送」是发弹幕的不是评论；也可以先 type 输入到「←评论框」再试回车或点「发布」。" else ""
+                    "；注意：B站评论区底部的「发布」才是评论提交按钮（页面窄时可能要先把评论区往下滚才出现，DOM 在 bili-comments 的 Shadow DOM 里），页面顶部弹幕栏的「发送」是发弹幕的不是评论；最稳的是先 type(id=「←评论框」编号, text=评论, submit=true) 让工具自动找「发布」，或截图找蓝色「发布」按钮用 click(x,y) 点。" else ""
                 return ToolResult(false, "Error: 没找到要点击的元素（$what）$hint$commentHint。本次点击没有成功——不要对用户说已点赞/已评论/已完成。", "找不到元素", visionImages = listOfNotNull(shot))
             }
             "type", "fill", "input" -> {
@@ -167,6 +169,8 @@ object BrowserTool : AgentTool {
         val text = BrowserText.render(snap, page, env.outputTokens)
         val dl = b.lastDownloadMessage()
         val tail = if (dl.isNullOrBlank()) "" else "\n↓ 浏览器下载结果：$dl" + if (b.lastDownloadSucceeded()) "" else "（未成功，请勿说已下载完成）"
+        val subNote = b.lastSubmitNote()
+        val submitTail = if (subNote.isNullOrBlank()) "" else "\n[提交结果] $subNote"
         // 3.7.48: 带视觉的模型——每次操作后附上最新画面截图（点击处红圈），让它真的「看见」页面和点在哪。
         val shot = if (env.vision) runCatching { b.screenshot() }.getOrNull() else null
         val visionTail = if (env.vision) {
@@ -174,7 +178,7 @@ object BrowserTool : AgentTool {
         } else ""
         // 3.7.52: 明确的登录/扫码页面——停止操控，让模型请用户扫码登录（AgentLoop 本轮随后禁用 browser）。
         val loginTail = BrowserText.loginNotice(snap).orEmpty()
-        return ToolResult(true, text + tail + visionTail + loginTail, if (loginTail.isNotEmpty()) "需要登录，请扫码" else snap.title.ifBlank { snap.url }.take(40), visionImages = listOfNotNull(shot))
+        return ToolResult(true, text + tail + submitTail + visionTail + loginTail, if (loginTail.isNotEmpty()) "需要登录，请扫码" else snap.title.ifBlank { snap.url }.take(40), visionImages = listOfNotNull(shot))
     }
 }
 
