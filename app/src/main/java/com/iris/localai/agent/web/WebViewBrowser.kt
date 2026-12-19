@@ -228,8 +228,24 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
 
     /** Reads title/url/text of the page. Caller holds [gate]. */
     private fun readSnapshot(): PageSnapshot {
+        waitLazy()
         val raw = js(BrowserScripts.SNAPSHOT) ?: return PageSnapshot("", status.value.url, listOf("(page did not answer)"))
         return BrowserScripts.parseSnapshot(raw) ?: PageSnapshot("", status.value.url, listOf("(page could not be read)"))
+    }
+
+    /** 3.7.60: GitHub Releases 的 Assets 由 include-fragment 异步加载，页面 onPageFinished 后还要等一会儿才出现 .apk 链接。 */
+    private fun waitLazy(maxMs: Long = 2800) {
+        val end = System.currentTimeMillis() + maxMs
+        while (System.currentTimeMillis() < end) {
+            val raw = js(
+                "(function(){try{if(document.querySelector('a[href*=\".apk\"]'))return '0';var l=document.querySelectorAll('include-fragment[src]');var c=0;for(var i=0;i<l.length;i++){var s=l[i].getAttribute('src')||'';if(/expanded_assets|releases/i.test(s))c++;}return String(c);}catch(e){return '0';}})()",
+                2000,
+            )
+            val n = jsString(raw).trim().toIntOrNull() ?: 0
+            if (n == 0) break
+            pause(280)
+        }
+        pause(180)
     }
 
     override fun snapshot(): PageSnapshot = exclusive {
@@ -240,6 +256,17 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     override fun click(id: Int): PageSnapshot? = exclusive {
         lastTap = null
         clickBlocked = null
+        lastDownloadMsg = null
+        lastDownloadOk = false
+        // 3.7.60: 点到的是 .apk 资源链接（如 GitHub Releases 的 IRIDIS-3.7.4.apk）→ 直接用下载器下载（带 Cookie/Referer，真实校验大小），不要只靠 WebView 拦截。
+        val apkHref = jsString(js("(function(){try{var e=document.querySelector('[data-iris=\"$id\"]');if(!e||e.tagName!='A')return '';var h=e.href||'';return /\\.apk(?:[?#]|$)/i.test(h)?h:'';}catch(x){return '';}})()"))
+        if (apkHref.isNotBlank()) {
+            runCatching { startDownload(apkHref, null, null) }.onFailure { e ->
+                if (lastDownloadMsg.isNullOrBlank()) { lastDownloadMsg = e.message ?: "下载失败"; lastDownloadOk = false }
+            }
+            pause(500)
+            return@exclusive readSnapshot()
+        }
         val t = System.currentTimeMillis()
         val r = js(BrowserScripts.click(id)) ?: return@exclusive null
         if (!r.contains("ok")) return@exclusive null
@@ -295,11 +322,23 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     override fun clickText(text: String): PageSnapshot? = exclusive {
         lastTap = null
         clickBlocked = null
+        lastDownloadMsg = null
+        lastDownloadOk = false
         val t = System.currentTimeMillis()
         val r = js(BrowserScripts.clickText(text))
         if (r == "blocked") { clickBlocked = text; return@exclusive null }
         if (r == null || !r.contains("ok")) return@exclusive null
         lastTap = parseTap(r)
+        if (r.startsWith("apk:")) {
+            val href = jsString(js("window.__irisApkHref||''")).trim()
+            if (href.isNotBlank()) {
+                runCatching { startDownload(href, null, null) }.onFailure { e ->
+                    if (lastDownloadMsg.isNullOrBlank()) { lastDownloadMsg = e.message ?: "下载失败"; lastDownloadOk = false }
+                }
+                pause(500)
+                return@exclusive readSnapshot()
+            }
+        }
         settle(t)
         readSnapshot()
     }
@@ -819,13 +858,13 @@ var out=[],cur='',n=0;
 function all(root,o){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)all(e.shadowRoot,o);o.push(e);}return o;}
 all(document,[]).forEach(function(e){if(e.hasAttribute&&e.hasAttribute('data-iris'))e.removeAttribute('data-iris');});
 function flush(){var t=cur.replace(/\s+/g,' ').trim();if(t)out.push(t);cur='';}
-function vis(e){return !!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);}
+function vis(e){if(e.offsetWidth||e.offsetHeight||e.getClientRects().length)return true;try{return getComputedStyle(e).display=='contents';}catch(x){return false;}}
 function clean(s){return (s||'').replace(/\s+/g,' ').trim();}
 function label(e){var t=clean(e.innerText||'');var x=clean(e.getAttribute('aria-label')||e.getAttribute('title')||'');if(x&&t&&t.indexOf(x)<0&&x.length<=24&&t.length<=40)t=t+' ('+x+')';else if(!t)t=x||clean(e.getAttribute('placeholder')||e.getAttribute('data-placeholder')||e.getAttribute('aria-placeholder')||e.getAttribute('alt')||e.name||'');if(!t){var i=e.querySelector&&e.querySelector('img[alt]');if(i)t=clean(i.alt);}return t.slice(0,80);}
 // 3.7.54/3.7.56: B站等页面同时有「弹幕输入框」和「评论输入框」，评论可回车或滚到底点「发布」——在快照里直接标清楚，避免小模型点错弹幕的「发送」。
 function hint(e,l){var s=(l||'');try{var n=e,k=0;while(n&&k++<14){s+=' '+(n.tagName||'')+' '+(n.id||'')+' '+(typeof n.className=='string'?n.className:'');n=n.parentNode||n.host;}}catch(x){}if(s.indexOf('弹幕')>=0||s.toLowerCase().indexOf('danmaku')>=0||s.toLowerCase().indexOf('dm-wrap')>=0)return ' ←弹幕框，不是评论';if(s.indexOf('评论')>=0||s.toLowerCase().indexOf('comment')>=0)return ' ←评论框（可回车提交；没发出去就滚到下方点「发布」按钮）';return '';}
 function nearDm(e){var r=e.getBoundingClientRect();var best=null,bd=1e18;all(document,[]).forEach(function(x){if(!x.matches)return;if(!x.matches('input,textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox]'))return;if(!vis(x))return;var q=x.getBoundingClientRect();if(q.width>700||q.height>300)return;var h=clean((x.getAttribute('placeholder')||'')+' '+(x.getAttribute('data-placeholder')||'')+' '+(x.getAttribute('aria-label')||'')+' '+(typeof x.className=='string'?x.className:''));var isDm=h.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h);var dx=Math.max(0,Math.max(q.left-r.right,r.left-q.right));var dy=Math.max(0,Math.max(q.top-r.bottom,r.top-q.bottom));var d=dx*dx+dy*dy;if(d<bd){bd=d;best=x;}});if(!best||bd>90000)return false;var h2=clean((best.getAttribute('placeholder')||'')+' '+(best.getAttribute('data-placeholder')||'')+' '+(best.getAttribute('aria-label')||'')+' '+(typeof best.className=='string'?best.className:''));return h2.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h2);}
-function linkNote(e,l){try{var h=(e.href||e.getAttribute('href')||'');var lo=h.toLowerCase();var s=(l||'')+' '+(typeof e.className=='string'?e.className:'')+' '+(e.getAttribute('data-type')||'');if(/\/video\/(bv[0-9a-z]+|av\d+)/i.test(h))return ' [视频]';if(/live\.bilibili\.com|\/live\//i.test(lo))return ' [直播，不是视频]';if(/blackboard|activity|act-|promo|marketing|cm\.bilibili|advert|\/ad\b|\/ads?\/|campaign|mall\.bilibili|showroom/i.test(lo)||/(广告|推广|活动|创作激励|充能季|立即参与|立即下载|去看看|了解更多|下载客户端)/.test(s))return ' [活动/广告/推广，不是视频]';}catch(x){}return '';}
+function linkNote(e,l){try{var h=(e.href||e.getAttribute('href')||'');var lo=h.toLowerCase();var s=(l||'')+' '+(typeof e.className=='string'?e.className:'')+' '+(e.getAttribute('data-type')||'');if(/\.apk(?:[?#]|$)/i.test(h))return ' [APK下载链接，点它下载]';if(/\/video\/(bv[0-9a-z]+|av\d+)/i.test(h))return ' [视频]';if(/live\.bilibili\.com|\/live\//i.test(lo))return ' [直播，不是视频]';if(/blackboard|activity|act-|promo|marketing|cm\.bilibili|advert|\/ad\b|\/ads?\/|campaign|mall\.bilibili|showroom/i.test(lo)||/(广告|推广|活动|创作激励|充能季|立即参与|立即下载|去看看|了解更多|下载客户端)/.test(s))return ' [活动/广告/推广，不是视频]';}catch(x){}return '';}
 function desc(e){var tag=e.tagName.toLowerCase();
  if(tag=='input'){var ty=(e.type||'text').toLowerCase();if(ty=='hidden')return null;var v=(ty=='password')?(e.value?'***':''):(e.value||'');if(ty=='checkbox'||ty=='radio')v=e.checked?'checked':'unchecked';var lb=label(e);return 'input:'+ty+' "'+lb+'"'+(v?' = '+v.slice(0,60):'')+((ty=='checkbox'||ty=='radio')?'':hint(e,lb));}
  if(tag=='textarea'){var lb=label(e);return 'textarea "'+lb+'"'+(e.value?' = '+e.value.slice(0,60):'')+hint(e,lb);}
@@ -1018,10 +1057,13 @@ function nearDm(e){var r=e.getBoundingClientRect();var b=null,bd=1e18;all(docume
 function isCommentPage(){var has=false;all(document,[]).forEach(function(x){if(!x.matches)return;if(!vis(x))return;if(!x.matches('textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox],input'))return;var s=clean((x.getAttribute('placeholder')||'')+' '+(x.getAttribute('data-placeholder')||'')+' '+(x.getAttribute('aria-label')||'')+' '+(x.getAttribute('aria-placeholder')||''));var c=x.className&&typeof x.className=='string'?x.className:'';var tag=x.tagName||'';if(s.indexOf('评论')>=0||/comment/i.test(c)||/COMMENT/i.test(tag))has=true;});return has;}
 var commentPage=isCommentPage();
 function badSend(e,l){return commentPage&&/^(发送|发布|提交|发表)$/.test(clean(l))&&nearDm(e);}
+var wantApk=/apk|下载/.test(nq);
 els.forEach(function(e){
   if(!vis(e))return;
   var l=lab(e);if(!l)return;
   var ll=norm(l);
+  var isApk=(e.tagName=='A')&&/\.apk(?:[?#]|$)/i.test(e.getAttribute('href')||e.href||'');
+  if(wantApk&&isApk){var ar=e.getBoundingClientRect();var aa=ar.width*ar.height;if(aa>0&&aa<300000){var as=(-1000)+ll.length*10+aa/10000;if(as<bestScore){bestScore=as;best=e;}}return;}
   if(!nq||ll.indexOf(nq)<0)return;
   if(ll.length>nq.length+24)return;
   if(badSend(e,l)){blocked=true;return;}
@@ -1051,7 +1093,7 @@ var r=best.getBoundingClientRect();var x=r.left+r.width/2,y=r.top+r.height/2;
 var vw=window.innerWidth||1,vh=window.innerHeight||1;
 var res='ok:'+Math.max(0,Math.min(1000,Math.round(x/vw*1000)))+':'+Math.max(0,Math.min(1000,Math.round(y/vh*1000)));
 var o={bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0};
-if(best.tagName=='A'){try{best.removeAttribute('target');}catch(e){} best.click();return res;}
+if(best.tagName=='A'){try{best.removeAttribute('target');}catch(e){} if(/\.apk(?:[?#]|$)/i.test(best.href||'')){try{window.__irisApkHref=best.href;}catch(e){} return 'apk:'+res;} best.click();return res;}
 try{best.dispatchEvent(new PointerEvent('pointerdown',o));}catch(e){}
 try{best.dispatchEvent(new MouseEvent('mousedown',o));}catch(e){}
 try{best.dispatchEvent(new PointerEvent('pointerup',o));}catch(e){}

@@ -21,6 +21,12 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.60：GitHub Releases 页面内容被 display:contents 包裹，旧快照看不到 Assets/.apk 链接，模型只能瞎点并反问用户。
+        Release("3.7.60", listOf(
+            b("修复 GitHub Releases 页面看不到下载链接：页面快照现在会进入 display:contents 容器（GitHub 新版布局），并等待 Assets 异步加载完成；蓝色 IRIDIS-xxx.apk 链接会被标成「[APK下载链接，点它下载]」，模型直接点它或按文字「apk/下载」就能下载。"),
+            b("提示词更新： Releases 页面直接点 Assets 里的 .apk 链接，不要点版本标题，不要问用户下载按钮在哪；没看到就 read / scroll 后再 read。"),
+            b("点 .apk 链接（按元素编号或文字「apk / 下载」）时直接用内置下载器带 Cookie 下载并校验大小，工具结果会写明真实的下载结果，不再只靠网页拦截导致没反应。"),
+        )),
         // 3.7.59：问「你能干嘛」这类能力问题，不再乱调用工具（之前误调「识图出处」后回「请上传图片」）。
         Release("3.7.59", listOf(
             b("修复问「你能干嘛 / 你会什么 / 有什么功能」时误调「识图出处」工具、回复「请上传你想让我识别的图片」：现在这类能力问题本轮直接禁用全部工具，并按实际启用的功能用文字正常介绍自己，不会再弹工具失败卡片或要求上传图片。"),
