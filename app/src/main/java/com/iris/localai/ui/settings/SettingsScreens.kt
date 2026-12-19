@@ -10,7 +10,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.layout.aspectRatio
 import com.iris.localai.I18n
 import com.iris.localai.IrisApp
-import com.iris.localai.agent.tools.ScreenTool
 import com.iris.localai.agent.tools.WebFetchTool
 import com.iris.localai.agent.web.WebSearchTool
 import com.iris.localai.context.ContextAssembly
@@ -1237,7 +1236,6 @@ private fun RuntimeRack(vm: SettingsViewModel, onOpen: (SettingsPage) -> Unit) {
         }.orEmpty(),
         agentMode = ag.agentMode, agentRunning = live.agentRunning, tool = live.tool, toolGroup = live.toolGroup, stepsDone = live.stepsDone,
         webOn = ag.isEnabled(WebSearchTool) || ag.isEnabled(WebFetchTool),
-        screenOn = ag.isEnabled(ScreenTool),
         voicePacks = packs.values.count { it == PackState.Installed }, voiceActive = live.voiceActive,
         apiRunning = api.running, apiPort = api.port, apiError = api.error,
         memoryOn = mem.enabled,

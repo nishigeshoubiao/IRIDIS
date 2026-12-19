@@ -54,6 +54,8 @@ data class ToolResult(
     val plan: Plan? = null,
     /** workspace-relative pictures the tool made (generate_image), shown on the step card. */
     val images: List<String> = emptyList(),
+    /** 3.7.48: 给带视觉的模型看的图片（本机绝对路径，附在这条工具结果消息上，不写进 output 文本）。 */
+    val visionImages: List<String> = emptyList(),
 )
 
 /** Everything a tool touches, injected so the tools stay testable on the JVM. */
@@ -115,8 +117,14 @@ class ToolEnv(
     val imageExpand: Boolean = true,
     /** 生图提示词标签库（内置 + 用户自定义）。 */
     val imageTags: () -> List<PromptTag> = { PromptTags.BUILTIN },
-    /** the GUI agent for `screen` (null = not available). */
-    val gui: GuiTaskBackend? = null,
+    /** 3.6.5: images/files the user attached to the current turn (MCP placeholders resolve against this). */
+    val attachments: List<com.iris.localai.data.Attachment> = emptyList(),
+    /** 3.6.9: skills the user picked with @ for this turn (skill tool falls back to these when the model omits name). */
+    val selectedSkills: List<String> = emptyList(),
+    /** Android application context (for virtual-screen launches from phone/screen tools). */
+    val context: android.content.Context? = null,
+    /** 3.7.48: 当前模型能直接看图（带视觉的本地模型 / 支持图片的外部模型）——浏览器截图、按坐标点击可用。 */
+    val vision: Boolean = false,
 )
 
 /** one stand-alone model call (no chat history), used by process_file. */
@@ -392,7 +400,7 @@ object GenerateImageTool : SuspendTool {
     override val label = "生图"
     override val description = "用本机模型生成或修改图片（约 1 分钟），保存到工作区 images/"
     // negative_prompt, seed, strength, width, height, steps, cfg are accepted but not advertised (prompt budget).
-    override val promptLine = "generate_image(prompt, image?): on-device picture; omit image for a new picture; image ONLY to edit an existing file the user attached or named; list_tags=true returns the prompt tag library"
+    override val promptLine = "generate_image(prompt, image?): on-device STILL IMAGE only; call ONLY when the user explicitly asks to generate/draw/edit a picture (omit image for new; image ONLY to edit an attached/named file; list_tags=true returns tags). NEVER call for video requests or when the user only asks you to write a prompt — then just write the prompt text."
     /** 角色卡: the card's image style, put in front of the prompt in that card's chats ("" = none). */
     @Volatile var imageStyle: String = ""
     fun withStyle(p: Parsed, style: String): Parsed =
@@ -530,12 +538,12 @@ object AgentTools {
      */
     val all: List<AgentTool> = listOf(
         ReadFileTool, WriteFileTool, SearchLocalTool, MemoryTool, PlanTool, WebSearchTool,
-        ScreenTool, SkillTool, GenerateImageTool, CalculatorTool, ActivateTool,
+        BrowserTool, SkillTool, GenerateImageTool, CalculatorTool, AttachmentTool, ImageSearchTool, ReadImageTool, ActivateTool,
     )
 
     /** Older tools still recognised in saved chats and by name (no longer offered to the model). */
     private val legacy: List<AgentTool> = listOf(
-        SearchFilesTool, RecallTool, WebFetchTool, BrowserTool, PhoneTool,
+        SearchFilesTool, RecallTool, WebFetchTool, PhoneTool,
     )
 
     /**

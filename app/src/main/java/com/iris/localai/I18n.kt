@@ -171,8 +171,14 @@ object I18nPure {
         "Reply in $it unless the user writes in another language."
     }
 
+    /** 默认用中文、简短地思考（推理模型的 <think> 常写英文长推理，既慢又浪费 token）。 */
+    const val THINK_ZH = "思考过程（<think> 里的推理）一律使用中文，简短扼要，几句话内得出结论，不要用英文长篇推理；想清楚后直接用中文回答用户。"
+
     fun withReplyLine(system: String, uiLang: String): String {
-        val line = replyLine(uiLang) ?: return system
-        return if (system.isBlank()) line else system.trimEnd() + "\n\n" + line
+        val base = system.trimEnd()
+        if (base.contains("THINK_ZH") || base.contains("思考过程（")) return system
+        val line = replyLine(uiLang)
+        val extra = listOfNotNull(line, THINK_ZH).joinToString("\n\n")
+        return if (base.isBlank()) extra else base + "\n\n" + extra
     }
 }

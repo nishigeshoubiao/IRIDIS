@@ -76,7 +76,7 @@ internal object DrawerBento {
     /** 聊天记录卡标题行高度（dp）；多选栏叠在同一位置，进出多选不跳。 */
     const val HISTORY_HEADER_DP = 44
     /** 工具方块个数。 */
-    const val TOOL_COUNT = 4
+    const val TOOL_COUNT = 5
 
     /** 默认配色浅色底 #F4F4F5、白卡。 */
     const val PAGE_LIGHT = 0xFFF4F4F5L
@@ -111,13 +111,13 @@ internal object DrawerBento {
         return 0xFF000000L or (m(ch(16)) shl 16) or (m(ch(8)) shl 8) or m(ch(0))
     }
 
-    /** 底卡 4 个工具（按重要度从左到右）。 */
-    enum class Tool { IMAGEGEN, TOOLBOX, FILES, SETTINGS }
+    /** 底卡 5 个工具（按重要度从左到右）。 */
+    enum class Tool { IMAGEGEN, VIDEOGEN, TOOLBOX, FILES, SETTINGS }
     val TOOLS: List<Tool> get() = Tool.entries
 
     /** 方块 → 回调。API 运行状态挂在「设置」方块上（本地 API 在设置里）。 */
-    fun action(t: Tool, onImageGen: () -> Unit, onToolbox: () -> Unit, onFiles: () -> Unit, onSettings: () -> Unit): () -> Unit =
-        when (t) { Tool.IMAGEGEN -> onImageGen; Tool.TOOLBOX -> onToolbox; Tool.FILES -> onFiles; Tool.SETTINGS -> onSettings }
+    fun action(t: Tool, onImageGen: () -> Unit, onVideoGen: () -> Unit, onToolbox: () -> Unit, onFiles: () -> Unit, onSettings: () -> Unit): () -> Unit =
+        when (t) { Tool.IMAGEGEN -> onImageGen; Tool.VIDEOGEN -> onVideoGen; Tool.TOOLBOX -> onToolbox; Tool.FILES -> onFiles; Tool.SETTINGS -> onSettings }
     fun badge(t: Tool, apiRunning: Boolean): Boolean = t == Tool.SETTINGS && apiRunning
 
     /** 多选时底卡的 4 个操作（同一位置替换工具方块）。 */

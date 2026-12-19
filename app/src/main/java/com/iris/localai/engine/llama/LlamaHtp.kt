@@ -24,8 +24,8 @@ interface LlamaJni {
     fun requestLivePolicy(h: Long, threads: Int, cpus: IntArray, nice: Int)
     fun meta(h: Long): String
     fun generate(h: Long, roles: Array<ByteArray>, contents: Array<ByteArray>, floats: FloatArray, ints: IntArray, sink: PieceSink?): String
-    /** vision projector (mtmd). Only libiris_llama has it; the NPU library stays text-only. */
-    fun loadMmproj(h: Long, path: ByteArray, preferGpu: Boolean): String? = "内置 NPU 运行库不支持 mmproj 识图"
+    /** vision projector (mtmd): libiris_llama (GPU/CPU) and libiris_lhtp (LLM on NPU, encoder on CPU). */
+    fun loadMmproj(h: Long, path: ByteArray, preferGpu: Boolean): String? = "当前运行库不支持 mmproj 识图"
     fun generateVision(h: Long, roles: Array<ByteArray>, contents: Array<ByteArray>, floats: FloatArray, ints: IntArray,
                        images: Array<ByteArray>, imageMsg: Int, sink: PieceSink?): String = generate(h, roles, contents, floats, ints, sink)
     /** MTP draft tokens for the next [load] (0 = off). Only libiris_llama has it. */
@@ -82,6 +82,11 @@ object LlamaJnis {
         override fun meta(h: Long) = LlamaHtpNative.nativeMeta(h)
         override fun generate(h: Long, roles: Array<ByteArray>, contents: Array<ByteArray>, floats: FloatArray, ints: IntArray, sink: PieceSink?) =
             LlamaHtpNative.nativeGenerate(h, roles, contents, floats, ints, sink)
+        // 3.6.5: vision projector in libiris_lhtp (LLM runs on NPU, image encoder on CPU)
+        override fun loadMmproj(h: Long, path: ByteArray, preferGpu: Boolean) = LlamaHtpNative.nativeLoadMmproj(h, path, false)
+        override fun generateVision(h: Long, roles: Array<ByteArray>, contents: Array<ByteArray>, floats: FloatArray, ints: IntArray,
+                                    images: Array<ByteArray>, imageMsg: Int, sink: PieceSink?) =
+            LlamaHtpNative.nativeGenerateVision(h, roles, contents, floats, ints, images, imageMsg, sink)
         override fun setMoe(h: Long, moeCpu: Boolean, expertUsed: Int) { runCatching { LlamaHtpNative.nativeSetMoe(h, moeCpu, expertUsed) } }
     }
 }
@@ -97,6 +102,12 @@ object LlamaHtpNative {
     ): String?
     /** MoE 专家按需加载 + 激活专家数（下次 nativeLoad）。 */
     @JvmStatic external fun nativeSetMoe(handle: Long, moeCpu: Boolean, nExpertUsed: Int)
+    /** 3.6.5: GGUF 视觉投影器（图片编码在 CPU，LLM 仍在 NPU）。空路径 = 卸载；null = 成功。 */
+    @JvmStatic external fun nativeLoadMmproj(handle: Long, pathUtf8: ByteArray, preferGpu: Boolean): String?
+    @JvmStatic external fun nativeGenerateVision(
+        handle: Long, roles: Array<ByteArray>, contents: Array<ByteArray>,
+        floats: FloatArray, ints: IntArray, images: Array<ByteArray>, imageMsg: Int, sink: PieceSink?,
+    ): String
     @JvmStatic external fun nativeUnload(handle: Long)
     @JvmStatic external fun nativeCancel(handle: Long)
     @JvmStatic external fun nativeClearCancel(handle: Long)

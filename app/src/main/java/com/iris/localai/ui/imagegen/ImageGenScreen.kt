@@ -478,7 +478,7 @@ internal fun Field(
 }
 
 @Composable
-private fun Pill(text: String, selected: Boolean, onClick: () -> Unit) {
+internal fun Pill(text: String, selected: Boolean, onClick: () -> Unit) {
     val c = Iris.colors
     Box(
         Modifier.clip(IrisRadius.pillShape)
@@ -490,9 +490,10 @@ private fun Pill(text: String, selected: Boolean, onClick: () -> Unit) {
 
 /** Tier/model chip: name, size, 已下载/未下载 + 下载. */
 @Composable
-private fun ModelChip(
+internal fun ModelChip(
     m: ImageModel, selected: Boolean, downloaded: Boolean, dl: ImageDl?,
     onClick: () -> Unit, onDownload: () -> Unit, onCancel: () -> Unit, onDelete: () -> Unit, onRename: () -> Unit = {},
+    canDelete: Boolean = true,
 ) {
     val c = Iris.colors
     Column(
@@ -547,7 +548,7 @@ private fun ModelChip(
                         style = IrisButtonStyle.Text, compact = true, icon = IrisIcons.Download)
                 }
                 // 删除 also clears a partial download's leftovers
-                if (downloaded || dl is ImageDl.Failed || m.imported) Row {
+                if (canDelete && (downloaded || dl is ImageDl.Failed || m.imported)) Row {
                     if (m.imported) IrisButton(I18n.s(R.string.ig269_rename), onClick = onRename, style = IrisButtonStyle.Text, compact = true, icon = IrisIcons.Edit)
                     IrisButton(ImageGenText.DELETE, onClick = onDelete, style = IrisButtonStyle.Text, compact = true, icon = IrisIcons.Trash)
                 }
@@ -566,7 +567,7 @@ internal object DlSize {
     }
 }
 
-private fun tierLabel(m: ImageModel): String = if (m.imported) I18n.s(R.string.ig269_tier) else when (m.tier) {
+internal fun tierLabel(m: ImageModel): String = if (m.imported) I18n.s(R.string.ig269_tier) else when (m.tier) {
     Tier.LOW -> I18n.s(R.string.imagegen_1fa42a)
     Tier.MID -> I18n.s(R.string.imagegen_fa11f8)
     Tier.HIGH -> I18n.s(R.string.components_dfac15)

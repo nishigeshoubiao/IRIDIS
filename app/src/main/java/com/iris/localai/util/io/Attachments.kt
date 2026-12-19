@@ -99,6 +99,37 @@ object Attachments {
         }
     }
 
+    /**
+     * 3.6.5：智能体模式下追加到最新用户消息的附件清单（不写入历史）。
+     * 告诉模型本轮每个附件的编号，以及调 MCP 工具上传时怎么用占位符引用它。
+     */
+    fun agentBlock(list: List<Attachment>, mcpHints: List<String> = emptyList()): String {
+        if (list.isEmpty()) return ""
+        return buildString {
+            append("\n\n<user_attachments>\n")
+            list.forEachIndexed { i, a ->
+                append("#").append(i + 1).append(" ").append(a.name)
+                append(" | ").append(a.kind.name.lowercase())
+                append(" | ").append(sizeLabel(a.sizeBytes))
+                a.mime?.takeIf { it.isNotBlank() }?.let { append(" | ").append(it) }
+                append('\n')
+            }
+            append("用户已经发来上面的附件。调用 MCP 图片搜索/上传类工具时，直接把占位符填进该工具的图片/文件参数，App 会在发请求前替换成真实内容；不要向用户索要图片链接或 base64。\n")
+            append("优先把图片放进工具的 base64 字段（Apify / Google Lens 等只收公开 URL 或 base64，不收 data URI）：\n")
+            append("@attachment_b64_array:1 → 纯 base64 字符串数组（\"image_base64\": \"@attachment_b64_array:1\"）\n")
+            append("@attachment_b64:1 → 纯 base64 字符串（\"image_base64\": \"@attachment_b64:1\" 或数组元素）\n")
+            append("@attachment:1 → data URI（没有 base64 字段、工具要 http 图片 URL 时才用 image_url: \"@attachment:1\"）\n")
+            append("@attachment_array:1 → data URI 字符串数组（image_urls 等）\n")
+            append("@attachment_text:1 → 文本内容；@attachment_path:1 → 本机路径\n")
+            append("即使模型不写图片参数，App 也会在调用图片类 MCP 工具时自动把你本轮的图片填进第一个图片字段（优先 image_base64）。\n")
+            if (mcpHints.isNotEmpty()) {
+                append("已加载的 MCP 工具里可用于上传附件的参数（? = 可选）：\n")
+                mcpHints.forEach { append(it).append('\n') }
+            }
+            append("</user_attachments>")
+        }
+    }
+
     fun sizeLabel(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
         bytes >= 1024 -> "${bytes / 1024} KB"

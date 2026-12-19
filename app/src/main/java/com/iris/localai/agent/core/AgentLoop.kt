@@ -4,6 +4,8 @@ import com.iris.localai.I18n
 import com.iris.localai.R
 import com.iris.localai.context.ToolRollup
 import com.iris.localai.agent.tools.*
+import com.iris.localai.agent.mcp.McpSchema
+import com.iris.localai.agent.mcp.McpTool
 import com.iris.localai.agent.web.*
 import com.iris.localai.agent.workspace.*
 import com.iris.localai.engine.PromptMessage
@@ -42,6 +44,10 @@ data class AgentStep(
  * The system prompt for 智能体 mode: compact (2.3: ≤ 600 estimated tokens with every tool on),
  * and only the enabled tools are listed. English for token economy; the model answers in Chinese.
  */
+/** 3.7.52: 真正的硬失败文案（401/403/429 等数字用下面的正则单独认，避免页面数字「4294」误判）。 */
+private val HARD_FAIL_WORDS = listOf("rate limit", "quota", "invalid arguments", "invalid tool", "path must start with", "unauthorized", "forbidden", "too many requests")
+private val HARD_HTTP_CODE = Regex("(?im)(?:http(?:\\s*(?:status|error|code))?\\s*[:=]?\\s*|status(?:\\s*code)?\\s*[:=]?\\s*|error:\\s*)(401|403|429)\\b|\\b(401|403|429)\\s+(?:too many requests|forbidden|unauthorized)\\b")
+
 object AgentPrompt {
     /**
      * how the model is told to call tools. Qwen-family models (Qwen2.5/3, Agents-A1,
@@ -87,7 +93,7 @@ object AgentPrompt {
     ): String = buildString {
         // fixed tool order whatever the caller passes (byte-identical prefix for the KV cache).
         val tools = tools.distinct().sortedBy { t -> TOOL_ORDER.indexOf(t.name).let { if (it < 0) Int.MAX_VALUE else it } }
-        append("You are IRIS, an AI agent on the user's Android phone.\n\n")
+        append("You are a local AI assistant running in the IRIS app on the user's Android phone.\n\n")
 
         append("# Rules\n")
         // 3.0：规则三行可在 设置 › 提示词 改写（默认逐字不变）
@@ -107,7 +113,10 @@ object AgentPrompt {
         }
         append("- 不要照抄示例。\n")
         append("- One call per reply, valid JSON. Results come in <tool_response>; never write one.\n")
-        append("- Only the names below; asked about tools, reply in words.\n\n")
+        append("- Only the names below; asked about tools, reply in words.\n")
+        append("- 正文里写「我将调用/请稍等/正在搜索」不算调用：需要工具时必须直接输出上面的 tool 代码块并停止。\n")
+        append("- 绝不编造工具结果或链接（如 example.com）；只有 <tool_response> 里的内容才是真实结果。\n")
+        append("- 工具失败时不要连续重试同一个工具（尤其 rate limit、配额限制、Invalid arguments、路径/参数错误）：立即换另一个可用工具，或直接按已有信息回答；例外：browser 找不到元素、点空了、没点中输入框只是页面没到位，不算真失败——先 browser(action=read) 看最新元素编号、换文字或按截图 x,y 坐标多试几次，不要就此放弃。MCP 限流/报错时优先改用内置 web_search / image_search。\n\n")
 
         if (tools.isNotEmpty()) {
             // grouped, one shared hint per group. Group order and tool order are fixed
@@ -129,6 +138,25 @@ object AgentPrompt {
             if (plain.isNotEmpty()) {
                 append("## ").append(ToolGroup.OTHER.title).append('\n')
                 plain.sortedBy { it.group.ordinal }.forEach { append(it.promptLine).append('\n') }
+            }
+            if (tools.any { it.name == "web_search" }) {
+                append("- 问「最新/今天/发布/价格/版本」：搜索词必须带当前年月（如 2026年12月）；先看每条结果的发布日期，若没提到最新版本或日期很旧，必须换更具体的关键词（具体版本号/官网 release notes + 当前年月）再搜，严禁拿旧页面当「最新」。\n")
+            }
+            if (tools.any { it.name == "web_search" }) {
+                append("- 工具选择：用户说「搜/查/搜索一下/找一下/看看」某样东西，或问新闻、价格、版本、天气、人物、作品、地点、概念、常识等任何外部信息：一律用 web_search 搜网页（问最新/新闻加 news=true），禁止用 search_local 查这些。search_local 只查用户自己的本机资料（工作区文件、知识库、之前的聊天记录），只有用户明确说「在我发给你的文件/知识库/之前聊过的记录里找」或找本地文件时才用。search_local 没找到就立刻改用 web_search，不要换关键词反复搜本地；search_local 搜到的旧聊天内容也不能当作网上的最新信息。\n")
+            }
+            if (tools.any { it.name == "web_search" || it.name == SkillTool.name }) {
+                append("- 遇到看不懂的网络梗/黑话/缩写/游戏术语（如「路边」「五连跳」）：不要直接反问用户；先结合上下文理解，可先 skill(name=\"懂梗助手\") 查常见梗词典，并用 web_search 搜「词 + 什么梗/什么意思/游戏名」核实。解释梗最多 1~2 句，然后必须直接回答用户真正的问题（问比较/评价/是不是，就给出明确结论），不能只解释梗就结束。\n")
+            }
+            if (tools.any { it.name == "image_search" || it.name == "web_search" }) {
+                append("- 用户发来图片只让你识别/提取/翻译图片上的文字（如「识别图片上面的英文」「翻译图里的字」）：直接读图回答，不要调用 image_search、web_search、firecrawl 或抓网页；image_search 用于反查图片内容本身（出处/作品/角色/人物/画师/同款/地点等）。\n")
+            }
+            if (tools.any { it.name == "image_search" }) {
+                append("- 用户发来图片并问出处、电影/电视剧/综艺/动漫/漫画、明星/演员/歌手/人物、画师/画手/插画师/作者，或问这是什么/同款/哪里拍的等任何识图来源问题：第一步必须直接调用 image_search()（无参数，会上传本轮图片匹配 SauceNAO / trace.moe / ascii2d / IQDB / 百度识图，覆盖动漫、插画、画师、影视、明星等类型）；在它返回前不要调用 firecrawl_scrape、firecrawl_search、web_search、skill 或浏览器。\n")
+        append("- image_search 返回后若仍没有确定答案（置信度低、只有画面描述、候选不明确），必须再用内置 web_search 搜索 OCR 文字/水印/UP主名/画面主体描述 + 电影/动漫/演员/明星/画师 交叉核实（若 MCP 搜索失败/限流仍优先用内置 web_search，不要重复调用同一个失败 MCP）；电影/明星/演员类不要只凭画面猜。\n")
+            }
+            if (tools.any { it.name == "generate_image" }) {
+                append("- 只有用户明确要求「生成/画/修改一张图片」时才调用 generate_image。用户只是让你写/改写/优化/翻译提示词（尤其视频提示词），或要求生成视频时：禁止调用 generate_image，也不要反复思考要不要画图，直接用文字输出提示词/回答。\n")
             }
             if (folded.isNotEmpty()) {
                 append("## More (call activate(group) first)\n")
@@ -166,11 +194,21 @@ object AgentPrompt {
         return messages.mapIndexed { idx, m -> if (idx == i) m.copy(content = m.content.trimEnd() + "\n\n" + note) else m }
     }
 
+    /** 3.7.8：时效搜索后的硬提醒（日期由设备当前时间生成）。 */
+    fun freshSearchNote(now: Long = System.currentTimeMillis()): String {
+        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getDefault(), java.util.Locale.CHINA).apply { timeInMillis = now }
+        val y = cal.get(java.util.Calendar.YEAR)
+        val m = cal.get(java.util.Calendar.MONTH) + 1
+        val d = cal.get(java.util.Calendar.DAY_OF_MONTH)
+        return "【时效校验｜当前 ${y}年${m}月${d}日】上面的搜索结果可能包含旧页面。回答「最新」前必须核对每条结果的发布日期；若没有本月/最新版本的信息，换具体版本号、官网 release notes 加上「${y}年${m}月」再搜一次，禁止把旧结果直接说成最新。"
+    }
+
     const val MAX_SKILLS_LISTED = 12
     const val SKILL_DESC_MAX = 100
     /** how phone / schedule take a time (stated once in the tools header). */
     const val TIME_FORMAT = "\"[yyyy-MM-dd ]HH:mm\""
     private val TOOL_ORDER: List<String> by lazy { (AgentTools.all + AgentTools.onDemand).map { it.name } }
+
 
     fun toolResponse(name: String, r: ToolResult): String =
         "<tool_response>\n{\"tool\": \"$name\", \"ok\": ${r.ok}}\n${r.output}\n</tool_response>"
@@ -197,6 +235,24 @@ fun retryHint(error: String): String =
     fun mustCall(tool: String): String = if (tool == "screen")
         "(The user picked the screen tool: you CAN operate this phone through it. Call screen now with the task in the user's words. Do not refuse or explain.)"
     else "(The user picked the $tool tool for this request. Call $tool now.)"
+
+    /** 3.7.12: 用户只要识别/翻译图片文字，模型却误调识图/搜索工具时的纠正提示。 */
+    fun ocrDirectHint(): String =
+        "<tool_response>\nError: 用户只是让你识别/提取/翻译图片上的文字（OCR），不是查图片出处，也不是上网搜索。" +
+            "不要调用 image_search、web_search、firecrawl_scrape、firecrawl_search 或网页抓取；当前模型能直接看见图片，请直接读取图片里的文字并按用户要求回答（如逐行列出英文 + 翻译）。\n</tool_response>"
+
+    /** 3.7.6: 图片出处问题第一步被别的工具（如 firecrawl_scrape）抢跑时的纠正提示。 */
+    fun imageSearchFirstHint(tried: String): String =
+        "<tool_response>\nError: 用户发来图片并问的是图片本身（出处 / 动漫 / 电影 / 电视剧 / 明星 / 演员 / 人物 / 画师 / 画手 / 同款等）。" +
+            "第一步必须先调用 image_search()（无参数，App 会直接用本轮图片上传 SauceNAO / trace.moe 识图），不能先调用 $tried。" +
+            "现在立刻只输出一个 image_search() 调用并停止，等它返回结果后再继续。\n</tool_response>"
+
+    /** the model announced a tool call in prose but emitted none — nudge it to actually call. */
+    fun promisedCallHint(suggest: String?, available: List<String>): String {
+        val pick = if (suggest != null && suggest in available) "调用 $suggest" else "调用最合适的工具（可选：${available.take(18).joinToString()}）"
+        return "<tool_response>\nError: 你上一轮只在正文里说要用工具，没有真正发出工具调用，所以没有任何工具执行。" +
+            "不要编造任何结果或链接。现在立刻只输出一个 tool 代码块，${pick}，然后停止。如果确实没有合适工具，直接如实告诉用户工具不可用。\n</tool_response>"
+    }
 
     const val ANSWER_NOW = "(Your last reply was empty. Answer the user now in Chinese with what the tool results above show: key facts, dates, sources. No tool call; keep thinking short.)"
     const val ELIDED = "<tool_response>\n(earlier tool output removed to save context)\n</tool_response>"
@@ -273,6 +329,10 @@ class AgentLoop(
     private val requiredTools: List<String> = emptyList(),
     /** the user's own words, run as the `screen` task when the model still refuses. */
     private val userTask: String = "",
+    /** 3.7.6: 用户发图问出处 → 第一个工具必须是 image_search()，模型先调别的工具时拦下来让它先识图。 */
+    private val imageSearchFirst: Boolean = false,
+    /** 3.7.12: 用户只要识别/翻译图片上的文字 → 禁止误调 image_search / 搜索 / 抓网页，直接读图回答。 */
+    private val ocrDirect: Boolean = false,
 ) {
     private val steps = ArrayList<AgentStep>()
     /**
@@ -288,11 +348,19 @@ class AgentLoop(
         var calls = 0
         // 3.6.4（审查 16）：步数设「无限」时的熔断——同一工具、同样参数连续 [AgentSettings.REPEAT_STOP] 次就收尾
         var lastSig = ""; var repeats = 0
+        var imageSearchPending = imageSearchFirst
+        var ocrBlocks = 0
         var retried = false
         var unknownRetried = false
         var echoRetried = false
         var nudged = false
         var toolPushed = false
+        var promiseRetried = 0
+        // 3.7.39: 本轮临时停用反复失败/限流的工具，避免小模型被同一个 MCP 错误卡十几步、烧光上下文。
+        val failedToolCount = HashMap<String, Int>()
+        val disabledTools = HashSet<String>()
+        // 3.7.52: browser 因为停在明确登录/扫码页面而暂停（不是失败），等用户扫码后下一轮继续。
+        val loginBlocked = HashSet<String>()
         // raw text of each unreadable call attempt (kept in the UI and logged), and the card of attempt 1.
         val failedRaw = ArrayList<String>()
         var retryStep: AgentStep? = null
@@ -324,12 +392,6 @@ class AgentLoop(
                     msgs += PromptMessage(PromptMessage.USER, AgentPrompt.mustCall(missing))
                     continue
                 }
-                if (missing == ScreenTool.name && userTask.isNotBlank()) {
-                    android.util.Log.w(AGENT_TAG, "picked tool screen refused twice: run it with the user's words")
-                    parsed = ParsedReply.Call(ToolCall(ScreenTool.name, kotlinx.serialization.json.buildJsonObject {
-                        put("task", kotlinx.serialization.json.JsonPrimitive(userTask))
-                    }, CallFormat.FENCED), "")
-                }
             }
             when (val p = parsed) {
                 is ParsedReply.Final -> {
@@ -341,6 +403,22 @@ class AgentLoop(
                         msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim())
                         msgs += PromptMessage(PromptMessage.USER, AgentPrompt.FAKE_LOG_HINT)
                         continue
+                    }
+                    // 小模型经常只在正文里写「我将调用 image_search()/请稍等」却不真的发调用，下一轮就编造结果（example.com）。
+                    // 识别这种「只承诺不调用」：推它真的发出调用，最多两次；仍不调用就如实报错，不展示编造内容。
+                    val promiseTool = promisedTool(answer, tools.map { it.name })
+                    if (promiseTool != null || (steps.none { it.tool != FORMAT_ERROR } && looksLikePromise(answer))) {
+                        if (promiseRetried < 2 && calls < maxSteps) {
+                            promiseRetried++
+                            android.util.Log.w(AGENT_TAG, "promised a tool call without calling (nudge $promiseRetried): suggest=$promiseTool")
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim())
+                            msgs += PromptMessage(PromptMessage.USER, AgentPrompt.promisedCallHint(promiseTool, tools.map { it.name }))
+                            continue
+                        }
+                        if (promiseTool != null && steps.none { it.tool != FORMAT_ERROR }) {
+                            return AgentOutcome("（我还没真正调用工具：上一条只是在文字里说要用 ${promiseTool}，工具没有执行，也没有任何搜索结果。请再发一次「用图片搜索」或「继续」重试。）",
+                                steps.toList(), AgentStop.ERROR, "模型只承诺调用 $promiseTool 但没有发出调用")
+                        }
                     }
                     val clean = ToolRollup.stripEcho(answer.trim())
                     if (clean.isBlank()) {
@@ -392,7 +470,35 @@ class AgentLoop(
                     if (calls >= maxSteps) return finishAtLimit(msgs, fixed, p)
                     val sig = p.call.name + "|" + p.call.args.toString()
                     repeats = if (sig == lastSig) repeats + 1 else 1; lastSig = sig
-                    if (repeats >= AgentSettings.REPEAT_STOP) return finishAtLimit(msgs, fixed, p, AgentStop.REPEATED)
+                    // 3.7.52: browser 的同一动作重复几次可能是页面慢/元素刚出现——给更多次数再判重复停止。
+                    val repeatLimit = if (p.call.name == "browser") 12 else AgentSettings.REPEAT_STOP
+                    if (repeats >= repeatLimit) return finishAtLimit(msgs, fixed, p, AgentStop.REPEATED)
+                    if (ocrDirect && ocrBlocks < 2) {
+                        val availNames = tools.map { it.name }.toSet()
+                        val n = ToolCallParser.canonicalizeName(p.call.name, availNames) ?: p.call.name
+                        val wrong = n == "image_search" || n == "web_search" || n.contains("search", true) ||
+                            n.contains("firecrawl", true) || n == "web_fetch" || n.startsWith("mcp_x_") && n.contains("scrape", true)
+                        if (wrong) {
+                            ocrBlocks++
+                            android.util.Log.i(AGENT_TAG, "ocr-direct: blocked wrong tool ${p.call.name}, forcing direct image reading")
+                            carry = AgentCarry.join(carry, ToolCallParser.visibleText(answer)).trim()
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                            msgs += PromptMessage(PromptMessage.USER, AgentPrompt.ocrDirectHint())
+                            continue
+                        }
+                    }
+                    if (imageSearchPending) {
+                        imageSearchPending = false
+                        val availNames = tools.map { it.name }.toSet()
+                        val direct = p.call.name == "image_search" || ToolCallParser.canonicalizeName(p.call.name, availNames) == "image_search"
+                        if (!direct && "image_search" in availNames) {
+                            android.util.Log.i(AGENT_TAG, "image-origin: first tool ${p.call.name} blocked, forcing image_search first")
+                            carry = AgentCarry.join(carry, ToolCallParser.visibleText(answer)).trim()
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                            msgs += PromptMessage(PromptMessage.USER, AgentPrompt.imageSearchFirstHint(p.call.name))
+                            continue
+                        }
+                    }
                     calls++
                     var call = p.call
                     // a misnamed call (ls/cat/…) is fixed to a real tool silently.
@@ -407,9 +513,37 @@ class AgentLoop(
                         call = call.copy(name = SkillTool.name, args = kotlinx.serialization.json.buildJsonObject { put("name", kotlinx.serialization.json.JsonPrimitive(call.name)) })
                     }
                     val tool = tools.firstOrNull { it.name == call.name }
+                    if (tool != null && call.name in disabledTools) {
+                        val note = if (call.name == "browser" && call.name in loginBlocked)
+                            ToolResult(false, "Error: 浏览器停在登录/扫码页面等待用户登录，现在不要继续操作浏览器。请直接用一两句话告诉用户：当前页面需要登录，请点开「观看」（或通知里的浏览器）用手机扫码登录，登录完成后回复「继续」。", "等待用户扫码登录")
+                        else ToolResult(false, "Error: 工具 ${call.name} 本轮已因失败/限流被停用，禁止再次调用。请改用其他工具（如 web_search、image_search）或直接回答用户。", "本轮已停用（请换工具）")
+                        msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, call))
+                        msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(call.name, note))
+                        continue
+                    }
                     // optional input files that do not exist (generate_image image="notes/x.png"
                     // invented by a small model) are dropped, so the call runs without them.
                     if (tool != null) call = call.copy(args = dropMissingInputs(tool.name, call.args, env))
+                    // 3.7.5: MCP 工具参数修复（{arguments:{query:…}} 多包一层、query 写成 q/keyword/arg0、数组 query…）
+                    if (tool is McpTool) {
+                        val fixed = McpSchema.repairArgs(call.args, tool.info.schemaJson())
+                        if (fixed != call.args) {
+                            android.util.Log.i(AGENT_TAG, "mcp args repaired: raw=${call.args.toString().take(240)} -> ${fixed.toString().take(240)}")
+                            call = call.copy(args = fixed)
+                        }
+                    }
+                    // 3.7.8: 时效性搜索（最新/发布/价格…）自动把当前年月补进查询词，MCP 搜索同样生效
+                    val freshIntent = SearchText.looksFresh(call.args.toString()) || msgs.takeLast(12).any {
+                        it.role == PromptMessage.USER && !it.content.startsWith("<tool_response>") && SearchText.looksFresh(it.content)
+                    }
+                    val searchTool = tool != null && (call.name == WebSearchTool.name || call.name.contains("search", true))
+                    if (searchTool && freshIntent) {
+                        val enriched = SearchText.enrichSearchArgs(call.args)
+                        if (enriched != call.args) {
+                            android.util.Log.i(AGENT_TAG, "fresh search query: ${Args.str(call.args, "query", "q")} -> ${Args.str(enriched, "query", "q")}")
+                            call = call.copy(args = enriched)
+                        }
+                    }
                     var step = AgentStep(tool = call.name, args = Args.summary(call.args), lead = AgentCarry.join(carry, ToolCallParser.visibleText(turn.text)).trim(),
                         title = StepTitle.of(call.name, call.args))
                     val stepStart = System.currentTimeMillis()
@@ -445,6 +579,17 @@ class AgentLoop(
                         // Still unknown after the retry: a gray note, not a red error card.
                         result = ToolResult(false, "Error: unknown tool \"${call.name}\". Available: ${avail.joinToString()}", "未知工具（已忽略）")
                         status = StepStatus.DENIED
+                    } else if (tool is McpTool && McpSchema.missingRequired(call.args, tool.info.schemaJson()).isNotEmpty()) {
+                        // 3.7.5: 必填参数丢了（模型没给 query 等）就别发坏请求给服务器，直接告诉模型正确用法让它重试
+                        val missing = McpSchema.missingRequired(call.args, tool.info.schemaJson())
+                        android.util.Log.w(AGENT_TAG, "mcp required args missing: tool=${tool.name} missing=$missing raw=${call.args.toString().take(240)}")
+                        result = ToolResult(
+                            false,
+                            "Error: 调用 ${tool.name} 缺少必填参数：${missing.joinToString("、")}（模型这次没有把参数传出来）。" +
+                                "正确用法：${tool.promptLine}\n请重新调用 ${tool.name}，把必填参数写成 JSON 对象，例如 {\"${missing.first()}\": \"具体内容\"}。",
+                            "缺少参数 ${missing.joinToString("、")}",
+                        )
+                        status = StepStatus.ERROR
                     } else {
                         val perm = tool.permissionFor(call.args, permissionOf(tool), env)
                         var decision: UserDecision? = null
@@ -489,11 +634,47 @@ class AgentLoop(
                             )
                         }
                     }
+                    if (!result.ok && tool != null) {
+                        val n = (failedToolCount[call.name] ?: 0) + 1
+                        failedToolCount[call.name] = n
+                        val err = result.output
+                        // 3.7.52: 以前用 err.contains("429") 判断限流，结果页面上的「4294 点赞」也会命中 429，
+                        // 第一次「找不到元素」就被当硬失败立刻停用 browser。现在只认真正的 HTTP 状态码/限流文案。
+                        val hardFail = HARD_FAIL_WORDS.any { err.contains(it, true) } || HARD_HTTP_CODE.containsMatchIn(err.take(400))
+                        // 3.7.49/3.7.52: browser 的「找不到元素/点空了/页面还没加载好」是可恢复的软失败——页面动态变化、
+                        // 需要先 read 拿新编号或换截图坐标；不要几次没点中就停用，让它多找几遍（只有限流/参数等硬失败立即停用）。
+                        val browserSoft = call.name == "browser" && !hardFail
+                        val limit = if (browserSoft) 30 else 2
+                        if (hardFail || n >= limit) {
+                            disabledTools += call.name
+                            val note = if (call.name == "browser")
+                                "\n\n【系统提示】工具 browser 本轮已失败 $n 次，已停用（可能是页面没加载好、或元素不在当前画面）。请如实告诉用户哪一步没成功、卡在哪里；严禁编造「已完成 / 已点赞 / 已评论 / 模拟操作结果」。"
+                            else
+                                "\n\n【系统提示】工具 ${call.name} 本轮已失败/不可用（第 $n 次），现已临时停用；不要再次调用它，请改用其他可用工具或直接回答。"
+                            result = result.copy(output = result.output + note)
+                            android.util.Log.w(AGENT_TAG, "tool disabled for this run: ${call.name} (fail #$n, hard=$hardFail)")
+                        } else if (browserSoft) {
+                            result = result.copy(output = result.output + "\n（提示：这次只是没成功，不算失败，可以继续多试几次：先 browser(action=read) 看最新元素编号，或看截图用 x,y 坐标点击；页面加载慢就稍等再试。没成功前不要对用户说已完成。若截图/页面显示需要登录，才告诉用户扫码登录。）")
+                        }
+                    }
+                    // 3.7.52: 明确的登录/扫码页面——本次运行不再让模型碰浏览器，迫使它停下请用户扫码。
+                    if (call.name == "browser" && result.output.contains(BrowserText.LOGIN_MARK)) {
+                        disabledTools += "browser"
+                        loginBlocked += "browser"
+                        android.util.Log.i(AGENT_TAG, "browser paused: login page, asking user to scan")
+                    }
                     update(step.copy(result = result.summary, status = status, detail = result.output, plan = result.plan, images = result.images))
                     // the model's own text (cut at the end of its call), not a rewritten
                     // canonical block: it matches what the engine decoded, so the KV cache is kept.
                     msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, call))
-                    msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(call.name, result))
+                    val shown = if (searchTool && freshIntent && result.ok) result.copy(output = result.output + "\n" + AgentPrompt.freshSearchNote()) else result
+                    // 3.7.48: 带视觉的模型——工具给的图（浏览器截图）附在这条最新的工具结果消息上。
+                    // 同时清掉历史里的旧图：本地 mtmd 只吃最后一条带图消息，旧截图留着只会占上下文、误导模型看旧画面。
+                    val vis = shown.visionImages
+                    if (vis.isNotEmpty()) {
+                        for (k in 0 until msgs.size) if (msgs[k].images.isNotEmpty()) msgs[k] = msgs[k].copy(images = emptyList())
+                    }
+                    msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(call.name, shown), images = vis)
                 }
             }
         }
@@ -545,6 +726,31 @@ class AgentLoop(
      * [note] added to the newest user message (a tool response or the request) rather than as
      * a new message, so roles still alternate (Gemma-style templates reject two user turns).
      */
+    /** 「只承诺不调用」：正文里出现调用意向词。 */
+    private fun looksLikePromise(text: String): Boolean {
+        if (text.contains("```tool") || text.contains("<tool_call>") || text.contains("<|tool_call>")) return false
+        val t = text.trim()
+        if (t.length > 400) return false
+        val intent = Regex("(我将|我来|正在|准备|即将|稍等|请稍等|稍候|马上|立刻|这就|开始|尝试|重新执行|再次尝试|已准备好).{0,12}(使用|调用|搜索|搜图|识图|执行|进行|查找|查询|检索|尝试)")
+        return intent.containsMatchIn(t) || Regex("(正在|请稍等|稍候).{0,8}(搜索|处理|查询|调用)").containsMatchIn(t)
+    }
+
+    /** 从承诺文本里挑出它说要用、且真实存在的工具名（如 image_search / mcp_x_firecrawl_search）。 */
+    private fun promisedTool(text: String, available: List<String>): String? {
+        val names = available.filter { it.length > 3 && it != "calculator" }
+        val direct = names.filter { text.contains(it) }.maxByOrNull { it.length }
+        if (direct != null) return direct
+        if (!looksLikePromise(text)) return null
+        if (Regex("(搜图|识图|反向|图片搜索|以图搜图)").containsMatchIn(text)) {
+            return available.firstOrNull { it == ImageSearchTool.name }
+                ?: names.firstOrNull { it.contains("image") || it.contains("lens") }
+        }
+        if (Regex("(搜索|联网|查询|检索|查一下|搜一下)").containsMatchIn(text)) {
+            return names.firstOrNull { it.contains("search") || it.contains("web") }
+        }
+        return null
+    }
+
     private fun nudge(msgs: MutableList<PromptMessage>, note: String) {
         val i = msgs.indexOfLast { it.role == PromptMessage.USER }
         if (i == msgs.lastIndex && i >= 0) msgs[i] = msgs[i].copy(content = msgs[i].content.trimEnd() + "\n" + note)
@@ -585,7 +791,7 @@ class AgentLoop(
      */
     private fun fit(msgs: MutableList<PromptMessage>, fixedIn: Int): Int {
         var fixed = fixedIn
-        fun total() = msgs.sumOf { TokenEstimator.message(it.content) }
+        fun total() = msgs.sumOf { TokenEstimator.message(it.content) + it.images.size * IMAGE_TOKENS }
         if (total() <= contextBudget) return fixed
         val start = if (msgs.firstOrNull()?.role == PromptMessage.SYSTEM) 1 else 0
         val before = msgs.size
@@ -594,7 +800,7 @@ class AgentLoop(
         for (i in start until (fixed - 1).coerceAtLeast(start)) {
             if (total() <= contextBudget) return fixed
             val m = msgs[i]
-            if (isToolOut(m)) msgs[i] = m.copy(content = shortenToolOutput(m.content, EARLIER_KEEP))
+            if (isToolOut(m)) msgs[i] = m.copy(content = shortenToolOutput(m.content, EARLIER_KEEP), images = emptyList())
         }
         // 2. this run's oldest outputs (2.1.7: never the newest one — the answer turn after a step
         // limit or an empty reply ends on a note, so "all but the last message" could stub it out)
@@ -603,13 +809,13 @@ class AgentLoop(
             if (total() <= contextBudget) return fixed
             if (i == newest) continue
             val m = msgs[i]
-            if (isToolOut(m)) msgs[i] = m.copy(content = AgentPrompt.ELIDED)
+            if (isToolOut(m)) msgs[i] = m.copy(content = AgentPrompt.ELIDED, images = emptyList())
         }
         // 3. earlier turns' outputs → stub
         for (i in start until (fixed - 1).coerceAtLeast(start)) {
             if (total() <= contextBudget) return fixed
             val m = msgs[i]
-            if (isToolOut(m)) msgs[i] = m.copy(content = AgentPrompt.ELIDED)
+            if (isToolOut(m)) msgs[i] = m.copy(content = AgentPrompt.ELIDED, images = emptyList())
         }
         // 4. drop whole rounds, oldest first
         while (total() > contextBudget && fixed - start > 1) {
@@ -628,6 +834,8 @@ class AgentLoop(
         const val AGENT_TAG = "IrisAgent"
         /** Characters of an earlier turn's tool output kept before it is stubbed out. */
         const val EARLIER_KEEP = 600
+        /** 3.7.48: rough tokens one attached image (browser screenshot) costs in the context budget. */
+        const val IMAGE_TOKENS = 320
 
         /** Head of a `<tool_response>` block, closed again, with a marker that text was cut. */
         fun shortenToolOutput(block: String, keep: Int): String {

@@ -73,6 +73,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import com.iris.localai.ui.chat.ChatViewModel.Companion.FRAME_MS
 import com.iris.localai.ui.chat.ChatViewModel.Companion.GEN_TAG
 import com.iris.localai.ui.chat.ChatViewModel.Companion.RELOADING_STATUS
@@ -91,8 +92,23 @@ internal suspend fun ChatViewModel.withImages(messages: List<PromptMessage>): Li
     val ready = c.engine.state.value as? EngineState.Ready ?: return messages
     val vision = ready.details.supportsVision == true
     val hear = ready.details.supportsAudio == true
-    if (!vision && !hear) return messages
     val lastUser = conversation.value.messages.lastOrNull { it.role == Role.USER } ?: return messages
+    // 3.7.37：纯文本模型（无视觉）发来图片时，自动用内置「图片理解」转写成文字证据（兼容普通对话与智能体）。
+    val autoImageBlock = if (!vision) {
+        val imgs = lastUser.attachments.filter { it.kind == AttachmentKind.IMAGE && java.io.File(it.path).isFile }
+        if (imgs.isEmpty()) "" else {
+            val localVision = com.iris.localai.agent.vision.VisionConfig.localModel(getApplication()).isNotBlank()
+            if (localVision) notice.value = "正在临时切换本地视觉模型识图，完成后会自动关闭并恢复文本模型…"
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.iris.localai.agent.vision.VisionBridge.autoBlock(getApplication(), imgs.map { it.path })
+                }
+            } finally {
+                if (localVision && notice.value?.startsWith("正在临时切换本地视觉模型") == true) notice.value = null
+            }
+        }
+    } else ""
+    if (!vision && !hear && autoImageBlock.isEmpty()) return messages
     val originals = if (vision) lastUser.attachments.filter { it.kind == AttachmentKind.IMAGE }.map { it.path } else emptyList()
     // 3.6.3：音频附件转成 16 kHz WAV 交给听得见的模型
     // 3.6.4：视频画面抽帧（看得见时）
@@ -121,7 +137,7 @@ internal suspend fun ChatViewModel.withImages(messages: List<PromptMessage>): Li
             }.onFailure { android.util.Log.w(GEN_TAG, "audio ${a.name}: ${it.message}") }.getOrNull()
         }
     } else emptyList()
-    if (originals.isEmpty() && frames.isEmpty() && sounds.isEmpty()) return messages
+    if (originals.isEmpty() && frames.isEmpty() && sounds.isEmpty() && autoImageBlock.isEmpty()) return messages
     // hand the model a scaled copy (2.1.1: per engine; 2.1.7: 「识图清晰度」 384/512/1024, MNN capped at 512).
     val side = VisionPrompt.maxSide(ready.details.visionMaxSide, c.settings.current.visionSide)
     // 3.3.6（3030603）：外部模型给原图路径，RemoteEngine 自己缩到长边 1568 + JPEG 85（不受「识图清晰度」限制）。
@@ -136,7 +152,12 @@ internal suspend fun ChatViewModel.withImages(messages: List<PromptMessage>): Li
         return messages
     }
     if (cut) notice.value = I18n.s(R.string.b364_audio_cut, (AudioInput.MAX_HEAR_SEC / 60).toInt())
-    return messages.toMutableList().also { it[i] = it[i].copy(images = imgs + sounds, content = it[i].content + if (cut) AudioInput.cutNote(AudioInput.MAX_HEAR_SEC) else "") }
+    return messages.toMutableList().also {
+        it[i] = it[i].copy(
+            images = if (vision || hear) imgs + sounds else it[i].images,
+            content = it[i].content + (if (cut) AudioInput.cutNote(AudioInput.MAX_HEAR_SEC) else "") + autoImageBlock,
+        )
+    }
 }
 
 /** 3.6.4：按时间均匀抽 [budget] 帧存成 JPEG（长边不超过识图清晰度上限）；已抽过就直接用。 */
@@ -237,7 +258,15 @@ internal fun ChatViewModel.planFor(conv: Conversation, ready: EngineState.Ready?
     val eff = c.engine.effective(ready?.model).let { e -> if (maxNewOverride != null) e.copy(maxNewTokens = maxNewOverride) else e }
     // in a voice call the instruction is appended to the system prompt at send time
     // (VoiceStyle.withVoiceSystem), so the history stays as stored and the KV prefix holds.
-    val baseSystem = withLang(cardSystem(conv, eff.systemPrompt, ready).trim())
+    // 3.7.36：普通对话内置 DSH-Genui 能力——命中表单/图表/计算器等意图时附加精简 schemaJson 规则。
+    val genuiSystem = if (agent) "" else com.iris.localai.agent.core.GenuiNative.systemFor(
+        conv.messages.lastOrNull { it.role == Role.USER && it.content.isNotBlank() }?.content,
+    )
+    val timeSenseLine = if (com.iris.localai.agent.core.TimeSense.enabled(c.agent.settings.current.timeSense, conv.characterId != null))
+        "\n" + com.iris.localai.agent.core.TimeSense.line() else ""
+    val baseSystem = withLang(cardSystem(conv, eff.systemPrompt, ready).trim()) + "\n\n" + com.iris.localai.agent.core.NowTime.line() + timeSenseLine +
+        "\n" + com.iris.localai.agent.core.ModelIdentity.line(ready?.model?.displayName) +
+        "\n【网络梗理解】遇到「路边」「五连跳」这类网络梗/黑话/游戏术语：先用 1~2 句话解释最可能的意思（例如「路边」常是「路边一条狗」的省略，指菜、弱、没存在感），不要只反问用户；然后必须直接回答用户真正的问题（比较、评价或是不是），不能只解释梗就结束。不确定时说明是语境推测，智能体模式可联网核实。" + genuiSystem
     // 智能体 history carries earlier tool steps (rolled up); a compaction summary replaces
     // the folded messages; the frozen long-term memory joins the system prompt.
     val active = ContextAssembly.active(conv.messages, conv.contextStartAfterId, withTools = agent, vision = ready?.details?.supportsVision == true)
@@ -378,7 +407,7 @@ internal fun ChatViewModel.startReply(requester: Requester, onAnswerDelta: ((Str
                 turnTools = null
                 val viaAgent = when (requester) {
                     // 「帮我打开设置把亮度调最高」 in 对话 mode runs once through the 智能体 (`screen`).
-                    Requester.CHAT -> TurnAgent.viaAgent(agentOn, oneShot == null && guiTurn(conversation.value.messages.lastOrNull { it.role == Role.USER }?.content.orEmpty()), oneShot)
+                    Requester.CHAT -> TurnAgent.viaAgent(agentOn, oneShot)
                     Requester.VOICE -> VoiceRouting.useAgent(
                         conversation.value.messages.lastOrNull { it.role == Role.USER }?.content.orEmpty(), agentOn)
                     else -> false
@@ -437,7 +466,9 @@ internal suspend fun ChatViewModel.runReply(requester: Requester, reply: ChatMes
         ensureTranscripts() // 3.6.4：听不见的模型，生成前把音视频转成文字
         val s = c.settings.current
         val details = (c.engine.state.value as? EngineState.Ready)?.details
-        val disableThinking = requester == Requester.VOICE || !c.engine.effective().thinking
+        val lastUser = conversation.value.messages.lastOrNull { it.role == Role.USER }
+        val fastReply = com.iris.localai.agent.core.FastReply.noThink(lastUser?.content.orEmpty(), !lastUser?.attachments.isNullOrEmpty())
+        val disableThinking = requester == Requester.VOICE || !c.engine.effective().thinking || fastReply
         streamingId.value = reply.id
 
         val raw = StringBuilder()

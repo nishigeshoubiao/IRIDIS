@@ -151,7 +151,7 @@ internal fun ChatViewModel.compactIfNeeded(agentMode: Boolean, ready: EngineStat
         // the tools the reply will really list (memory off / no image model drop theirs), so the
         // fixed part is not over-counted and compaction does not start early.
         AgentTools.enabled(ag, c.agent.history != null, ms.enabled, c.agent.knowledge.nonEmptyCached(), c.agent.imageGenOnCached()).let { t ->
-            agentSystem(t, cardSystem(conv, eff.systemPrompt, ready), ready?.model?.fileName)
+            agentSystem(t, cardSystem(conv, eff.systemPrompt, ready), ready?.model?.fileName, hasCharacter = conv.characterId != null)
         }
     } else withLang(cardSystem(conv, eff.systemPrompt, ready).trim())
     val memory = ContextAssembly.memoryBlock(conv, memoryInjectFor(agentMode), ctx, c.agent.memorySettings.current.epoch)

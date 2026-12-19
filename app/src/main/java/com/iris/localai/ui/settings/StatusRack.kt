@@ -2,7 +2,6 @@ package com.iris.localai.ui.settings
 
 import com.iris.localai.I18n
 import com.iris.localai.R
-import com.iris.localai.agent.tools.ScreenTool
 import com.iris.localai.ui.components.Fold
 import com.iris.localai.ui.icons.IrisIcons
 import com.iris.localai.ui.theme.IrisChartColors
@@ -95,8 +94,6 @@ data class RackInput(
     val toolGroup: String? = null,
     val stepsDone: Int = 0,
     val webOn: Boolean = false,
-    /** the screen tool (GUI agent) is enabled. */
-    val screenOn: Boolean = false,
     val voicePacks: Int = 0,
     val voiceActive: Boolean = false,
     val apiRunning: Boolean = false,
@@ -124,8 +121,6 @@ object RackRules {
             ),
             RackModule("NET", I18n.s(R.string.settings_e0e755), if (!i.webOn) RackState.OFF else if (live("WEB")) RackState.RUN else RackState.ON,
                 if (i.webOn) I18n.s(R.string.settings_30ea5a) else I18n.s(R.string.settings_cdf966), listOf(I18n.s(R.string.settings_e5f71f), I18n.s(R.string.settings_18a481))),
-            RackModule("SCREEN", I18n.s(R.string.settings_cc8c48), if (!i.screenOn) RackState.OFF else if (i.agentRunning && i.tool == ScreenTool.label) RackState.RUN else RackState.STANDBY,
-                if (i.screenOn) I18n.s(R.string.settings_54438d) else I18n.s(R.string.settings_2b7ddb), emptyList()),
             RackModule("VOICE", I18n.s(R.string.settings_48df35), when { i.voiceActive -> RackState.RUN; i.voicePacks > 0 -> RackState.ON; else -> RackState.OFF },
                 if (i.voicePacks > 0) I18n.s(R.string.settings_5049f8, i.voicePacks) else I18n.s(R.string.settings_d4f54e), listOf(I18n.s(R.string.settings_91315e, i.voicePacks))),
             RackModule("API", I18n.s(R.string.settings_2a59e7), when { i.apiError != null -> RackState.ERROR; i.apiRunning -> RackState.ON; else -> RackState.OFF },

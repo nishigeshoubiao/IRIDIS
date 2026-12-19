@@ -46,6 +46,7 @@ object QuickLaunch {
             sc(QuickNav.VOICE, I18n.s(R.string.v30_w_voice), R.drawable.w30_ic_mic, 1),
             sc(QuickNav.IMAGEGEN, I18n.s(R.string.v30_w_image), R.drawable.w30_ic_image, 2),
             sc(QuickNav.TOOLBOX, I18n.s(R.string.v30_toolbox), R.drawable.w30_ic_tool, 3),
+            sc(QuickNav.BROWSER, I18n.s(R.string.v3743_watch_shortcut), R.drawable.w30_ic_web, 4),
         )
     }
 }

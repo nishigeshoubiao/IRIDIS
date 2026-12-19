@@ -226,13 +226,116 @@ object McpSchema {
         return "$name(${signature(schema)})" + if (d.isEmpty()) "" else ": $d"
     }
 
+    private val QUERY_ALIASES = setOf("query", "q", "querytext", "search", "searchquery", "keyword", "keywords", "term", "text", "prompt", "question", "content", "inputquery")
+
+    private fun normKey(k: String) = k.trim().lowercase().replace(Regex("[^a-z0-9]"), "")
+
+    private fun isMissingValue(v: JsonElement?): Boolean = when (v) {
+        null, is JsonNull -> true
+        is JsonPrimitive -> v.isString && v.content.isBlank()
+        else -> false
+    }
+
+    /** Top-level required field names of a JSON schema. */
+    fun requiredKeys(schema: JsonObject?): List<String> =
+        (schema?.get("required") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { k -> k.isNotEmpty() } }.orEmpty()
+
+    /** Required fields still missing/blank in [args] after repair. */
+    fun missingRequired(args: JsonObject, schema: JsonObject?): List<String> =
+        requiredKeys(schema).filter { r -> isMissingValue(args[r]) }
+
+    /**
+     * 3.7.5: 修复模型常见的参数错误，避免把 query 弄丢后直接发给 MCP 服务器报 "query: expected string, received undefined"：
+     *  - 参数被多包了一层：{arguments:{query:…}} / {args:{…}} / {parameters:{…}} / {firecrawl_search:{…}}；
+     *  - 键名写成别名：q / query_text / search_query / keyword(s) / prompt … → schema 里真正要求的 query；
+     *  - 位置参数 arg0（Python 风格调用）→ 缺失的必填字段；
+     *  - query 传成字符串数组 → 用空格拼成字符串；键名带多余空格 → 去掉；
+     *  - 必填字段值为 null / 空字符串时视为缺失（后续由 AgentLoop 提示模型补全，不再发坏请求）。
+     */
+    fun repairArgs(args: JsonObject, schema: JsonObject?, fallbackText: String = ""): JsonObject {
+        if (schema == null) return args
+        val props = (schema["properties"] as? JsonObject)?.keys.orEmpty()
+        val req = requiredKeys(schema)
+        if (props.isEmpty() && req.isEmpty()) return args
+        val types = params(schema).associate { it.name to it.type }
+        // 0) 去掉键名首尾空格，丢掉 null 值
+        var cur = LinkedHashMap<String, JsonElement>()
+        for ((rawK, v) in args) {
+            val k = rawK.trim()
+            if (k.isEmpty() || v is JsonNull) continue
+            cur[k] = v
+        }
+        fun missingOf(o: Map<String, JsonElement>) = req.filter { r -> isMissingValue(o[r]) }
+        // 1) 解开多包的一层（arguments / args / parameters / params / input / 以工具名为键的对象）
+        if (missingOf(cur).isNotEmpty()) {
+            val wrappers = listOf("arguments", "args", "parameters", "params", "input", "arguments_json")
+            var unwrapped: Map<String, JsonElement>? = null
+            for (w in wrappers) {
+                if (w in props) continue
+                val el = cur[w] ?: continue
+                val inner: JsonObject = when (el) {
+                    is JsonObject -> el
+                    is JsonPrimitive -> if (el.isString) runCatching { JsonRpc.json.parseToJsonElement(el.content.trim()) as? JsonObject }.getOrNull() else null
+                    else -> null
+                } ?: continue
+                val fixedInner = LinkedHashMap<String, JsonElement>()
+                for ((ik, iv) in inner) if (ik.trim().isNotEmpty() && iv !is JsonNull) fixedInner[ik.trim()] = iv
+                if (req.any { it in fixedInner } || missingOf(fixedInner).size < missingOf(cur).size) { unwrapped = fixedInner; break }
+            }
+            if (unwrapped == null) {
+                // 只有一层未知键、值却是对象且里面带着必填字段
+                val one = cur.entries.firstOrNull { (k, v) -> k !in props && v is JsonObject && req.any { it in (v as JsonObject).keys } }
+                if (one != null) unwrapped = (one.value as JsonObject).entries.associate { it.key.trim() to it.value }
+            }
+            if (unwrapped != null) cur = LinkedHashMap(unwrapped)
+        }
+        // 2) 逐个补齐缺失的必填字段
+        for (r in req) {
+            if (!isMissingValue(cur[r])) {
+                // query 传成数组 → 拼成字符串
+                val v = cur[r]
+                if (v is JsonArray && (types[r] == "string" || r == "query") && v.all { it is JsonPrimitive }) {
+                    cur[r] = JsonPrimitive(v.joinToString(" ") { (it as JsonPrimitive).content })
+                }
+                continue
+            }
+            // 2a) 大小写/下划线不同的同名字段
+            val same = cur.keys.firstOrNull { it != r && normKey(it) == normKey(r) && !isMissingValue(cur[it]) }
+            if (same != null) { cur[r] = cur.remove(same)!!; continue }
+            // 2b) query 的常见别名（只接受 schema 里未声明的键，避免误吞合法可选参数）
+            if (r == "query" || r == "q") {
+                val aliasKey = cur.keys.firstOrNull { it != r && it !in props && normKey(it) in QUERY_ALIASES && !isMissingValue(cur[it]) }
+                if (aliasKey != null) { cur[r] = cur.remove(aliasKey)!!; continue }
+            }
+            // 2c) 位置参数 arg0 / arg1 …
+            val posKey = cur.keys.firstOrNull { Regex("^arg\\d+$").matches(it) && !isMissingValue(cur[it]) }
+            if (posKey != null) { cur[r] = cur.remove(posKey)!!; continue }
+            // 2d) 只剩一个 schema 未声明的字符串/数组值 → 给 query
+            if ((r == "query" || r == "q") && types[r].let { it == "string" || it == "any" || it == null }) {
+                val unknown = cur.filter { (k, v) -> k !in props && !isMissingValue(v) && (v is JsonPrimitive || v is JsonArray) }
+                if (unknown.size == 1) {
+                    val (k, v) = unknown.entries.first()
+                    cur.remove(k)
+                    cur[r] = if (v is JsonArray && v.all { it is JsonPrimitive }) JsonPrimitive(v.joinToString(" ") { (it as JsonPrimitive).content }) else v
+                    continue
+                }
+            }
+            // 2e) 模型完全没给参数：只有 query 类的单个必填字符串且给了 fallback 时才兜底
+            if (fallbackText.isNotBlank() && cur.isEmpty() && (r == "query" || r == "q") && req.size == 1) {
+                cur[r] = JsonPrimitive(fallbackText.trim())
+            }
+        }
+        return JsonObject(cur)
+    }
+
     /** Dotted keys back into nested objects, and string values coerced to the schema's types. */
     fun unflatten(args: JsonObject, schema: JsonObject?): JsonObject {
         val types = params(schema).associate { it.name to it.type }
         val root = LinkedHashMap<String, Any>()
-        for ((k, v) in args) {
+        for ((rawK, v) in args) {
+            val k = rawK.trim()
             val value = coerce(v, types[k])
-            val parts = k.split('.')
+            val parts = k.split('.').map { it.trim() }
             if (parts.size == 1 || types[k] == null) { root[k] = value; continue }
             @Suppress("UNCHECKED_CAST")
             var m = root

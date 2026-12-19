@@ -167,7 +167,6 @@ private fun FloatSection(chat: ChatViewModel, running: Boolean) {
         owner.lifecycle.addObserver(o); onDispose { owner.lifecycle.removeObserver(o) }
     }
     val canDraw = remember(tick) { FloatingService.canDraw(ctx) }
-    val a11y = remember(tick) { com.iris.localai.agent.gui.android.IrisAccessibilityService.connected }
     Spacer(Modifier.height(IrisDimens.space8))
     SettingsGroup {
         SwitchRow(I18n.s(R.string.v31_fl_set_on), running, subtitle = if (canDraw) null else I18n.s(R.string.v31_fl_perm), icon = IrisIcons.Layers) { on ->
@@ -193,11 +192,13 @@ private fun FloatSection(chat: ChatViewModel, running: Boolean) {
             }
         }
     }
+    // 只读识屏：屏幕翻译 / 识屏需要无障碍读取权限（不操控手机）
+    val a11y = remember(tick) { com.iris.localai.agent.gui.android.IrisAccessibilityService.connected }
     if (!a11y) {
         Spacer(Modifier.height(IrisDimens.space12))
         SettingsGroup {
             SettingsRow(I18n.s(R.string.v31_fl_a11y), onClick = {
-                runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                com.iris.localai.agent.gui.android.IrisAccessibilityService.openSettings(ctx)
             })
         }
     }

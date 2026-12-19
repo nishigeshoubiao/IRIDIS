@@ -27,7 +27,8 @@ object MmprojPairing {
         return GenieXVision.findMmproj(modelFile, projectors) ?: run {
             val lower = modelFile.lowercase()
             val vlm = VLM_HINTS.any { it in lower }
-            projectors.singleOrNull()?.takeIf { vlm }
+            // 只有一个投影文件且同目录：模型名不一定带 vl/vision 提示（如自定义/abliterated 命名），直接配上。
+            projectors.singleOrNull()?.takeIf { vlm || projectors.size == 1 }
         }
     }
 

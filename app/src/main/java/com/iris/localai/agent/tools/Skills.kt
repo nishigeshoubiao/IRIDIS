@@ -33,7 +33,9 @@ class SkillCatalog(private val builtIn: () -> List<SkillInfo>, private val works
         cache?.let { (t, l) -> if (now - t < TTL_MS) return l }
         val user = workspace()?.let { scan(it) }.orEmpty()
         val names = user.map { it.name }.toSet()
-        return (user + builtIn().filter { it.name !in names }).sortedBy { it.name }.also { cache = now to it }
+        // 3.7.6: 旧的「以图搜图」技能已删除（保留「AI 识别出处」）；升级前装过旧插件/拷过旧技能的也过滤掉
+        fun legacy(s: SkillInfo) = s.name.trim() == "以图搜图" || s.source.contains("image-search", true)
+        return (user + builtIn().filter { it.name !in names }).filterNot(::legacy).sortedBy { it.name }.also { cache = now to it }
     }
 
     fun invalidate() { cache = null }
@@ -100,7 +102,10 @@ object SkillTool : AgentTool {
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
         val cat = env.skills ?: return ToolResult(false, "Error: skills are not available", "不可用")
-        val n = Args.str(args, "name", "skill", "id") ?: throw IllegalArgumentException("缺少参数 name")
+        // 小模型有时只写 skill() 不带 name：本轮用户用 @ 选了技能时直接用选中的技能。
+        val n = Args.str(args, "name", "skill", "id")?.takeIf { it.isNotBlank() }
+            ?: env.selectedSkills.firstOrNull()
+            ?: throw IllegalArgumentException("缺少参数 name。用法：skill(name=\"技能名\")，可用技能：${cat.all().joinToString { it.name }}")
         val s = cat.find(n) ?: return ToolResult(false, "Error: no skill \"$n\". Available: ${cat.all().joinToString { it.name }}", "没有这个技能")
         Args.str(args, "file", "path")?.takeIf { it.isNotBlank() }?.let { rel ->
             val text = s.readFile(rel) ?: return ToolResult(false, "Error: no file \"$rel\" in skill ${s.name}. Files: ${s.files().joinToString()}", "没有这个文件")

@@ -164,6 +164,10 @@ class EngineManager(
         MmprojPairing.pick(java.io.File(model.path).name, names, userPick)?.let { java.io.File(dir, it).absolutePath }
     }.getOrNull()
 
+    /** 3.7.38：本地模型是否挂载了视觉投影（mmproj），可作为纯文本模型的本地识图引擎。 */
+    fun supportsLocalVision(model: LocalModel): Boolean =
+        model.format == ModelFormat.GGUF && !model.isRemote && runCatching { mmprojFor(model, effective(model).mmproj) != null }.getOrDefault(false)
+
     fun backendOptions(model: LocalModel): List<BackendOption> =
         BackendCapabilities.options(model.format, model.fileName, environment())
 

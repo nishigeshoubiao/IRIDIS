@@ -197,6 +197,8 @@ fun AssistantMessage(
     onDismissMemory: (() -> Unit)? = null,
     /** 「删除」 in ⋯ (null = hidden). */
     onDelete: (() -> Unit)? = null,
+    /** 3.7.27：GenUI 卡片里的按钮/表单把继续对话的消息交回原生对话。 */
+    onGenuiAction: (String) -> Unit = {},
 ) {
     val c = Iris.colors
     val cache = remember(message.id) { ThinkParseCache() }
@@ -221,7 +223,7 @@ fun AssistantMessage(
             val lp = remember(st.lead) { ThinkParseCache().parse(st.lead) }
             Column(verticalArrangement = Arrangement.spacedBy(IrisDimens.space4)) {
                 if (lp.thinking.isNotBlank()) ThinkingBlock({ lp.thinking }, { false }, streaming = false, elapsedMs = 0L, initiallyExpanded = false)
-                if (lp.answer.isNotBlank()) AnswerBody(text = { lp.answer }, streaming = false)
+                if (lp.answer.isNotBlank()) AnswerBody(text = { lp.answer }, streaming = false, onGenuiAction = onGenuiAction)
             }
         }
         if (hasThinking) {
@@ -234,7 +236,7 @@ fun AssistantMessage(
             )
         }
         when {
-            hasAnswer -> AnswerBody(text = { parts.value.answer }, streaming = streaming, sources = sources, kbMarks = maxOf(message.kbSources.size, message.kbRefs))
+            hasAnswer -> AnswerBody(text = { parts.value.answer }, streaming = streaming, sources = sources, kbMarks = maxOf(message.kbSources.size, message.kbRefs), onGenuiAction = onGenuiAction)
             stepActive -> {}
             streaming && !hasThinking && status != null -> Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -276,14 +278,14 @@ fun AssistantMessage(
 
 /** The visible answer: smooth reveal + incremental Markdown while streaming. */
 @Composable
-private fun AnswerBody(text: () -> String, streaming: Boolean, sources: List<Citations.Source> = emptyList(), kbMarks: Int = 0) {
+private fun AnswerBody(text: () -> String, streaming: Boolean, sources: List<Citations.Source> = emptyList(), kbMarks: Int = 0, onGenuiAction: (String) -> Unit = {}) {
     val revealed by rememberRevealedText(text, animate = streaming)
     val linked = if (streaming || sources.isEmpty()) revealed else remember(revealed, sources) { Citations.linkify(revealed, sources) }
     val shown = if (streaming || kbMarks <= 0 || sources.isNotEmpty()) linked else remember(linked, kbMarks) { KbPrompt.tidyMarks(linked, kbMarks) }
     // a finished reply is selectable — long-press, drag the handles, copy just a part.
     // (Not while streaming: the text changes under the selection.)
-    if (streaming) Markdown(shown, streaming = true)
-    else MessageSelection { Markdown(shown, streaming = false) }
+    if (streaming) Markdown(shown, streaming = true, onGenuiAction = onGenuiAction)
+    else MessageSelection { Markdown(shown, streaming = false, onGenuiAction = onGenuiAction) }
 }
 
 /**

@@ -620,7 +620,7 @@
     <string name="files_a0b599">Path is outside IRIDIS</string>
     <string name="agent_7ad823">Web search</string>
     <string name="agent_a31d9b">SearXNG address, e.g. https://searx.example.org</string>
-    <string name="agent_add6ac">\"Google/Bing (browser)\" searches in the built-in browser; if a captcha appears, solve it once on the browser page. Other services only receive the search terms. A self-hosted SearXNG needs a public address.</string>
+    <string name="agent_add6ac">Bing/Google search runs in the in-app browser for fuller results; solve a captcha once on the browser page if asked, and it falls back to the Bing API when blocked. Swisscows / Yandex / Mojeek / Seznam / Marginalia are foreign engines reachable directly from mainland China. News uses Bing News.</string>
     <string name="agent_3d3223">No skills</string>
     <string name="agent_69d2be">(no description)</string>
     <string name="agent_dfdfa5">Backed up %1$s files</string>
@@ -2740,4 +2740,25 @@
     <string name="b364_agent_repeat">Stopped: the same tool kept being called with the same input</string>
     <string name="b364_deaf_no_asr">This model can\'t hear audio. Install a speech recognition model and it will be transcribed automatically</string>
     <string name="b364_audio_cut">Long audio: only the first %d minutes were used</string>
+    <string name="v3743_watch_title">The agent is driving the in-app browser</string>
+    <string name="v3743_watch_action">Watch</string>
+    <string name="v3743_watch_channel">Browser watch</string>
+    <string name="v3743_watch_shortcut">Watch browser</string>
+    <string name="v3744_dl_channel">Browser downloads</string>
+    <string name="v3744_dl_running">Downloading…</string>
+    <string name="v3744_dl_done">Download complete</string>
+    <string name="v3744_dl_failed">Download failed</string>
+    <string name="v3744_watch">Watch</string>
+    <string name="v3744_watch_mini">Watch in mini window</string>
+    <string name="v3744_watch_full">Watch full screen</string>
+    <string name="v3744_ts_title">Time sense (time-sense)</string>
+    <string name="v3744_ts_global">Global (all chats)</string>
+    <string name="v3744_ts_char">Character cards only</string>
+    <string name="v3744_ts_off">Off</string>
+    <string name="v3744_ts_note">Built-in time sense: every request tells the model the exact current time (to the second) and the rules to calculate durations, check real status instead of guessing. Enable for character-card chats only or for all chats.</string>
+    <string name="v3746_watch_close">Close browser</string>
+    <string name="v3746_browser_scroll">Scroll page</string>
+    <string name="v3746_browser_download">Download file</string>
+    <string name="v3748_browser_shot">Look at browser page</string>
+    <string name="v3754_browser_press">Press Enter / key</string>
 </resources>

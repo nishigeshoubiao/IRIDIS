@@ -14,12 +14,9 @@ import com.iris.localai.agent.tools.MemoryGate
 import com.iris.localai.agent.tools.AgentTool
 import com.iris.localai.agent.tools.AgentTools
 import com.iris.localai.agent.tools.AppMatcher
-import com.iris.localai.agent.tools.GuiBlocker
-import com.iris.localai.agent.tools.GuiIntent
 import com.iris.localai.agent.tools.LaunchIntent
 import com.iris.localai.agent.tools.PhoneTool
 import com.iris.localai.agent.tools.Plan
-import com.iris.localai.agent.tools.ScreenTool
 import com.iris.localai.agent.tools.SkillInfo
 import com.iris.localai.agent.tools.SkillTool
 import com.iris.localai.agent.web.NetworkHint
@@ -834,21 +831,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
 
     // ------------------------------------------------------------------ messaging
 
-    /** the guide to show after `screen` was blocked (无障碍 off / no vision model); null = none. */
-    // the overlay's 停止 also stops this chat's agent turn.
-    internal val guiStopHook: () -> Unit = { viewModelScope.launch { stop() } }
-    init { c.gui.onUserStop = guiStopHook }
-    val guiSetup: StateFlow<GuiBlocker?> get() = c.gui.setup
-    fun dismissGuiSetup() = c.gui.dismissSetup()
-
-    /** a 对话-mode message that asks to operate the phone, while `screen` is enabled. */
-    internal fun guiTurn(text: String): Boolean {
-        val ag = c.agent.settings.current
-        if (!ag.isEnabled(ScreenTool) || !GuiIntent.looksLikePhoneTask(text)) return false
-        notice.value = GuiIntent.CHAT_NOTICE
-        return true
-    }
-
     fun send(
         text: String,
         attachments: List<Attachment> = emptyList(),
@@ -881,7 +863,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
                 ag.isEnabled(PhoneTool) && ag.permission(PhoneTool) != Permission.DENY, attachments.isNotEmpty() || refs.isNotEmpty())
         }
         val ready = c.engine.state.value as? EngineState.Ready
-        if (attachments.any { it.kind == AttachmentKind.IMAGE } && ready != null && ready.details.supportsVision != true)
+        if (attachments.any { it.kind == AttachmentKind.IMAGE } && ready != null && ready.details.supportsVision != true &&
+            !com.iris.localai.agent.vision.VisionConfig.canDescribe(getApplication()))
             notice.value = when (ready.model.format) {
                 ModelFormat.GGUF -> MmprojPairing.NO_MMPROJ_HINT
                 else -> ATTACH_NO_VISION
@@ -1311,13 +1294,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         if (tools.any { it.name == SkillTool.name }) runCatching { c.agent.skills.all() }.getOrDefault(emptyList()) else emptyList()
 
     /** the agent system prompt (按需载入, the conversation's plan, 计划模式). */
-    internal fun agentSystem(tools: List<AgentTool>, userSystem: String, modelFile: String?, memory: String = ""): String {
+    internal fun agentSystem(tools: List<AgentTool>, userSystem: String, modelFile: String?, memory: String = "", hasCharacter: Boolean = false): String {
         val ag = c.agent.settings.current
         // no plan here any more (it rides on the newest user turn, see AgentPrompt.withPlanNote).
+        val timeSense = if (com.iris.localai.agent.core.TimeSense.enabled(ag.timeSense, hasCharacter)) "\n" + com.iris.localai.agent.core.TimeSense.line() else ""
         return AgentPrompt.build(
             tools, withLang(userSystem), AgentPrompt.styleFor(modelFile), skillsFor(tools),
             lazy = ag.lazyTools, planFirst = ag.planFirst, memory = memory, askFirst = ag.askFirst,
-        )
+        ) + "\n\n" + com.iris.localai.agent.core.NowTime.line() + timeSense + "\n" +
+            com.iris.localai.agent.core.ModelIdentity.line(c.engine.readyModel?.displayName ?: modelFile)
     }
 
     /** non-Chinese UI → one line asking for replies in that language by default. */
@@ -1424,7 +1409,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
     /** the 智能体 system prompt for [conv]: the user's instructions and the frozen memory as their own sections. */
     internal fun agentSystemFor(conv: Conversation, ready: EngineState.Ready?, tools: List<AgentTool>): String {
         val memory = ContextAssembly.memoryBlock(conv, memoryInjectFor(true), contextTokensFor(ready), c.agent.memorySettings.current.epoch)
-        return agentSystem(tools, cardSystem(conv, c.engine.effective(ready?.model).systemPrompt, ready), ready?.model?.fileName, memory)
+        return agentSystem(tools, cardSystem(conv, c.engine.effective(ready?.model).systemPrompt, ready), ready?.model?.fileName, memory, hasCharacter = conv.characterId != null)
     }
 
     /** the open conversation's plan (计划卡片). */
@@ -1651,7 +1636,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
     }
 
     override fun onCleared() {
-        if (c.gui.onUserStop === guiStopHook) c.gui.onUserStop = null
         if (c.conversations.purgeHook === purge) c.conversations.purgeHook = null // 3.3.4：不留指向已销毁 ViewModel 的钩子
         androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.removeObserver(awayObserver)
         voice.stop()

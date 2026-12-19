@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 2.2 GUI 智能体（形态 A）. Gestures + window content + screenshots (API 30+, no MediaProjection prompt). -->
+<!-- 只读识屏：悬浮窗的屏幕翻译/识屏（问 AI）读取窗口文字和截图；不能执行手势，也不操控手机。 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/gui_a11y_desc"
     android:accessibilityEventTypes="typeWindowStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows"
-    android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
     android:canTakeScreenshot="true"
     android:isAccessibilityTool="false"

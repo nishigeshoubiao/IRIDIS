@@ -83,16 +83,18 @@ fun Markdown(
     modifier: Modifier = Modifier,
     textColor: androidx.compose.ui.graphics.Color? = null,
     streaming: Boolean = false,
+    onGenuiAction: (String) -> Unit = {},
 ) {
     val incremental = remember { IncrementalMarkdown() }
-    val blocks = remember(text, streaming) { if (streaming) incremental.parse(text) else MarkdownCache.get(text) }
+    val md = remember(text, streaming) { if (streaming) text else GenuiBlocks.normalizeXmlTags(text) }
+    val blocks = remember(md, streaming) { if (streaming) incremental.parse(md) else MarkdownCache.get(md) }
     val c = Iris.colors
     val color = textColor ?: c.text
     // a finished reply that is one whole HTML document previews as a page (when 渲染网页代码 is on).
-    val wholeHtml = remember(text, streaming) { !streaming && HtmlBlocks.wholeDocument(text) }
+    val wholeHtml = remember(md, streaming) { !streaming && HtmlBlocks.wholeDocument(md) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(IrisSpace.S)) {
-        if (wholeHtml) HtmlCodeBlock(text.trim(), HtmlBlocks.Kind.HTML) { blocks.forEach { Block(it, c, color) } }
-        else blocks.forEach { Block(it, c, color) }
+        if (wholeHtml) HtmlCodeBlock(text.trim(), HtmlBlocks.Kind.HTML) { blocks.forEach { Block(it, c, color, onGenuiAction) } }
+        else blocks.forEach { Block(it, c, color, onGenuiAction) }
     }
 }
 
@@ -154,7 +156,7 @@ private fun rememberInline(text: String, c: IrisColors): AnnotatedString {
 }
 
 @Composable
-private fun Block(block: MdBlock, c: IrisColors, color: androidx.compose.ui.graphics.Color) {
+private fun Block(block: MdBlock, c: IrisColors, color: androidx.compose.ui.graphics.Color, onGenuiAction: (String) -> Unit = {}) {
     val f = LocalChatTextScale.current // 对话文字大小（只在对话页 ≠ 1）
     val body = remember(color, f) { IrisType.message.copy(color = color).chatScaled(f) }
     when (block) {
@@ -167,15 +169,22 @@ private fun Block(block: MdBlock, c: IrisColors, color: androidx.compose.ui.grap
             )
         }
         is MdBlock.Paragraph -> InlineText(block.text, c, style = body)
-        is MdBlock.Code -> when (val kind = HtmlBlocks.kindOf(block)) {
-            null -> CodeBlock(block, c)
-            else -> HtmlCodeBlock(block.code, kind) { CodeBlock(block, c) }
+        is MdBlock.Code -> when {
+            GenuiBlocks.isSchemaJson(block) -> {
+                val repaired = remember(block.code) { GenuiRepair.repair(block.code) }
+                if (repaired != null) GenuiCard(repaired, onGenuiAction) { CodeBlock(block, c) }
+                else GenuiBroken(onGenuiAction) { CodeBlock(block, c) }
+            }
+            else -> when (val kind = HtmlBlocks.kindOf(block)) {
+                null -> CodeBlock(block, c)
+                else -> HtmlCodeBlock(block.code, kind) { CodeBlock(block, c) }
+            }
         }
         is MdBlock.Image -> MarkdownImage(block)
         is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
             Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(IrisDimens.space2)).background(c.outline))
             Column(Modifier.padding(start = IrisDimens.space12), verticalArrangement = Arrangement.spacedBy(IrisDimens.space6)) {
-                block.blocks.forEach { Block(it, c, c.textSecondary) }
+                block.blocks.forEach { Block(it, c, c.textSecondary, onGenuiAction) }
             }
         }
         is MdBlock.ListItem -> Row(Modifier.padding(start = (block.depth * 18).dp)) {

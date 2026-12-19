@@ -1,9 +1,7 @@
 package com.iris.localai
 
 import com.iris.localai.agent.core.AgentContainer
-import com.iris.localai.agent.gui.android.GuiAgentRunner
 import com.iris.localai.agent.tools.ChatModelYield
-import com.iris.localai.agent.tools.GuiTaskBackend
 import com.iris.localai.agent.workspace.StorageLayout
 import com.iris.localai.agent.workspace.WorkspaceLocation
 import com.iris.localai.character.CharacterStore
@@ -81,13 +79,6 @@ class AppContainer(app: Application) {
     }
     /** 知识库向量检索: embedding models live in the model folders; vectors beside the index (filesDir/knowledge). */
     init { KbEmbedModels.dirs = { models.location().listDirs }; agent.knowledge.semantic = KbSemantic(app, agent.knowledge, File(app.filesDir, "knowledge/" + KbVecStore.FILE), scope) }
-    /** GUI 智能体（形态 A，无障碍）第一阶段的运行器。 */
-    val gui by lazy { GuiAgentRunner(app, engine, scope) }
-    /** the chat's `screen` tool runs the GUI agent (created on first use). */
-    init { agent.gui = object : GuiTaskBackend {
-        override fun blocker() = gui.blocker()
-        override suspend fun run(task: String, progress: (String) -> Unit) = gui.run(task, progress)
-    } }
     /** generate_image may unload the chat model for a large image model and load it back after. */
     init { agent.chatYield = object : ChatModelYield {
         override suspend fun yieldModel(): (suspend () -> Unit)? {
@@ -112,8 +103,15 @@ class IrisApp : Application() {
     lateinit var container: AppContainer
         private set
 
+    companion object {
+        /** 全局 application context（root 模式不依赖无障碍时，悬浮状态条/小窗用它建应用悬浮窗）。 */
+        lateinit var appContext: android.content.Context
+            private set
+    }
+
     override fun onCreate() {
         super.onCreate()
+        appContext = applicationContext
         I18n.init(this) // 2.3.1
         // 3.0.0：悬浮窗识屏 / 问 AI 的默认提示词跟随界面语言
         com.iris.localai.prompts.Prompts.localized = { k ->
@@ -143,6 +141,19 @@ class IrisApp : Application() {
         java.io.File(filesDir, "alpine").takeIf { it.exists() }?.let { dir ->
             Thread({ runCatching { Trees.deleteNoFollow(dir.toPath()) } }, "iris-cleanup").start()
         }
+        // 3.7.36：内置 DSH 引擎已彻底移除（改为轻量兼容 + 原生联网搜索/GenUI），清理旧版运行时与状态。
+        val oldDsh = java.io.File(filesDir, "dsh")
+        val oldDshTmp = java.io.File(cacheDir, "dsh-proot-tmp")
+        val dshPrefs = getSharedPreferences("iris_dsh", MODE_PRIVATE)
+        // 之前开启过「原生对话直接使用 DSH 插件」的用户：升级后自动切到智能体模式，保留联网搜索与 GenUI 等原生工具。
+        val hadDshNativeChat = dshPrefs.getBoolean("native_chat", false)
+        if (oldDsh.exists() || oldDshTmp.exists() || dshPrefs.all.isNotEmpty()) {
+            Thread({
+                runCatching { if (oldDsh.exists()) Trees.deleteNoFollow(oldDsh.toPath()) }
+                runCatching { if (oldDshTmp.exists()) Trees.deleteNoFollow(oldDshTmp.toPath()) }
+                runCatching { dshPrefs.edit().clear().apply() }
+            }, "iris-cleanup-dsh").start()
+        }
         // ggml's OpenCL backend caches compiled Adreno kernels here, so only the first GPU load compiles.
         // 3.4.1：App 升级 / 系统（GPU 驱动）更新 / 换芯片后，旧的 GPU 内核、提示 KV、LES 缓存整目录作废重建
         runCatching {
@@ -158,9 +169,13 @@ class IrisApp : Application() {
         // the separate 生图 process (ImageGenService) needs only the OpenCL cache above.
         if (ImageGenIpc.isImageGenProcess()) return
         container = AppContainer(this)
+        if (hadDshNativeChat) runCatching { container.agent.settings.update { it.copy(agentMode = true) } }
+        // 3.7.17：把旧版 Android/data/<pkg>/files/videogen 里已下载的视频模型自动迁移到公共目录 Download/IRIDIS/models/videogen。
+        container.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.iris.localai.videogen.VideoStorage.migrateLegacy(this@IrisApp) }
+        }
         DownloadNotifier.start(this, container) // progress notification for every model download
         com.iris.localai.task.LoadIsland.start(container.scope, container.engine) // Beta2：加载模型也上灵动岛
-        // 无障碍保活 (2.2.14) removed; GuiAgentRunner still calls IrisAccessibilityService.selfEnable before a task (2.1.9).
         // 「启动时预加载上次的模型」 — start loading the last model in the background right away,
         // while the UI is still coming up (PreloadPolicy decides; same lock as every other load).
         // only when the UI actually comes up — a boot broadcast, an alarm or the API service
@@ -295,8 +310,7 @@ class IrisApp : Application() {
         val msg = ThermalCutoff.notice(tempC) + (if (waiting) "，当前计算结束后完成卸载" else "")
         android.util.Log.w("IrisThermal", msg)
         container.scope.launch {
-            // Stop everything first (GUI agent, every engine generation, image gen), then unload.
-            runCatching { container.gui.stop() }
+            // Stop everything first (every engine generation, image gen), then unload.
             runCatching { container.engine.cancelAll() }
             val img = ImageGenEngines.get(this@IrisApp)
             runCatching { img.cancel() }

@@ -52,7 +52,13 @@ import kotlinx.coroutines.launch
 
 /** 模型行末尾的「导入模型」卡片（与 ModelChip 同尺寸同样式）；导入中显示进度。 */
 @Composable
-internal fun ImportChip(progress: Float?, file: String, onClick: () -> Unit) {
+internal fun ImportChip(
+    progress: Float?,
+    file: String,
+    onClick: () -> Unit,
+    title: String = I18n.s(R.string.ig269_import),
+    note: String = I18n.s(R.string.ig269_import_note),
+) {
     val c = Iris.colors
     Column(
         Modifier.width(170.dp).fillMaxHeight()
@@ -64,8 +70,8 @@ internal fun ImportChip(progress: Float?, file: String, onClick: () -> Unit) {
     ) {
         Icon(IrisIcons.Plus, null, tint = c.textSecondary, modifier = Modifier.size(20.dp))
         Spacer(Modifier.height(IrisDimens.space4))
-        Text(I18n.s(R.string.ig269_import), style = IrisType.labelSmall, color = c.text, maxLines = 1)
-        Text(I18n.s(R.string.ig269_import_note), style = IrisType.micro, color = c.textTertiary, maxLines = 3)
+        Text(title, style = IrisType.labelSmall, color = c.text, maxLines = 1)
+        Text(note, style = IrisType.micro, color = c.textTertiary, maxLines = 3)
         Spacer(Modifier.weight(1f))
         if (progress != null) {
             IrisProgressBar(progress, Modifier.fillMaxWidth().padding(vertical = IrisDimens.space4))

@@ -39,6 +39,10 @@ object StepTitle {
                 "type" -> I18n.s(R.string.agent_7e9cc5)
                 "back" -> I18n.s(R.string.agent_a9b5c6)
                 "read" -> I18n.s(R.string.agent_30a6b1)
+                "scroll" -> I18n.s(R.string.v3746_browser_scroll)
+                "press", "key", "enter", "submit" -> I18n.s(R.string.v3754_browser_press)
+                "download" -> I18n.s(R.string.v3746_browser_download)
+                "shot", "screenshot", "see", "screen" -> I18n.s(R.string.v3748_browser_shot)
                 else -> s("url", "link", "href", "query")?.let { I18n.s(R.string.agent_9a907c, site(it)) } ?: I18n.s(R.string.agent_912302)
             }
             "calculator" -> s("expression", "expr", "input")?.let { I18n.s(R.string.agent_ce8a98, clip(it)) } ?: I18n.s(R.string.agent_0f1cc1)

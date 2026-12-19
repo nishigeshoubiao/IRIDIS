@@ -31,8 +31,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import com.iris.localai.ui.theme.Iris
 import com.iris.localai.ui.theme.IrisRadius
 import com.iris.localai.ui.theme.IrisType
@@ -63,6 +67,16 @@ object ThinkLevelBar {
 }
 
 private object Cancelled
+
+/** 3.7.47: 档位条真实几何（窗口坐标 px）——由 [PopupPositionProvider] 在布局时写入，手势用它把手指位置换算成档位。 */
+private class BarGeometry {
+    var glassLeftPx = 0f
+    var pillLeftPx = 0f
+}
+
+/** [x] = 手指窗口 x − 档位条左缘窗口 x；返回 1..[count]（贴近左边 = 1，超出右边 = count）。 */
+internal fun levelAtBar(x: Float, segmentPx: Float, count: Int): Int =
+    if (count <= 0 || segmentPx <= 0f) 1 else (x / segmentPx).toInt().coerceIn(0, count - 1) + 1
 
 /**
  * 思考 pill: tap = on / off (as before); long-press opens 低 中 高 above it, slide to choose,
@@ -105,11 +119,40 @@ internal fun LevelPill(
     toggle: Boolean = true,
     bg: androidx.compose.ui.graphics.Color? = null,
     fg: androidx.compose.ui.graphics.Color? = null,
+    segmentDp: Int = ThinkLevelBar.SEGMENT_DP,
+    moveSlopDp: Float = 8f,
+    popupOriginX: Float = 0.15f,
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val segPx = with(density) { ThinkLevelBar.SEGMENT_DP.dp.toPx() }
-    val slopPx = with(density) { 8.dp.toPx() }
+    val segPx = with(density) { segmentDp.dp.toPx() }
+    val slopPx = with(density) { moveSlopDp.dp.toPx() }
+    val count = labels.size
+    val geo = remember { BarGeometry() }
+    val marginPx = with(density) { com.iris.localai.ui.components.MenuGeometry.MARGIN.roundToPx() }
+    val gapPx = with(density) { ThinkLevelBar.GAP_DP.dp.roundToPx() }
+    val edgePx = with(density) { 8.dp.toPx() }
+    // 3.7.47: 以前用 Popup(alignment = TopStart) 靠胶囊左缘对齐，但「观看」在屏幕右侧，档位条太宽会被系统窗口
+    // 强行往左推（和手势里按胶囊左缘算的档位对不上 → 怎么滑都切不到全屏/关闭）。现在自己算位置：
+    // 能左对齐就左对齐（思考）；放不下就右缘对齐胶囊右缘（观看），并把档位条真实左缘写进 geo 供手势换算。
+    val provider = remember(segPx, count, marginPx, gapPx, edgePx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize,
+            ): IntOffset {
+                val contentW = popupContentSize.width - 2 * marginPx
+                val contentH = popupContentSize.height - 2 * marginPx
+                var glassLeft = anchorBounds.left
+                if (glassLeft + contentW > windowSize.width - edgePx.toInt()) {
+                    glassLeft = minOf(anchorBounds.right - contentW, windowSize.width - contentW - edgePx.toInt())
+                }
+                glassLeft = glassLeft.coerceAtLeast(edgePx.toInt())
+                geo.glassLeftPx = glassLeft.toFloat()
+                geo.pillLeftPx = anchorBounds.left.toFloat()
+                return IntOffset(glassLeft - marginPx, anchorBounds.top - gapPx - contentH - marginPx)
+            }
+        }
+    }
     var open by remember { mutableStateOf(false) }
     var sel by remember { mutableIntStateOf(0) }
     val cur by rememberUpdatedState(current)
@@ -136,8 +179,9 @@ internal fun LevelPill(
                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                         if (open) {
                             if (!moved && (abs(ch.position.x - down.position.x) > slopPx || abs(ch.position.y - down.position.y) > slopPx)) moved = true
-                            if (moved) {
-                                val i = ThinkLevelBar.indexAt(ch.position.x, segPx)
+                            if (moved && geo.glassLeftPx > 0f) {
+                                val winX = geo.pillLeftPx + ch.position.x
+                                val i = levelAtBar(winX - geo.glassLeftPx, segPx, count)
                                 if (i != sel) { sel = i; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                             }
                         }
@@ -158,10 +202,9 @@ internal fun LevelPill(
             val reduce = LocalReduceMotion.current
             // transparent margin around the bar (as IrisMenu): the popup window no longer clips the
             // soft shadow into a hard square band; the offset compensates so the bar stays put.
-            val m = with(density) { com.iris.localai.ui.components.MenuGeometry.MARGIN.roundToPx() }
-            val dy = with(density) { (ThinkLevelBar.HEIGHT_DP + ThinkLevelBar.GAP_DP).dp.roundToPx() }
-            val origin = androidx.compose.ui.graphics.TransformOrigin(0.15f, 1f)
-            Popup(alignment = Alignment.TopStart, offset = IntOffset(-m, -dy - m)) {
+            val m = marginPx
+            val origin = androidx.compose.ui.graphics.TransformOrigin(popupOriginX, 1f)
+            Popup(popupPositionProvider = provider) {
               androidx.compose.animation.AnimatedVisibility(
                 visibleState = shown,
                 enter = if (reduce) androidx.compose.animation.fadeIn(IrisMotion.Quick.float())
@@ -182,7 +225,7 @@ internal fun LevelPill(
                     labels.forEachIndexed { i, t ->
                         val on = i + 1 == sel
                         Box(
-                            Modifier.width(ThinkLevelBar.SEGMENT_DP.dp).fillMaxHeight().padding(3.dp)
+                            Modifier.width(segmentDp.dp).fillMaxHeight().padding(3.dp)
                                 .clip(IrisRadius.pillShape)
                                 .background(com.iris.localai.ui.motion.selectTint(if (on) c.accent else c.accent.copy(alpha = 0f))),
                             contentAlignment = Alignment.Center,

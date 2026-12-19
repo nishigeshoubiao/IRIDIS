@@ -17,16 +17,26 @@ import java.net.URLEncoder
  */
 enum class SearchProvider(val label: String, val short: String) {
     GOOGLE_BROWSER("谷歌（浏览器）：像在手机上搜索，验证失败时改用必应", "谷歌"),
-    BING_BROWSER("必应（浏览器）：内置浏览器打开必应", "必应"),
+    BING_BROWSER("必应（浏览器）：内置浏览器打开必应，国内直连", "必应"),
+    // 3.7.50: 国外搜索站——已从大陆网络实测可直连、无需梯子；在内置浏览器里打开（共用 Cookie，验证码手动过一次即可）。
+    SWISSCOWS("Swisscows（瑞士，国外）：必应/Brave 结果的隐私搜索引擎，国内可直连", "Swisscows"),
+    YANDEX("Yandex（俄罗斯，国外）：综合搜索引擎，国内可直连（遇验证码在浏览器页点一次）", "Yandex"),
+    MOJEEK("Mojeek（英国，国外）：独立索引搜索引擎，英文内容，国内可直连", "Mojeek"),
+    SEZNAM("Seznam（捷克，国外）：综合搜索引擎，国内可直连", "Seznam"),
+    MARGINALIA("Marginalia（国外独立索引）：英文技术/个人站，国内可直连", "Marginalia"),
     AUTO("自动（必应，失败时 DuckDuckGo）", "自动"),
     BING("必应", "必应"),
     DUCKDUCKGO("DuckDuckGo", "DuckDuckGo"),
     SEARXNG("自建 SearXNG", "自建 SearXNG");
 
     companion object {
-        val DEFAULT = GOOGLE_BROWSER
-        /** the picker lists these three; AUTO/BING/DUCKDUCKGO stay readable and show as 必应. */
-        val LISTED = listOf(GOOGLE_BROWSER, BING_BROWSER, SEARXNG)
+        // 3.7.44：普通搜索改回内置浏览器（必应/谷歌页面），验证失败或读不到结果时自动退回必应 HTTP。
+        // 默认必应（国内直连），谷歌保留给能直连的网络环境。
+        val DEFAULT = BING_BROWSER
+        /** 3.7.50: 国外可直连的搜索引擎（按推荐顺序）。 */
+        val FOREIGN = listOf(SWISSCOWS, YANDEX, MOJEEK, SEZNAM, MARGINALIA)
+        val LISTED = listOf(BING_BROWSER, GOOGLE_BROWSER) + FOREIGN + SEARXNG
+        /** AUTO/BING/DUCKDUCKGO 这类旧设置统一显示为「必应（浏览器）」。 */
         fun shownAs(p: SearchProvider): SearchProvider = if (p in LISTED) p else BING_BROWSER
         fun parse(s: String?): SearchProvider = entries.firstOrNull { it.name.equals(s?.trim(), true) } ?: DEFAULT
     }
@@ -44,9 +54,9 @@ data class SearchHit(val title: String, val url: String, val snippet: String, va
 object WebSearchTool : AgentTool {
     override val group = ToolGroup.WEB
     override val name = "web_search"
-    override val label = "联网搜索"
+    override val label = "网页搜索"
     override val description = "搜索网页或新闻，返回前几条结果的标题、摘要和链接；有链接就用 web_fetch（或 url 参数）直接读该页"
-    override val promptLine = "web_search(query, news?: bool) | have a link? web_fetch(url) / web_search(url): read that page, don't search it"
+    override val promptLine = "web_search(query, news?: bool) | for the internet (news, facts, prices, people, anything outside the user's files) — always use this instead of search_local for web queries | have a link? web_fetch(url) / web_search(url): read that page, don't search it"
     override val risk = ToolRisk.NETWORK
     override val defaultPermission: Permission = Permission.ALLOW
 
@@ -58,19 +68,22 @@ object WebSearchTool : AgentTool {
         if (q.isEmpty()) throw IllegalArgumentException("缺少参数 query")
         // 小模型常把整条链接当搜索词：直接读该页
         SearchText.asUrl(q)?.let { u -> return WebFetchTool.run(JsonObject(mapOf("url" to JsonPrimitive(u))), env) }
-        val news = Args.bool(args, "news") ?: SearchText.looksLikeNews(q)
+        val fresh = SearchText.looksFresh(q)
+        val effectiveQ = SearchText.freshQuery(q)
+        val news = Args.bool(args, "news") ?: (SearchText.looksLikeNews(q) || fresh)
         // 谷歌/必应（浏览器） search in the shared in-app browser; a captcha (or no readable
         // results) falls back to Bing over HTTP for this query, with the reason in the output.
         var notice: String? = null
         var blocked: String? = null
         // news goes to Bing's news feed first (dated articles, not portal home pages).
         if (news && env.fetcher != null) {
-            val nh = runCatching { SearchText.newsFeed(env.fetcher, q) }.getOrDefault(emptyList())
-            if (nh.isNotEmpty()) return ok(q, "必应新闻", nh, null, env)
+            val nh = runCatching { SearchText.newsFeed(env.fetcher, effectiveQ) }.getOrDefault(emptyList())
+            if (nh.isNotEmpty()) return ok(effectiveQ, "必应新闻", nh, null, env)
         }
+        // 3.7.44：搜索重新走内置浏览器（页面结果更全）；验证失败/无结果时退回 HTTP 必应。
         if (BrowserSearch.isBrowser(env.searchProvider) && env.searchBrowser != null) {
-            val o = BrowserSearch.search(env.searchBrowser, env.searchProvider, q, news)
-            if (o.hits.isNotEmpty()) return ok(q, o.engine, o.hits, null, env)
+            val o = BrowserSearch.search(env.searchBrowser, env.searchProvider, effectiveQ, news)
+            if (o.hits.isNotEmpty()) return ok(effectiveQ, o.engine, o.hits, null, env)
             notice = o.notice ?: "Note: ${o.engine} gave no readable results"
             blocked = when (o.block) {
                 BrowserSearch.Block.CAPTCHA -> "需人机验证"
@@ -80,9 +93,9 @@ object WebSearchTool : AgentTool {
         }
         val fetcher = env.fetcher ?: return ToolResult(false, "Error: network is not available" + (notice?.let { " ($it)" } ?: ""), blocked ?: "不可用")
         val http = if (BrowserSearch.isBrowser(env.searchProvider)) SearchProvider.AUTO else env.searchProvider
-        val (engine, hits) = SearchText.search(fetcher, q, news, http, env.searxUrl)
-        if (hits.isEmpty()) return ToolResult(false, "Error: no results for \"$q\" (try other keywords)" + (notice?.let { "\n$it" } ?: ""), blocked ?: "没有结果")
-        return ok(q, engine, hits, notice?.let { if (isZh(it)) "$it（本次改用$engine）" else "$it; used $engine instead." }, env, blocked)
+        val (engine, hits) = SearchText.search(fetcher, effectiveQ, news, http, env.searxUrl)
+        if (hits.isEmpty()) return ToolResult(false, "Error: no results for \"$effectiveQ\" (try other keywords)" + (notice?.let { "\n$it" } ?: ""), blocked ?: "没有结果")
+        return ok(effectiveQ, engine, hits, notice?.let { if (isZh(it)) "$it（本次改用$engine）" else "$it; used $engine instead." }, env, blocked)
     }
 
     private fun isZh(s: String) = s.any { it.code > 0x2E80 }
@@ -113,8 +126,36 @@ object SearchText {
     const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 
     private val NEWS = Regex("(?i)新闻|新聞|头条|頭條|热点|熱點|最新消息|今日要闻|\\bnews\\b|headlines?")
+    private val FRESH = Regex("(?i)最新|最近|近期|今年|目前|现在|現時|当下|发布|發佈|上市|新款|新版|新版本|更新|动态|動態|进展|進展|latest|newest|recent|current|just released|release notes?|update")
 
     fun looksLikeNews(q: String): Boolean = NEWS.containsMatchIn(q)
+
+    /** 问「最新/现在/发布」这类时效性问题：结果可能很旧，需要把当前年月带进搜索词。 */
+    fun looksFresh(q: String): Boolean = FRESH.containsMatchIn(q)
+
+    /** 给 MCP 搜索参数里的查询词补当前年月（只改字符串 query/q/keywords…，其它字段原样保留）。 */
+    fun enrichSearchArgs(args: JsonObject, now: Long = System.currentTimeMillis()): JsonObject {
+        val key = listOf("query", "q", "keywords", "keyword", "text", "search").firstOrNull { k ->
+            val v = args[k]
+            v is JsonPrimitive && v !is JsonNull && v.isString && v.content.isNotBlank()
+        } ?: return args
+        val raw = (args[key] as JsonPrimitive).content
+        val enriched = freshQuery(raw, now)
+        if (enriched == raw) return args
+        return JsonObject(args + (key to JsonPrimitive(enriched)))
+    }
+
+    /** 时效性搜索自动补当前年月；已有四位年份就不再重复补。 */
+    fun freshQuery(q: String, now: Long = System.currentTimeMillis()): String {
+        if (!looksFresh(q) && !looksLikeNews(q)) return q
+        val t = q.trim()
+        if (Regex("(?<!\\d)(?:19|20)\\d{2}(?!\\d)").containsMatchIn(t)) return t
+        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getDefault(), java.util.Locale.CHINA).apply { timeInMillis = now }
+        val y = cal.get(java.util.Calendar.YEAR)
+        val m = cal.get(java.util.Calendar.MONTH) + 1
+        val suffix = if (t.any { it.code > 0x2E80 }) " ${y}年${m}月" else " ${y}-${m.toString().padStart(2, '0')}"
+        return t + suffix
+    }
 
     private val BARE_HOST = Regex("^(?:www\\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,24}(?::\\d{1,5})?(?:[/?#]\\S*)?$", RegexOption.IGNORE_CASE)
 
@@ -172,7 +213,10 @@ object SearchText {
             SearchProvider.DUCKDUCKGO -> listOf("DuckDuckGo" to ::ddg)
             SearchProvider.SEARXNG -> listOf("SearXNG" to ::searx, "必应" to ::bing)
             // the browser providers reach here only as the HTTP fallback (no browser / captcha)
-            SearchProvider.AUTO, SearchProvider.GOOGLE_BROWSER, SearchProvider.BING_BROWSER -> listOf("必应" to ::bing, "DuckDuckGo" to ::ddg)
+            // 3.7.50: 新增的国外引擎只走内置浏览器；这里作为没有浏览器时的兜底，仍用必应。
+            SearchProvider.AUTO, SearchProvider.GOOGLE_BROWSER, SearchProvider.BING_BROWSER,
+            SearchProvider.SWISSCOWS, SearchProvider.YANDEX, SearchProvider.MOJEEK,
+            SearchProvider.SEZNAM, SearchProvider.MARGINALIA -> listOf("必应" to ::bing, "DuckDuckGo" to ::ddg)
         }
         for ((label, run) in order) {
             val hits = runCatching { run() }.getOrDefault(emptyList())
@@ -266,6 +310,7 @@ object SearchText {
         // tells the model to answer from the snippets (it used to read "read a page for
         // details" as the next step and kept fetching until the step limit).
         append("Search results for \"").append(q).append("\" (today is ").append(java.time.LocalDate.now()).append("; answer from these, citing them inline as [1], [2]; web_fetch a url only if more detail is needed):\n")
+        if (looksFresh(q)) append("【时效提醒】当前日期 ").append(java.time.LocalDate.now()).append("。只把发布日期在近期（本月/上月）的结果当作「最新」；若结果全是旧页面或没提到最新版本，必须换更具体的关键词（具体版本号、官网 release notes、当前年月）再搜，禁止拿旧结果当最新回答。\n")
         hits.forEachIndexed { i, h ->
             append(i + 1).append(". ").append(h.title)
             val meta = listOf(h.source, h.date).filter { it.isNotBlank() }.joinToString(", ")
@@ -288,7 +333,7 @@ object SearchText {
 /** the notice shown when the user asks for something online that the current mode cannot reach. Pure. */
 object NetworkHint {
     const val CHAT_MODE = "对话模式不能联网：点输入框左上角的「智能体」即可搜索新闻、天气等最新信息"
-    const val TOOLS_OFF = "联网工具都已关闭，模型无法上网：可在 设置 › 智能体 › 工具与权限 里开启「联网搜索」"
+    const val TOOLS_OFF = "联网工具都已关闭，模型无法上网：可在 设置 › 智能体 › 工具与权限 里开启「网页搜索」或「浏览器调用」"
 
     fun forRequest(text: String, agentMode: Boolean, online: Boolean): String? = when {
         !SearchText.needsWeb(text) -> null

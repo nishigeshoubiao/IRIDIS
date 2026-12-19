@@ -308,6 +308,7 @@ fun Composer(
             .then(if (reduce) Modifier else Modifier.animateContentSize(IrisMotion.Snappy.size()))
             .padding(horizontal = IrisSpace.M, vertical = IrisSpace.S), // 3.2.0 栅格：四周 12 / 8，上下两排与文字左对齐
     ) {
+        DownloadProgressBar()
         AnimatedVisibility(
             visible = state.editing,
             enter = fadeIn(IrisMotion.enter()),
@@ -350,17 +351,24 @@ fun Composer(
                     compact = true,
                     modifier = Modifier.tourTarget(TourId.SKILLS),
                 )
-                HomeItem.THINK -> ThinkPill(
-                    ComposerText.THINK,
-                    thinking = state.deepThinking,
-                    level = state.thinkLevel,
-                    enabled = state.thinkingSupported,
-                    onClick = onToggleThinking,
-                    onDisabledClick = onThinkingUnsupported,
-                    onPick = onThinkLevel,
-                    icon = IrisIcons.Think,
-                    modifier = Modifier.tourTarget(TourId.THINK),
-                )
+                HomeItem.THINK -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(IrisSpace.S),
+                ) {
+                    ThinkPill(
+                        ComposerText.THINK,
+                        thinking = state.deepThinking,
+                        level = state.thinkLevel,
+                        enabled = state.thinkingSupported,
+                        onClick = onToggleThinking,
+                        onDisabledClick = onThinkingUnsupported,
+                        onPick = onThinkLevel,
+                        icon = IrisIcons.Think,
+                        modifier = Modifier.tourTarget(TourId.THINK),
+                    )
+                    // 3.7.44: 「观看」紧挨着「思考」—— 看智能体操控浏览器（点按小窗 / 长按选小窗或全屏）。
+                    WatchPill()
+                }
                 // one long accent capsule. Tap = 语音通话, long-press = 语音输入 (slide up to cancel);
                 // with text / attachments 发送, while generating 停止.
                 HomeItem.VOICE -> {

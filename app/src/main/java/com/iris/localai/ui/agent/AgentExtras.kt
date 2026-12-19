@@ -103,6 +103,26 @@ fun AgentExtraSections() {
     }
     GroupFootnote(I18n.s(R.string.agent_add6ac))
 
+    // ---- 3.7.44 时间感（内置 time-sense） ----
+    run {
+        SectionTitle(I18n.s(R.string.v3744_ts_title))
+        val mode = com.iris.localai.agent.core.TimeSenseMode.parse(s.timeSense)
+        val opts = listOf(
+            com.iris.localai.agent.core.TimeSenseMode.GLOBAL to R.string.v3744_ts_global,
+            com.iris.localai.agent.core.TimeSenseMode.CHARACTER_ONLY to R.string.v3744_ts_char,
+            com.iris.localai.agent.core.TimeSenseMode.OFF to R.string.v3744_ts_off,
+        )
+        SettingsGroup {
+            opts.forEachIndexed { i, (m, res) ->
+                if (i > 0) Divider()
+                CheckRow(I18n.s(res), selected = mode == m) {
+                    agent.settings.update { it.copy(timeSense = m.key) }
+                }
+            }
+        }
+        GroupFootnote(I18n.s(R.string.v3744_ts_note))
+    }
+
     // ---- 生图（2.5.7）：generate_image 用哪个模型，内存不够时是否先卸载文本模型 ----
     val imageModels by produceState(emptyList<ImageModel>(), s) {
         value = withContext(Dispatchers.IO) { agent.imageModels() }

@@ -18,6 +18,26 @@ interface BrowserDriver {
     /** Types into element [id]; [submit] presses enter / submits its form. null = no such element. */
     fun type(id: Int, text: String, submit: Boolean): PageSnapshot?
     fun back(): PageSnapshot
+    /** 3.7.46: clicks the visible element whose label matches [text] (for pages whose DOM has no button selector). */
+    fun clickText(text: String): PageSnapshot? = null
+    /** 3.7.46: scrolls the page by a viewport (direction: down / up / top / bottom). */
+    fun scroll(direction: String): PageSnapshot? = null
+    /** 3.7.46: finds an input by its label/placeholder and returns its element id (or null). */
+    fun findInput(label: String): Int? = null
+    /** 3.7.43: downloads [url] into Download/IRIDIS/downloads and returns a short human line. */
+    fun download(url: String): String = throw UnsupportedOperationException("下载不可用")
+    /** name of the last file this browser downloaded (null when none). */
+    fun lastDownloadName(): String? = null
+    fun lastDownloadMessage(): String? = null
+    fun lastDownloadSucceeded(): Boolean = false
+    /** 3.7.48: 截取当前画面给带视觉的模型看（最后一次点击处画红圈）；返回本机 JPEG 路径，失败 null。 */
+    fun screenshot(): String? = null
+    /** 3.7.48: 按截图相对坐标 [x],[y] ∈ [0,1] 点一下（真实触摸事件，能点图片/视频封面/图标）；返回新快照，失败 null。 */
+    fun tap(x: Float, y: Float): PageSnapshot? = null
+    /** 3.7.54: 在当前焦点/上次输入的框上按键（默认 Enter）——评论框输入后按回车发送。 */
+    fun press(key: String): PageSnapshot? = null
+    /** 3.7.54: 上一次 clickText 被拦下时的原因（如把发弹幕的「发送」当成评论提交拦下）。 */
+    fun lastClickBlocked(): String? = null
 }
 
 /**
@@ -29,17 +49,42 @@ interface BrowserDriver {
 object BrowserTool : AgentTool {
     override val group = ToolGroup.WEB
     override val name = "browser"
-    override val label = "浏览器"
-    override val description = "在内置浏览器里打开网页、点击、输入（支持 JavaScript 和登录；默认关闭，开启后每次询问）"
-    override val promptLine = "browser(action: open|read|click|type|back, url?, id?, text?): login/click pages; url may be keywords"
+    override val label = "浏览器调用"
+    override val description = "让智能体直接操控内置浏览器：打开网页、点击（按元素编号 id、按文字如 点赞、或带视觉的模型按截图坐标 x+y 点击图片/图标）、输入、滚动、返回、看图、下载文件（支持 JavaScript 和登录）。普通查资料请用网页搜索，不需要它。"
+    override val promptLine = "browser(action: open|read|click|type|press|scroll|back|shot|download, url?, id?, text?, x?, y?, submit?, key?): drive the in-app browser; read lists clickable elements (including comment boxes / buttons inside dynamic sections, shown as input:rich; inputs are tagged ←评论框 or ←弹幕框, buttons tagged （发弹幕，不是评论）); click takes id OR text (label like 点赞) OR x+y (0-1000 relative screenshot coords — click images/icons/cards); type(id=…, text=…, submit?: bool) fills input:rich/textarea boxes and submit=true presses Enter to send — B站评论没有发送按钮，输入后按回车提交: use type(..., submit=true) or press(key=Enter), NEVER click the 发送 button at the top of the page (that sends 弹幕, not a comment); press(key=Enter) presses Enter on the focused/last typed box; scroll(direction: down|up); shot = look at the page again; with a vision model every action returns a screenshot (red ring = where you clicked; grid lines mark 250/500/750); download waits until finished and reports the real size or failure — only say 下载完成 when the tool says so"
     override val risk = ToolRisk.NETWORK
-    override val defaultEnabled = false
+    // 3.7.43: no longer gated by 联网搜索 — on by default, allowed without asking, so the agent can
+    // freely navigate/click/type/download. The user can watch it from the notification or the launcher shortcut.
+    override val defaultPermission: Permission = Permission.ALLOW
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
         val b = env.browser ?: return ToolResult(false, "Error: browser not available", "不可用")
         val action = (Args.str(args, "action", "op", "do") ?: if (Args.str(args, "url") != null) "open" else "read").trim().lowercase()
         val page = (Args.int(args, "page", "part") ?: 1).coerceAtLeast(1)
         val id = Args.int(args, "id", "element", "index", "ref")
+        if (action == "download" || action == "save" || action == "dl") {
+            val url = Args.str(args, "url", "link", "href") ?: throw IllegalArgumentException("缺少参数 url")
+            val target = BrowserText.normalizeUrl(url)
+            if (NetGuard.obviouslyLocal(target)) return ToolResult(false, "Error: ${NetGuard.REFUSED}", NetGuard.REFUSED)
+            env.context?.let { BrowserWatch.show(it, target) }
+            val msg = runCatching { b.download(target) }.getOrElse { e ->
+                return ToolResult(false, "Error: 下载失败（文件没有下载成功，不要告诉用户已完成）：${e.message ?: "未知错误"}", "下载失败")
+            }
+            return ToolResult(true, msg, "下载完成")
+        }
+        // 3.7.48: 视觉模型专用——只看一眼当前画面（不操作），重新拿一张带最新状态的截图。
+        if (action == "shot" || action == "screenshot" || action == "see" || action == "screen") {
+            if (!env.vision) return ToolResult(false, "Error: 当前模型不能看图，无法看浏览器截图；请用 read 读取页面文字（元素编号/文字）来操作", "当前模型不能看图")
+            val shot = runCatching { b.screenshot() }.getOrNull()
+                ?: return ToolResult(false, "Error: 浏览器截图失败（页面可能还没渲染好）；稍后再试或改用 read 看页面文字", "截图失败")
+            return ToolResult(
+                true,
+                "已附上浏览器当前画面（红圈 = 上一次点击的位置；淡青网格线是 250/500/750 坐标刻度）。截图坐标用 0-1000 相对值：左上 (0,0)，右下 (1000,1000)。要点击图片/图标/任意位置：browser(action=click, x=…, y=…)。看不清的元素可先用 browser(action=read) 看元素编号。",
+                "浏览器画面", visionImages = listOf(shot),
+            )
+        }
+        var clickLabel: String? = null
+        var clickXy: Pair<Float, Float>? = null
         val snap: PageSnapshot = when (action) {
             "open", "goto", "navigate", "visit" -> {
                 val url = Args.str(args, "url", "link", "href") ?: throw IllegalArgumentException("缺少参数 url")
@@ -49,25 +94,134 @@ object BrowserTool : AgentTool {
                 if (NetGuard.obviouslyLocal(target)) return ToolResult(false, "Error: ${NetGuard.REFUSED}", NetGuard.REFUSED)
                 b.open(target)
             }
-            "read", "snapshot", "look", "scroll", "next" -> b.snapshot()
-            "click", "tap", "press" -> b.click(id ?: throw IllegalArgumentException("缺少参数 id"))
-                ?: return ToolResult(false, "Error: no element [$id] on this page; read it again", "找不到元素 [$id]")
+            "read", "snapshot", "look", "next" -> b.snapshot()
+            "press", "key", "enter", "submit" -> {
+                val key = Args.str(args, "key", "text", "value")?.trim()?.takeIf { it.isNotEmpty() } ?: "Enter"
+                b.press(key) ?: return ToolResult(
+                    false,
+                    "Error: 没有可以按键的输入框（先 browser(action=type, id=评论框编号, text=…, submit=true) 或先 click 输入框再 press(key=Enter)）。本次没有提交，不要对用户说已评论。",
+                    "按键失败（没有输入框）",
+                )
+            }
+            "scroll" -> b.scroll((Args.str(args, "direction", "dir", "text") ?: "down").trim().lowercase()) ?: b.snapshot()
+            "click", "tap", "press" -> run {
+                clickLabel = Args.str(args, "text", "label", "name", "title")
+                val fx = Args.str(args, "x", "px", "cx")?.trim()?.toFloatOrNull()
+                val fy = Args.str(args, "y", "py", "cy")?.trim()?.toFloatOrNull()
+                if (fx != null && fy != null) {
+                    clickXy = fx to fy
+                    b.tap((fx / 1000f).coerceIn(0f, 1f), (fy / 1000f).coerceIn(0f, 1f))
+                } else if (id != null) b.click(id)
+                else if (!clickLabel.isNullOrBlank()) b.clickText(clickLabel!!)
+                else throw IllegalArgumentException("click 需要 id（元素编号）、text（要点的文字，如 点赞）或 x+y（截图位置，0-1000 相对坐标）")
+            } ?: run {
+                val shot = if (env.vision) runCatching { b.screenshot() }.getOrNull() else null
+                val blocked = b.lastClickBlocked()
+                val what = clickXy?.let { "x=${it.first.toInt()} y=${it.second.toInt()}（0-1000 相对坐标）" }
+                    ?: "id=${id ?: "-"} text=${clickLabel ?: "-"}"
+                if (blocked != null) {
+                    val hint2 = if (env.vision) "；已附上当前画面" else ""
+                    return ToolResult(
+                        false,
+                        "Error: 没有点击「$blocked」——页面上的「发送」是发弹幕的按钮，不是评论发送！B站评论没有发送/发布按钮，评论是输入后按回车提交：" +
+                            "先 browser(action=read) 找到标着「评论框」的输入框编号（如 input:rich），用 browser(action=type, id=评论框编号, text=评论内容, submit=true) 一次完成输入并回车发送（已经输入过就用 browser(action=press, key=Enter)）。$hint2。" +
+                            "本次点击没有成功，不要对用户说已评论。",
+                        "点到了发弹幕的按钮（已拦下）",
+                        visionImages = listOfNotNull(shot),
+                    )
+                }
+                val hint = if (clickXy != null) "（坐标点击没生效：浏览器没接住这次触摸，换个位置或先 read 看元素编号）"
+                    else if (env.vision) "；已附上当前画面：看准目标改用 x,y 点击（0-1000 相对坐标），或 browser(action=read) 看最新元素编号（评论框、发布按钮等动态内容也在里面）"
+                    else "；先 browser(action=read) 看页面上的元素编号或文字"
+                val commentHint = if ((clickLabel ?: "").contains("发送") || (clickLabel ?: "").contains("发布"))
+                    "；注意：B站评论没有发送按钮，评论框输入后按回车提交（type(..., submit=true) 或 press(key=Enter)），页面顶部弹幕栏的「发送」是发弹幕的不是评论。" else ""
+                return ToolResult(false, "Error: 没找到要点击的元素（$what）$hint$commentHint。本次点击没有成功——不要对用户说已点赞/已评论/已完成。", "找不到元素", visionImages = listOfNotNull(shot))
+            }
             "type", "fill", "input" -> {
                 val text = Args.str(args, "text", "value", "content", "query") ?: throw IllegalArgumentException("缺少参数 text")
                 val submit = Args.bool(args, "submit", "enter") ?: false
-                b.type(id ?: throw IllegalArgumentException("缺少参数 id"), text, submit)
-                    ?: return ToolResult(false, "Error: no element [$id] on this page; read it again", "找不到元素 [$id]")
+                val lbl = Args.str(args, "label", "name", "placeholder")
+                val box = when {
+                    id != null -> id
+                    !lbl.isNullOrBlank() -> b.findInput(lbl) ?: return ToolResult(
+                        false,
+                        "Error: 没找到输入框（label=$lbl）；先用 browser(action=read) 看页面里的输入框编号（input / textarea / input:rich，如评论框），再用 type(id=编号, text=…) 输入。",
+                        "找不到输入框",
+                    )
+                    else -> throw IllegalArgumentException("type 需要 id（输入框编号）或 label（输入框提示文字）")
+                }
+                b.type(box, text, submit)
+                    ?: return ToolResult(false, "Error: 没找到输入框 [$box]（页面可能变了）；先 browser(action=read) 重新看元素编号再输入。没有输入成功，不要对用户说已写好。", "找不到输入框 [$box]")
             }
             "back" -> b.back()
-            else -> return ToolResult(false, "Error: unknown action $action (open, read, click, type, back)", "未知操作")
+            else -> return ToolResult(false, "Error: unknown action $action (open, read, click, type, scroll, back, shot, download)", "未知操作")
         }
+        env.context?.let { BrowserWatch.show(it, snap.url) }
         val text = BrowserText.render(snap, page, env.outputTokens)
-        return ToolResult(true, text, snap.title.ifBlank { snap.url }.take(40))
+        val dl = b.lastDownloadMessage()
+        val tail = if (dl.isNullOrBlank()) "" else "\n↓ 浏览器下载结果：$dl" + if (b.lastDownloadSucceeded()) "" else "（未成功，请勿说已下载完成）"
+        // 3.7.48: 带视觉的模型——每次操作后附上最新画面截图（点击处红圈），让它真的「看见」页面和点在哪。
+        val shot = if (env.vision) runCatching { b.screenshot() }.getOrNull() else null
+        val visionTail = if (env.vision) {
+            if (shot != null) "\n【截图】已附上浏览器当前画面（红圈 = 刚才点击处；淡青网格线是 250/500/750 坐标刻度；坐标 0-1000 相对值，左上(0,0) 右下(1000,1000)）。可 click(x=…, y=…) 点任何看到的东西；以截图为准确认有没有点中，截图没变就是没点中，换个方法重试并如实告知用户。" else "\n【截图】当前画面截取失败，以页面文字为准。"
+        } else ""
+        // 3.7.52: 明确的登录/扫码页面——停止操控，让模型请用户扫码登录（AgentLoop 本轮随后禁用 browser）。
+        val loginTail = BrowserText.loginNotice(snap).orEmpty()
+        return ToolResult(true, text + tail + visionTail + loginTail, if (loginTail.isNotEmpty()) "需要登录，请扫码" else snap.title.ifBlank { snap.url }.take(40), visionImages = listOfNotNull(shot))
     }
 }
 
 /** Pure helpers of the browser tool (unit-tested). */
 object BrowserText {
+    /** 3.7.52: 明确的登录/扫码页面标记——AgentLoop 看到后本轮不再让模型继续操作浏览器。 */
+    const val LOGIN_MARK = "【页面需要登录】"
+
+    // 登录页的 URL 特征：passport.bilibili.com/login、login.taobao.com、/user/login、/signin …
+    // 3.7.53: 3.7.52 的 LOGIN_URL 正则少了一个右括号，安卓上 BrowserText 初始化直接抛 ExceptionInInitializerError，
+    // 所有 browser 操作都报错「com.iris.localai.agent.web.BrowserText」。修好括号，并改成懒加载 + 全程兜底，任何正则问题都不能拖垮浏览器。
+    private val LOGIN_URL: Regex by lazy {
+        Regex(
+            "(?i)(?:^https?://[^/]*(?:passport\\.|login\\.|signin\\.|sign-in\\.|accounts?\\.|account\\.|member\\.|user\\.|auth\\.|sso\\.|oauth\\.)" +
+                "|/(?:login|signin|sign-in|sign_in|log-in|log_in|account/login|user/login|member/login|passport|sso)(?:[/?#.]|$))"
+        )
+    }
+    // 页面上明确的扫码登录文案（不是页面角落的「登录」链接）
+    private val QR_LOGIN: Regex by lazy {
+        Regex("扫码登录|二维码登录|扫一扫登录|扫描二维码.{0,10}登录|(?:打开|使用|请用).{0,16}(?:APP|app|客户端).{0,8}扫码|二维码.{0,8}(?:已失效|过期)")
+    }
+    private val PW_LOGIN: Regex by lazy { Regex("密码登录|验证码登录|账号登录|用户名登录|手机号登录|短信登录|忘记密码") }
+    private val OTHER_WAY: Regex by lazy { Regex("其他方式登录|其他登录方式|切换.{0,4}登录|账号密码登录|登录后(?:查看|继续|可)|请先登录") }
+
+    /** 清晰的登录/扫码页（含登录弹窗）：URL 是登录地址，或页面有明确的扫码登录/密码登录表单。 */
+    fun isLoginPage(s: PageSnapshot): Boolean = runCatching {
+        val url = s.url.orEmpty()
+        val title = s.title.orEmpty()
+        if (LOGIN_URL.containsMatchIn(url)) return@runCatching true
+        if (title.contains("登录") && (title.startsWith("登录") || title.contains("登录 -") || title.contains("登录-") || title.contains("账号登录") || title.contains("扫码"))) return@runCatching true
+        val text = s.lines.joinToString("\n")
+        // 有密码输入框 + 登录方式/忘记密码字样 = 密码登录表单
+        if (s.lines.any { it.contains("input:password") } && PW_LOGIN.containsMatchIn(text)) return@runCatching true
+        // 扫码登录：必须有「扫码/二维码登录」文案，并且有登录方式/登录表单等旁证（避免普通页面评论/标题里出现「扫码登录」就误判）
+        if (QR_LOGIN.containsMatchIn(text)) {
+            if (PW_LOGIN.containsMatchIn(text) || OTHER_WAY.containsMatchIn(text)) return@runCatching true
+            // 内容很少的纯登录页（整页只有登录组件）
+            if (s.lines.size <= 45) return@runCatching true
+        }
+        false
+    }.getOrDefault(false)
+
+    /** 登录页提示（非登录页返回 null）。 */
+    fun loginNotice(s: PageSnapshot): String? = runCatching {
+        if (!isLoginPage(s)) return@runCatching null
+        val where = buildString {
+            if (s.title.isNotBlank()) append("页面标题「${s.title.take(40)}」")
+            if (s.url.isNotBlank()) append(if (isEmpty()) "" else "、").append("地址 ${s.url.take(120)}")
+        }
+        "\n\n$LOGIN_MARK 当前是明确的登录/扫码页面" + (if (where.isNotEmpty()) "（$where）" else "") + "，网页要求登录后才能继续。" +
+            "不要继续点击、输入或尝试绕过登录，也不要换别的工具查；本轮 browser 到此停止。" +
+            "请直接用一两句话告诉用户：当前页面需要登录，请点开「观看」（或通知里的浏览器）用手机扫码登录，登录完成后回复「继续」，然后等待用户回复。"
+    }.getOrNull()
+
     fun normalizeUrl(raw: String): String {
         val u = raw.trim()
         return when {

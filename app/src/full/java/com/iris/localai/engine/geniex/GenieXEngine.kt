@@ -29,6 +29,7 @@ import com.iris.localai.engine.ModelDetails
 import com.iris.localai.engine.PromptMessage
 import com.iris.localai.engine.SamplingConfig
 import com.iris.localai.engine.StopReason
+import com.iris.localai.util.TokenEstimator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -64,6 +65,7 @@ class GenieXEngine(context: Context) : InferenceEngine {
     @Volatile private var cancelled = false
     private var qairt = false
     private var visionOk = false
+    @Volatile private var ctxSize = 0
     private var backendLabel = ""
     /** QAIRT: what its KV cache holds (the last templated conversation + our reply). */
     private var cached: List<GenieXTurns.Msg> = emptyList()
@@ -116,6 +118,7 @@ class GenieXEngine(context: Context) : InferenceEngine {
                 visionOk = mmproj != null
                 ctx = config.contextLength.coerceIn(com.iris.localai.engine.load.EngineCtx.GENIEX_GGUF_MIN, com.iris.localai.engine.load.EngineCtx.GENIEX_GGUF_MAX)
             }
+            ctxSize = ctx
             // QAIRT rejects n_ctx / n_gpu_layers != 0 (fixed in the bundle); llama_cpp: -1 = all layers, CPU forces 0.
             val mc = if (qairt) ModelConfig(nCtx = 0, nThreads = threads, nThreadsBatch = threads, nGpuLayers = 0)
             else ModelConfig(
@@ -206,7 +209,7 @@ class GenieXEngine(context: Context) : InferenceEngine {
         invokeOnClose { cause -> if (cause != null) this@GenieXEngine.cancel() }
         lock.withLock {
             cancelled = false
-            val turns = history.map { GenieXTurns.Msg(it.role, it.content) }
+            var turns = history.map { GenieXTurns.Msg(it.role, it.content) }
             val started = System.currentTimeMillis()
             val out = StringBuilder()
             try {
@@ -217,9 +220,11 @@ class GenieXEngine(context: Context) : InferenceEngine {
                     cached = emptyList()
                 }
                 val enableThinking = !params.disableThinking
-                val images = if (visionOk) history.flatMap { m -> m.images.filter { File(it).isFile } } else emptyList()
-                val prompt = if (v != null) {
-                    val msgs = history.map { m ->
+                val ctxLimit = ctxSize
+                fun imagesOf(h: List<PromptMessage>): List<String> =
+                    if (visionOk) h.flatMap { m -> m.images.filter { File(it).isFile } } else emptyList()
+                suspend fun buildPrompt(h: List<PromptMessage>): String = if (v != null) {
+                    val msgs = h.map { m ->
                         val parts = ArrayList<VlmContent>()
                         m.images.filter { File(it).isFile }.forEach { parts += VlmContent("image", it) }
                         parts += VlmContent("text", m.content)
@@ -227,26 +232,69 @@ class GenieXEngine(context: Context) : InferenceEngine {
                     }.toTypedArray()
                     v.applyChatTemplate(msgs, null, enableThinking).getOrThrow().formattedText
                 } else {
-                    val msgs = history.map { ChatMessage(role = it.role, content = it.content) }.toTypedArray()
+                    val msgs = h.map { ChatMessage(role = it.role, content = it.content) }.toTypedArray()
                     l!!.applyChatTemplate(msgs, null, enableThinking).getOrThrow().formattedText
                 }
-                val s = GenieXSampling.args(params)
-                val gen = GenerationConfig(
-                    maxTokens = params.maxNewTokens.coerceAtLeast(1),
-                    samplerConfig = SamplerConfig(
-                        temperature = s.temperature, topP = s.topP, topK = s.topK, minP = s.minP,
-                        repetitionPenalty = s.repetitionPenalty, presencePenalty = s.presencePenalty,
-                        frequencyPenalty = s.frequencyPenalty, seed = s.seed,
-                    ),
-                    imagePaths = images.takeIf { it.isNotEmpty() }?.toTypedArray(),
-                    imageCount = images.size,
-                    slidingWindow = !qairt && params.contextShift,
-                    slidingWindowNKeep = if (!qairt && params.contextShift) params.keepTokens.coerceAtLeast(0) else 0,
-                )
+                // GenieX 的 VLM 包装对「prompt + maxTokens」比较敏感（Input prompt too long）：
+                // 按估算的 prompt 长度收紧本次生成上限；还是放不下就丢掉最早的非 system 消息（保留系统提示和最新消息）。
+                fun maxFor(promptText: String, imgs: List<String>, want: Int): Int {
+                    if (ctxLimit <= 0) return want
+                    val est = TokenEstimator.estimate(promptText) + imgs.size * 256
+                    val room = ctxLimit - est - 32
+                    return if (room < want) {
+                        // 输出上限可能小于 64（例如 DSH 的短请求 / 标题生成），不能直接用 coerceIn(64, want)（会抛空区间异常）。
+                        val lo = minOf(64, want.coerceAtLeast(1))
+                        if (room < lo) lo else room.coerceIn(lo, want)
+                    } else want
+                }
+                suspend fun fit(h0: List<PromptMessage>): Pair<List<PromptMessage>, String> {
+                    var h = h0
+                    var p = buildPrompt(h)
+                    var guard = 0
+                    while (ctxLimit in 1..65536 && guard++ < 12) {
+                        val est = TokenEstimator.estimate(p) + imagesOf(h).size * 256
+                        if (est <= ctxLimit - 256) break
+                        val firstNonSys = h.indexOfFirst { it.role != PromptMessage.SYSTEM }
+                        if (firstNonSys < 0 || h.count { it.role != PromptMessage.SYSTEM } <= 1) break
+                        // 不动 system，删掉一条最早的非 system（保留最后一条用户消息）
+                        h = h.filterIndexed { i, _ -> i != firstNonSys }
+                        p = buildPrompt(h)
+                    }
+                    return h to p
+                }
+                var hist = history
+                val fitted0 = fit(hist)
+                if (fitted0.first !== hist) {
+                    hist = fitted0.first
+                    turns = hist.map { GenieXTurns.Msg(it.role, it.content) }
+                    if (!qairt) { l?.reset(); v?.reset() }
+                    cached = emptyList()
+                }
+                var prompt = fitted0.second
+                var images = imagesOf(hist)
+                var effMax = maxFor(prompt, images, params.maxNewTokens.coerceAtLeast(1))
+                fun makeGen(maxTok: Int): GenerationConfig {
+                    val s = GenieXSampling.args(params)
+                    return GenerationConfig(
+                        maxTokens = maxTok.coerceAtLeast(1),
+                        samplerConfig = SamplerConfig(
+                            temperature = s.temperature, topP = s.topP, topK = s.topK, minP = s.minP,
+                            repetitionPenalty = s.repetitionPenalty, presencePenalty = s.presencePenalty,
+                            frequencyPenalty = s.frequencyPenalty, seed = s.seed,
+                        ),
+                        imagePaths = images.takeIf { it.isNotEmpty() }?.toTypedArray(),
+                        imageCount = images.size,
+                        slidingWindow = !qairt && params.contextShift,
+                        slidingWindowNKeep = if (!qairt && params.contextShift) params.keepTokens.coerceAtLeast(0) else 0,
+                    )
+                }
+                var gen = makeGen(effMax)
                 var done: GenEvent.Done? = null
                 var attempt = 0
+                var tooLong = 0
                 while (true) {
                 done = null
+                var needTrim = false
                 val flow = v?.generateStreamFlow(prompt, gen) ?: l!!.generateStreamFlow(prompt, config = gen)
                 val channel = ChannelThink()
                 flow.onCompletion { channel.push("", final = true).takeIf { it.isNotEmpty() && !cancelled }?.let { send(GenEvent.Piece(it)) } }.collect { r ->
@@ -257,7 +305,7 @@ class GenieXEngine(context: Context) : InferenceEngine {
                         }
                         is LlmStreamResult.Completed -> {
                             val p = r.profile
-                            val reason = GenieXSampling.stopReason(p.stopReason, cancelled, p.generatedTokens, params.maxNewTokens)
+                            val reason = GenieXSampling.stopReason(p.stopReason, cancelled, p.generatedTokens, effMax)
                             done = GenEvent.Done(
                                 reason,
                                 GenerationStats(
@@ -266,17 +314,40 @@ class GenieXEngine(context: Context) : InferenceEngine {
                                     prefillMs = p.promptTimeMs.toLong(),
                                     generateMs = p.decodeTimeMs.toLong(),
                                 ),
-                                if (reason == StopReason.CONTEXT_FULL) LengthRule.contextFullMessage(p.generatedTokens.toInt(), params.maxNewTokens) else null,
+                                if (reason == StopReason.CONTEXT_FULL) LengthRule.contextFullMessage(p.generatedTokens.toInt(), effMax) else null,
                             )
                         }
                         is LlmStreamResult.Error -> {
-                            done = GenEvent.Done(
-                                if (cancelled) StopReason.CANCELLED else StopReason.ERROR, null,
-                                if (cancelled) null else GenieX.error("GenieX 生成失败" + (GenieX.codeHint(r.throwable.message)?.let { "：$it" } ?: ""), r.throwable),
-                            )
+                            val msg = r.throwable.message.orEmpty()
+                            val isTooLong = msg.contains("too long", true) || msg.contains("prompt", true) || msg.contains("context", true)
+                            if (!cancelled && isTooLong && tooLong < 2) {
+                                needTrim = true
+                            } else {
+                                done = GenEvent.Done(
+                                    if (cancelled) StopReason.CANCELLED else StopReason.ERROR, null,
+                                    if (cancelled) null else GenieX.error("GenieX 生成失败" + (GenieX.codeHint(r.throwable.message)?.let { "：$it" } ?: ""), r.throwable),
+                                )
+                            }
                         }
                         else -> {}
                     }
+                }
+                if (needTrim) {
+                    // 提示太长：丢掉一半较早的非 system 消息 + 把输出上限减半，重建 prompt 再试。
+                    tooLong++
+                    out.clear()
+                    val sys = hist.filter { it.role == PromptMessage.SYSTEM }
+                    val conv = hist.filter { it.role != PromptMessage.SYSTEM }
+                    val keep = (conv.size / 2).coerceAtLeast(1)
+                    hist = sys + conv.takeLast(keep)
+                    turns = hist.map { GenieXTurns.Msg(it.role, it.content) }
+                    prompt = try { buildPrompt(hist) } catch (_: Throwable) { prompt }
+                    images = imagesOf(hist)
+                    effMax = (effMax / 2).coerceAtLeast(128)
+                    gen = makeGen(minOf(effMax, maxFor(prompt, images, effMax)))
+                    withContext(NonCancellable) { runCatching { l?.reset(); v?.reset() } }
+                    cached = emptyList()
+                    continue
                 }
                 // an empty reply that nobody stopped — reset the KV cache and try once more.
                 if (GenieXRetry.shouldRetryEmpty(attempt, cancelled, out.isEmpty(), done?.reason)) {

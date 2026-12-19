@@ -68,6 +68,11 @@ object AppMatcher {
         val raw = query.trim()
         apps.firstOrNull { norm(it.first) == q || it.second.equals(raw, ignoreCase = true) }?.let { return it }
         ALIASES.firstOrNull { (_, names) -> names.any { norm(it) == q } }?.let { (pkg, _) -> apps.firstOrNull { it.second == pkg }?.let { return it } }
+        // 「b 站并打开首页推荐页面」这类把动作也塞进应用名的句子：句子里包含某个别名就算命中（取最长别名）。
+        ALIASES.mapNotNull { (pkg, names) ->
+            val key = names.filter { norm(it).length >= 2 && q.contains(norm(it)) }.maxByOrNull { norm(it).length } ?: return@mapNotNull null
+            apps.firstOrNull { it.second == pkg }?.let { key.length to it }
+        }.maxByOrNull { it.first }?.let { return it.second }
         GENERIC.firstOrNull { (says, _) -> says.any { norm(it) == q } }?.let { (_, keys) ->
             for (k in keys) apps.firstOrNull { norm(it.first) == norm(k) }?.let { return it }
             for (k in keys) apps.firstOrNull { norm(it.first).contains(norm(k)) }?.let { return it }
@@ -79,6 +84,34 @@ object AppMatcher {
         if (q.length >= 3) apps.firstOrNull { it.second.lowercase().split('.').any { p -> p == q } }?.let { return it }
         if (q.length >= 4) apps.firstOrNull { it.second.lowercase().contains(q) }?.let { return it }
         return null
+    }
+
+    /**
+     * Find which installed app a free-form request/task mentions (e.g. 「打开 b 站给我最新视频点赞」→ 哔哩哔哩).
+     * Matches installed labels and known aliases by longest key inside the normalized text; null = none.
+     */
+    fun findInText(text: String, apps: List<Pair<String, String>>): Pair<String, String>? {
+        if (text.isBlank() || apps.isEmpty()) return null
+        val t = norm(text)
+        if (t.isEmpty()) return null
+        var best: Pair<Int, Pair<String, String>>? = null
+        fun consider(key0: String, hit: Pair<String, String>) {
+            val key = norm(key0)
+            if (key.length < 2 || !t.contains(key)) return
+            if (best == null || key.length > best!!.first) best = key.length to hit
+        }
+        for (a in apps) consider(a.first, a)
+        for ((pkg, names) in ALIASES) {
+            val app = apps.firstOrNull { it.second == pkg } ?: continue
+            for (n in names) consider(n, app)
+        }
+        for ((says, keys) in GENERIC) {
+            val app = keys.firstNotNullOfOrNull { k ->
+                apps.firstOrNull { norm(it.first) == norm(k) } ?: apps.firstOrNull { norm(it.first).contains(norm(k)) }
+            } ?: continue
+            for (n in says) consider(n, app)
+        }
+        return best?.second
     }
 
     /** Close names for the not-found message (by shared characters / edit distance). */

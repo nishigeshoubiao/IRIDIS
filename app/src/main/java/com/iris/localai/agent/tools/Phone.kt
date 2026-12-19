@@ -62,7 +62,7 @@ object PhoneTool : AgentTool {
     override val name = "phone"
     override val label = "手机操作"
     override val description = "设闹钟、计时器、加日历、打开 App、分享、剪贴板、打开网页、拨号、手电筒、音量/响铃模式、亮度、系统设置页、电量（每次询问）"
-    override val promptLine = "phone(action: alarm|timer|calendar|open_app|share|copy|paste|open_url|dial|flashlight|volume|ringer|brightness|settings|battery, time?, end?, seconds?, text?, name?, state?: on|off|toggle, stream?: media|ring|alarm, level?: 0-100, mode?: silent|vibrate|normal, page?: wifi|bluetooth|location|airplane|display|battery|app)"
+    override val promptLine = "phone(action: alarm|timer|calendar|open_app|share|copy|paste|open_url|dial|flashlight|volume|ringer|brightness|settings|battery, time?, end?, seconds?, text?, name?, state?: on|off|toggle, stream?: media|ring|alarm, level?: 0-100, mode?: silent|vibrate|normal, page?: wifi|bluetooth|location|airplane|display|battery|app; open_app 只用于打开 App)"
     override val risk = ToolRisk.WRITE
     override val group = ToolGroup.PHONE
 
@@ -94,10 +94,15 @@ object PhoneTool : AgentTool {
                 ok(p.addEvent(title, start, maxOf(end, start + 60_000L), Args.str(args, "location", "place"), Args.str(args, "notes", "description")))
             }
             "open_app", "open", "launch" -> {
-                val q = Args.str(args, "name", "app", "app_name", "appName", "package", "target", "text") ?: throw IllegalArgumentException("缺少参数 name（应用名）。要在 App 里点击、发消息等多步操作，请改用 screen(task)")
+                val q = Args.str(args, "name", "app", "app_name", "appName", "package", "target", "text") ?: throw IllegalArgumentException("缺少参数 name（应用名）。只负责打开 App")
+                // 模型常把整句任务（如「B 站并打开首页推荐页面」）当应用名塞进来：open_app 只负责启动 App。
+                if (q.length > 12 || Regex("并|然后|再|并且|并且|点赞|搜索|刷|评论|关注|收藏|弹幕|点进|打开.{1,12}页面|首页").containsMatchIn(q)) {
+                    return ToolResult(false, "Error: open_app 只用于打开 App（参数 name 只填应用名，如 \"哔哩哔哩\"）；本机已移除自动操控手机功能，不能代替你在 App 里完成点击/搜索/点赞。", "open_app 只用于打开 App")
+                }
                 val apps = p.apps()
                 // Chinese / English / package, fuzzy; not found → the close names.
                 val app = matchApp(q, apps) ?: return AppMatcher.notFound(q, apps).let { ToolResult(false, "Error: $it", it.substringBefore('。')) }
+                val ctx = env.context
                 p.openApp(app.second); ok("Opened ${app.first}")
             }
             "share" -> ok(p.share(text ?: throw IllegalArgumentException("缺少参数 text")))

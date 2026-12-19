@@ -12,7 +12,7 @@ object TurnAgent {
         if (!agentOn && phoneCommand && phoneEnabled && !hasAttachOrRefs) setOf(PHONE) else null
 
     /** 这一轮走智能体：智能体模式开着、操作手机的屏幕任务、或临时工具。 */
-    fun viaAgent(agentOn: Boolean, guiTurn: Boolean, oneShot: Set<String>?): Boolean = agentOn || guiTurn || !oneShot.isNullOrEmpty()
+    fun viaAgent(agentOn: Boolean, oneShot: Set<String>?): Boolean = agentOn || !oneShot.isNullOrEmpty()
 
     /** 这一轮交给模型的工具：智能体模式 = 全部已启用的；临时 = 只有那几个。 */
     fun <T> tools(all: List<T>, name: (T) -> String, agentOn: Boolean, oneShot: Set<String>?): List<T> =

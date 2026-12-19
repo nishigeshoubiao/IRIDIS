@@ -75,12 +75,25 @@ add_subdirectory(${LLAMA_DIR} llama.cpp EXCLUDE_FROM_ALL)
 # llama.cpp commit, built with the Hexagon SDK) is patched to NEED libiris_lhtp.so instead of
 # libggml-base.so (scripts/build-llama-htp.sh). Configure with IRIS_OPENCL=OFF IRIS_LTO=OFF.
 option(IRIS_HTP "Build libiris_lhtp.so (Hexagon NPU variant)" OFF)
+# 3.6.5: mtmd (GGUF vision projector) is also linked into libiris_lhtp.so. The LLM stays on
+# Hexagon NPU; the image encoder runs on CPU (mtmd use_gpu=false), so NPU models gain vision.
+option(IRIS_MTMD "Link llama.cpp mtmd (GGUF vision) into the engine library" ON)
+if (IRIS_MTMD)
+    set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
+    add_subdirectory(${LLAMA_DIR}/tools/mtmd mtmd EXCLUDE_FROM_ALL)
+endif ()
 if (IRIS_HTP)
     add_library(iris_lhtp SHARED iris_engine.cpp jni_bridge.cpp)
     target_compile_features(iris_lhtp PRIVATE cxx_std_17)
     target_compile_definitions(iris_lhtp PRIVATE IRIS_HTP=1)
+    if (IRIS_MTMD)
+        target_compile_definitions(iris_lhtp PRIVATE IRIS_MTMD=1)
+    endif ()
     target_compile_options(iris_lhtp PRIVATE -Wall -Wextra -O3)
     target_link_libraries(iris_lhtp PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ggml-base>" llama ggml android log dl)
+    if (IRIS_MTMD)
+        target_link_libraries(iris_lhtp PRIVATE mtmd)
+    endif ()
     target_link_options(iris_lhtp PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)
 endif ()
 
@@ -89,12 +102,8 @@ add_library(iris_llama SHARED
         iris_engine.cpp
         jni_bridge.cpp)
 
-# 2.2.17: llama.cpp tools/mtmd (libmtmd, static) for GGUF vision: mmproj + mtmd_helper. Only in
-# libiris_llama; libiris_lhtp (IRIS_HTP) stays text-only and unchanged.
-option(IRIS_MTMD "Link llama.cpp mtmd (GGUF vision) into libiris_llama" ON)
+# 2.2.17: llama.cpp tools/mtmd (libmtmd, static) for GGUF vision: mmproj + mtmd_helper.
 if (IRIS_MTMD)
-    set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
-    add_subdirectory(${LLAMA_DIR}/tools/mtmd mtmd EXCLUDE_FROM_ALL)
     target_compile_definitions(iris_llama PRIVATE IRIS_MTMD=1)
     target_link_libraries(iris_llama PRIVATE mtmd)
     # 3.2.0: ZONOS3 语音合成 (zonos3 backbone + mtmd zonos3-gen), JNI class voice.ZonosNative.

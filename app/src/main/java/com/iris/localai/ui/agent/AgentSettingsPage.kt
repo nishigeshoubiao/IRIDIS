@@ -121,7 +121,6 @@ object AgentText {
         "web_search" to "搜网页和新闻",
         "web_fetch" to "打开网页读文字",
         "browser" to "在内置浏览器里点击、输入",
-        "screen" to "看屏幕、代你点按（需无障碍）",
         "skill" to "按需读取技能说明",
         "generate_image" to "本机生图，存到工作区",
         "phone" to "闹钟、日历、打开 App 等手机操作",
@@ -184,6 +183,13 @@ fun AgentSettingsPage(
     if (showMcp) {
         androidx.activity.compose.BackHandler { showMcp = false }
         McpPage(onBack = { showMcp = false })
+        return
+    }
+    // 插件 subpage（插件市场 / 本地安装 / 已安装管理）。
+    var showPlugins by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (showPlugins) {
+        androidx.activity.compose.BackHandler { showPlugins = false }
+        PluginPage(onBack = { showPlugins = false })
         return
     }
     val treeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -272,15 +278,23 @@ fun AgentSettingsPage(
                     onClick = { onOpenMcp?.invoke() ?: run { showMcp = true } }, trailing = { Chevron() })
             }
 
+            // 插件：技能 + MCP 预设打包安装（对应 DSH Go 的插件市场）。
+            val pluginList by agent.plugins.plugins.collectAsStateWithLifecycle()
+            GroupGap()
+            SettingsGroup {
+                SettingsRow(
+                    "插件", icon = IrisIcons.Plug,
+                    subtitle = if (pluginList.isEmpty()) "插件市场 · 技能 + MCP 预设" else "已安装 ${pluginList.size} 个（启用 ${pluginList.count { it.state.enabled }}）",
+                    onClick = { showPlugins = true }, trailing = { Chevron() },
+                )
+            }
+
             // the agent's in-app browser.
             GroupGap()
             SettingsGroup {
                 SettingsRow(I18n.s(R.string.agent_912302), icon = IrisIcons.Globe, subtitle = ToolPageText.BROWSER_NAV,
                     onClick = onOpenBrowser, trailing = { Chevron() })
             }
-
-            // GUI 智能体（无障碍，形态 A）. 2.5.0 Beta5: 无障碍保活 removed.
-            GuiAgentSection()
 
             // search provider, skills, backup and logs.
             AgentExtraSections()

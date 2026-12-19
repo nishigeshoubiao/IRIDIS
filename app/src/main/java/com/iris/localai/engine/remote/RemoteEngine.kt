@@ -138,6 +138,7 @@ object RemoteHttp {
  * 本地专属设置（线程、KV、MoE、NPU、量化……）一律不用。
  */
 class RemoteEngine(context: Context) : InferenceEngine {
+    private val ctx = context.applicationContext
     private val store = RemoteProviders.get(context)
     @Volatile private var provider: RemoteProvider? = null
     @Volatile private var modelName: String = ""
@@ -192,6 +193,8 @@ class RemoteEngine(context: Context) : InferenceEngine {
         }
         var c: HttpURLConnection? = null
         val hadImages = RemoteRequest.hasImages(history)
+        // 3.7.48: 记住这个外部模型到底能不能看图（给浏览器视觉适配用）
+        val visionKey = RemoteIds.fileName(p.id, modelName)
         try {
             c = RemoteHttp.open(RemoteUrls.chat(p.baseUrl), "POST", key).apply {
                 doOutput = true
@@ -206,7 +209,10 @@ class RemoteEngine(context: Context) : InferenceEngine {
             val code = c.responseCode
             if (code !in 200..299) {
                 val raw = RemoteHttp.readLimited(c.errorStream)
-                if (RemoteErrors.isNoVision(code, raw, hadImages)) return emit(GenEvent.Done(StopReason.ERROR, null, RemoteText.NO_VISION))
+                if (RemoteErrors.isNoVision(code, raw, hadImages)) {
+                    RemoteVision.mark(ctx, visionKey, false)
+                    return emit(GenEvent.Done(StopReason.ERROR, null, RemoteText.NO_VISION))
+                }
                 val msg = RemoteText.error(RemoteErrors.ofHttp(code), code, RemoteErrors.detail(raw))
                 return emit(GenEvent.Done(StopReason.ERROR, null, RemoteErrors.scrub(msg, key)))
             }
@@ -235,10 +241,16 @@ class RemoteEngine(context: Context) : InferenceEngine {
             }
             piece(wrap.close())
             when {
-                error != null && RemoteErrors.isNoVision(0, error, hadImages) -> emit(GenEvent.Done(StopReason.ERROR, stats(), RemoteText.NO_VISION))
+                error != null && RemoteErrors.isNoVision(0, error, hadImages) -> {
+                    RemoteVision.mark(ctx, visionKey, false)
+                    emit(GenEvent.Done(StopReason.ERROR, stats(), RemoteText.NO_VISION))
+                }
                 error != null -> emit(GenEvent.Done(StopReason.ERROR, stats(), RemoteText.error(RemoteErrors.Kind.OTHER, 0, error?.take(RemoteErrors.MAX_DETAIL))))
                 stopRequested -> emit(GenEvent.Done(StopReason.CANCELLED, stats()))
-                else -> emit(GenEvent.Done(reason, stats()))
+                else -> {
+                    if (hadImages) RemoteVision.mark(ctx, visionKey, true)
+                    emit(GenEvent.Done(reason, stats()))
+                }
             }
         } catch (t: CancellationException) {
             throw t

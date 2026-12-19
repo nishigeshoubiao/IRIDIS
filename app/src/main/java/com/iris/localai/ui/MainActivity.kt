@@ -116,7 +116,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 
 /** Top-level destinations. A tiny back stack is enough for this app's shallow navigation. */
-private enum class Route { APPEARANCE, LANGUAGE, CHAT, MODELS, SETTINGS, GENERATION, VOICE, API, ABOUT, DIAGNOSTICS, CONTEXT, PERFORMANCE, TIER_PROFILES, AGENT, MEMORY, BROWSER, FILES, STORAGE, DEVELOPER, IMAGEGEN, APP_FILES, DEV_CONTEXT, DOWNLOAD_MODELS, CHARACTERS,
+private enum class Route { APPEARANCE, LANGUAGE, CHAT, MODELS, SETTINGS, GENERATION, VOICE, API, ABOUT, DIAGNOSTICS, CONTEXT, PERFORMANCE, TIER_PROFILES, AGENT, MEMORY, BROWSER, FILES, STORAGE, DEVELOPER, IMAGEGEN, VIDEOGEN, APP_FILES, DEV_CONTEXT, DOWNLOAD_MODELS, CHARACTERS,
     /** 上下文、记忆和知识库 › 记忆列表 / 知识库 as real routes (push / pop animation like every subpage). */
     MEMORY_LIST, KNOWLEDGE,
     /** 智能体 › MCP 服务 and 知识库 › 新建/编辑文字 as real routes (the file to edit rides in KbEditorNav). */
@@ -343,6 +343,28 @@ private fun AppNavigation(chat: ChatViewModel, showTour: Boolean = false, onTour
     LaunchedEffect(openImageGen) { if (openImageGen) { com.iris.localai.service.ImageGenMonitor.consumeOpen(); push(Route.IMAGEGEN) } }
     val reduce = LocalReduceMotion.current
     // 3.0：快捷方式 / 小组件 / 悬浮窗 / 灵动岛 的打开请求
+    // 3.7.44：观看胶囊 / 小窗的「全屏」→ push 浏览器页；浏览器页打开时收起小窗。
+    val fullBrowserWatch by com.iris.localai.ui.browser.BrowserViewer.fullRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(fullBrowserWatch) {
+        if (fullBrowserWatch > 0) {
+            com.iris.localai.ui.browser.BrowserViewer.consumeFull()
+            push(Route.BROWSER)
+        }
+    }
+    // 3.7.46: 观看胶囊长按「关闭浏览器」→ 若全屏浏览器页在前台就退出。
+    val closeBrowserWatch by com.iris.localai.ui.browser.BrowserViewer.closeRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(closeBrowserWatch) {
+        if (closeBrowserWatch > 0) {
+            com.iris.localai.ui.browser.BrowserViewer.consumeClose()
+            if (stack.lastOrNull() == Route.BROWSER.name) pop()
+        }
+    }
+    LaunchedEffect(stack.lastOrNull()) {
+        val onBrowser = stack.lastOrNull() == Route.BROWSER.name
+        com.iris.localai.ui.browser.BrowserViewer.full.value = onBrowser
+        if (onBrowser) com.iris.localai.ui.browser.BrowserViewer.closeMini()
+    }
+    val miniBrowser by com.iris.localai.ui.browser.BrowserViewer.mini
     val quick by QuickNav.pending.collectAsStateWithLifecycle()
     LaunchedEffect(quick) {
         val q = quick ?: return@LaunchedEffect
@@ -352,6 +374,7 @@ private fun AppNavigation(chat: ChatViewModel, showTour: Boolean = false, onTour
             QuickNav.VOICE -> stack = listOf(Route.CHAT.name)
             QuickNav.IMAGEGEN -> push(Route.IMAGEGEN)
             QuickNav.TOOLBOX -> push(Route.TOOLBOX)
+            QuickNav.BROWSER -> push(Route.BROWSER)
         }
     }
     val appSettings by chat.settings.collectAsStateWithLifecycle()
@@ -448,6 +471,10 @@ private fun AppNavigation(chat: ChatViewModel, showTour: Boolean = false, onTour
             }
         },
     )
+    // 3.7.44：小窗观看（浮在页面之上的可拖动小窗）。浏览器页自己全屏显示时不再显示小窗。
+    if (miniBrowser && top != Route.BROWSER.name) {
+        com.iris.localai.ui.browser.MiniBrowserWindow(Modifier.align(androidx.compose.ui.Alignment.TopEnd))
+    }
     if (tour.active) TourOverlay(tour, navigate = ::tourNavigate)
     }
     }
@@ -478,6 +505,7 @@ private fun Screen(r: Route, chat: ChatViewModel, settingsVm: SettingsViewModel,
             onOpenApi = { push(Route.API) },
             onOpenFiles = { push(Route.APP_FILES) }, // sidebar 文件 = the whole Download/IRIDIS
             onOpenImageGen = { push(Route.IMAGEGEN) },
+            onOpenVideoGen = { push(Route.VIDEOGEN) },
             onOpenCharacters = { push(Route.CHARACTERS) },
             onOpenToolbox = { push(Route.TOOLBOX) },
             onOpenPerformance = { push(Route.PERFORMANCE) },
@@ -485,6 +513,7 @@ private fun Screen(r: Route, chat: ChatViewModel, settingsVm: SettingsViewModel,
         // 角色卡: tap a card = new chat with it, back on the chat screen
         Route.CHARACTERS -> CharactersPage(onBack = pop, onStartChat = { id -> chat.startCharacterChat(id); home() })
         Route.IMAGEGEN -> ImageGenScreen(onBack = pop, onSendToChat = { path -> chat.attachGeneratedImage(path); pop() })
+        Route.VIDEOGEN -> com.iris.localai.ui.videogen.VideoGenScreen(onBack = pop, onOpenImageGen = { push(Route.IMAGEGEN) })
         // one 「模型与加载」 page (models + 档位 + load settings); 设置 › 模型与加载 opens it too
         Route.MODELS -> ModelsScreen(onBack = pop, settingsVm = settingsVm, onOpenDownload = { push(Route.DOWNLOAD_MODELS) }, onOpenGuide = { push(Route.MODEL_GUIDE) })
         Route.MODEL_GUIDE -> ModelGuidePage(onBack = pop)

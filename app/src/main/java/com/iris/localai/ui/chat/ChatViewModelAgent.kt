@@ -11,6 +11,7 @@ import com.iris.localai.agent.core.AgentOutput
 import com.iris.localai.agent.core.AgentPrompt
 import com.iris.localai.agent.core.AgentStep
 import com.iris.localai.agent.core.AgentStop
+import com.iris.localai.agent.core.GenuiNative
 import com.iris.localai.agent.core.Args
 import com.iris.localai.agent.core.ModelTurn
 import com.iris.localai.agent.core.PermissionPolicy
@@ -18,13 +19,13 @@ import com.iris.localai.agent.core.StepStatus
 import com.iris.localai.agent.core.ToolCall
 import com.iris.localai.agent.core.ToolCallParser
 import com.iris.localai.agent.core.UserDecision
-import com.iris.localai.agent.gui.GuiNotes
 import com.iris.localai.agent.mcp.McpTool
 import com.iris.localai.agent.tools.AgentTool
 import com.iris.localai.agent.tools.AgentTools
 import com.iris.localai.agent.tools.ChunkLlm
 import com.iris.localai.agent.tools.GenerateImageTool
-import com.iris.localai.agent.tools.GuiIntent
+import com.iris.localai.agent.tools.ImageSearchTool
+import com.iris.localai.data.AttachmentKind
 import com.iris.localai.data.GenerationStats
 import com.iris.localai.data.TurnRefKind
 import com.iris.localai.service.GenerationMonitor
@@ -60,7 +61,9 @@ import com.iris.localai.voice.PcmPlayer
 import com.iris.localai.voice.VoiceChatBridge
 import com.iris.localai.voice.VoiceController
 import com.iris.localai.util.streaming.SentenceSplitter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -118,7 +121,9 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     val details = ready?.details
     val eff = c.engine.effective()
     // a spoken run answers without reasoning (as the plain voice reply always did).
-    val disableThinking = !eff.thinking || voiceOut != null
+    val lastUserFast = conversation.value.messages.lastOrNull { it.role == Role.USER }
+    val fastReply = com.iris.localai.agent.core.FastReply.noThink(lastUserFast?.content.orEmpty(), !lastUserFast?.attachments.isNullOrEmpty())
+    val disableThinking = !eff.thinking || voiceOut != null || fastReply
     var toolCues = 0
     // 边生成边开口: the answer turn is spoken sentence by sentence while it streams.
     val voiceStream = voiceOut?.let { AgentVoiceStream(it) }
@@ -126,7 +131,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     val history = c.agent.history
     val memoryOn = c.agent.memorySettings.current.enabled
     // r5：对话模式里的手机指令只带 [only] 里的工具（phone），其余工具说明不进提示。
-    val tools = TurnAgent.tools(AgentTools.enabled(ag, history != null, memoryOn, c.agent.knowledge.nonEmptyCached(), c.agent.imageGenOnCached()), { it.name }, ag.agentMode, only)
+    var tools = TurnAgent.tools(AgentTools.enabled(ag, history != null, memoryOn, c.agent.knowledge.nonEmptyCached(), c.agent.imageGenOnCached()), { it.name }, ag.agentMode, only)
     val ctxTokens = details?.contextLength?.takeIf { it > 0 } ?: eff.contextLength
     // the turn cap scales with the window (was min(最大生成长度, 1536) — long writes were cut).
     val maxNew = AgentOutput.maxNew(eff.maxNewTokens, ctxTokens)
@@ -286,10 +291,63 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         plan = p
         // card chat in 智能体 mode also gets the world book + post-history instructions on the newest
         // user turn (not saved to history; same lore budget as normal chat).
-        val history = cardTurn(conversation.value, p.messages).filter { it.role != PromptMessage.SYSTEM }
+        val history0 = cardTurn(conversation.value, p.messages).filter { it.role != PromptMessage.SYSTEM }
+        // 3.6.5: list the user's current-turn attachments (and MCP placeholder syntax) on the newest user turn.
+        val lastUserMsg = conversation.value.messages.lastOrNull { it.role == Role.USER }
+        val userAttachments = lastUserMsg?.attachments.orEmpty()
+        val userTextNow = lastUserMsg?.content.orEmpty().trim()
+        // 3.7.18：只是让写/改提示词（特别是视频提示词）时，本轮直接隐藏 generate_image 工具，避免模型反复纠结要不要生图。
+        if (com.iris.localai.agent.core.PromptIntent.isPromptWriting(userTextNow)) {
+            tools = tools.filterNot { it.name == GenerateImageTool.name }
+        }
+        // 3.7.6: 用户发了图片并在问出处/什么动漫/谁画的 → 第一步强制先走 image_search（不让 MCP/联网搜索抢跑）
+        val visionModel = ready?.details?.supportsVision == true
+        // 3.7.48: 浏览器截图只给真正能看图的模型——本地视觉模型（挂了 mmproj）直接可以；
+        // 外部模型要支持图片（或之前成功带图请求过），否则文字模型会被服务端 400（NO_VISION）。
+        val remoteKey = ready?.model?.fileName
+        val browserVision = visionModel && tools.any { it.name == "browser" } &&
+            (remoteKey == null || !com.iris.localai.engine.remote.RemoteIds.isRemote(remoteKey) ||
+                com.iris.localai.engine.remote.RemoteVision.ok(getApplication(), remoteKey))
+        val imageTextOnly = userAttachments.any { it.kind == AttachmentKind.IMAGE } && ImageSearchTool.looksLikeTextTask(userTextNow)
+        val imageOriginFirst = userAttachments.any { it.kind == AttachmentKind.IMAGE } &&
+            !imageTextOnly && tools.any { it.name == ImageSearchTool.name } && ImageSearchTool.looksLikeOriginQuestion(userTextNow)
+        val ocrDirectNote = if (!imageTextOnly) "" else if (visionModel) {
+            "\n\n<must_ocr_direct>\n用户发图只是让你识别/提取/翻译图片上的文字，不是查图片出处。即使只说「翻译一下」「翻一下」「提取下文字」也要当作读图 OCR：先提取图片里的原始文字，再按用户要求翻译或回答。当前模型能直接看见图片，禁止调用 image_search、firecrawl_scrape、firecrawl_search、web_search 或任何搜索/抓取工具。\n</must_ocr_direct>"
+        } else {
+            "\n\n<must_ocr_direct>\n用户发图只是让你识别/提取/翻译图片上的文字，不是查图片出处。当前是纯文本模型，不能直接看见图片：App 已用内置「图片理解」把图片内容转写在本轮消息的 <image_understanding> 里。请直接依据其中的图中文字完成识别/提取/翻译；若转写不完整，可调用 read_image(prompt=\"提取并完整转写图中文字\") 重新识别。禁止调用 image_search、firecrawl_scrape、firecrawl_search、web_search 或任何搜索/抓取工具。\n</must_ocr_direct>"
+        }
+        val selectedSkillNames = lastUserMsg?.refs.orEmpty().filter { it.kind == TurnRefKind.SKILL }.map { it.name }
+        // 用户用 @ 指定技能时把技能正文直接放进本轮提示（小模型调 skill 工具常漏参数；这样即使不调用也能照做）。
+        val selectedSkillBodies = if (selectedSkillNames.isEmpty()) emptyList() else withContext(Dispatchers.IO) {
+            selectedSkillNames.map { n ->
+                n to runCatching {
+                    c.agent.skills.find(n)?.let { com.iris.localai.agent.tools.SkillCatalog.frontMatter(it.body()).second.trim().take(3000) }
+                }.getOrNull()
+            }
+        }
+        val skillBlock = if (selectedSkillBodies.isEmpty()) "" else buildString {
+            append("\n\n<selected_skills>\n用户为本条消息指定了下面的技能，内容已加载，直接照做（不必再调用 skill 工具）：\n")
+            for ((n, body) in selectedSkillBodies) {
+                if (body != null) {
+                    append("### ").append(n).append("\n").append(body).append("\n")
+                } else {
+                    append("### ").append(n).append("（没找到这个技能，用 skill 工具查可用技能）\n")
+                }
+            }
+            append("</selected_skills>")
+        }
+        // 3.7.48: 带视觉的模型 + 内置浏览器——告诉它截图怎么看、坐标怎么点、别编造成功。3.7.49: 评论区（Shadow DOM）会出现在 read 里，截图放大+坐标网格。
+        val visionBrowserBlock = if (browserVision) "\n\n<vision_browser>\n当前模型能直接看见图片；内置浏览器（browser 工具）每次操作后都会附上最新页面截图（红圈 = 你上一次点击的位置；淡青网格线标了 250/500/750 坐标刻度）。\n- 先看截图再下结论：截图 + 页面标题/URL 才是真实状态。说「已打开视频页 / 已点赞 / 已评论」之前，截图里必须真的有对应变化；截图没变就是刚才没点中。禁止编造成功，禁止说「模拟的操作结果」。\n- 点图片、视频封面、图标、卡片、任意位置：browser(action=click, x=…, y=…)，x,y 是 0-1000 相对坐标（可借网格线估位置；左上 (0,0)，右下 (1000,1000)，正中间 (500,500)）。\n- 点按钮/文字/输入框前先 browser(action=read)：快照会列出当前可点的元素编号（包括动态加载的评论框 input:rich；评论区没出现就先 scroll down 再 read）。快照里带「←评论框，输入后按回车提交（没有发送按钮）」的是评论框；带「←弹幕框，不是评论」的是视频顶部的弹幕输入框；按钮后面标「（发弹幕，不是评论）」的是发弹幕的「发送」，绝对不要点。点击用 click(id=…)，快照里没看到目标再用 click(text=文字)。\n- 写评论的固定顺序（B站评论没有发送/发布按钮，直接回车提交）：① read 找带「评论框」标记的 input:rich / textarea 编号 → ② browser(action=type, id=评论框编号, text=评论内容, submit=true) 一次完成输入并按回车发送（已经输入过字但没发出去：browser(action=press, key=Enter)）→ ③ read 或截图确认评论已经出现在评论列表里（没看到就说没发出去，别编）。严禁点击页面顶部弹幕栏的「发送」按钮——那是发弹幕，不是评论。\n- 只想再看一眼当前画面（不操作）：browser(action=shot)。\n- browser 找不到元素、点空了、没点中都是页面还没到位：自己多试几次（先 read 拿最新编号，或换文字/按截图 x,y 坐标点），不会因为几次没点中就停用；确实做不成再如实告诉用户卡在哪，别硬说做完了。\n- 遇到明确的登录/扫码页面（页面提示扫码登录、密码登录，或跳到了登录网址）：不要继续点或绕过，直接告诉用户「当前页面需要登录，请点开『观看』用手机扫码登录，登录完成后回复继续」，然后停下等用户。\n</vision_browser>" else ""
+        val attachBlock = com.iris.localai.util.io.Attachments.agentBlock(
+            userAttachments, com.iris.localai.agent.mcp.McpAttachHints.build(tools),
+        ) + skillBlock + GenuiNative.turnBlock(userTextNow) + (if (imageOriginFirst) "\n\n<must_use_image_search>\n用户发了图片并问的是图片本身（出处 / 动漫 / 电影 / 电视剧 / 综艺 / 明星 / 演员 / 歌手 / 人物 / 画师 / 画手 / 插画师 / 作者 / 同款 / 地点 / 商品等任何类型）：第一步必须直接调用 image_search()（无参数，App 会自动把本轮图片上传 SauceNAO / trace.moe / ascii2d / IQDB / 百度识图 图库）。在 image_search 返回之前禁止先调用 firecrawl_scrape、firecrawl_search、web_search、skill、浏览器或任何其他工具，也不要凭画面描述猜。\n</must_use_image_search>" else "") + ocrDirectNote + visionBrowserBlock
+        val history = if (attachBlock.isEmpty()) history0 else history0.toMutableList().also { h ->
+            val i = h.indexOfLast { it.role == PromptMessage.USER && !it.content.startsWith("<tool_response>") }
+            if (i >= 0) h[i] = h[i].copy(content = h[i].content + attachBlock)
+        }
         // stable system prompt (persona + tools + instructions + frozen memory); the plan goes on the new user turn.
         val base = listOf(PromptMessage(PromptMessage.SYSTEM, agentSystemFor(conversation.value, ready, tools))) +
-            GuiIntent.withHint(AgentPrompt.withPlanNote(history, c.agent.plans.get(convId)), tools.any { it.name == "screen" })
+            AgentPrompt.withPlanNote(history, c.agent.plans.get(convId))
                 .let { if (voiceOut != null) VoiceStyle.withVoiceSystem(it) else it }
         val budget = (ctxTokens - maxNew - 32).coerceAtLeast(ctxTokens / 3)
         // continue from the previous 智能体 run's full prompt when nothing in between
@@ -297,12 +355,12 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // the earlier tool calls and results.
         val runBase = continuedAgentBase(convId, reply.id, base, folded, budget) ?: base
         android.util.Log.i("IrisAgent", "base: ${if (runBase === base) "rebuilt" else "continued"} msgs=${runBase.size} prompt~${runBase.sumOf { com.iris.localai.util.TokenEstimator.message(it.content) }}tok")
-        GuiNotes.source = { takeAgentNotes(convId)?.replace("用户补充：", "") }
         val loop = AgentLoop(
             model = model, tools = tools,
             permissionOf = { t -> c.agent.settings.current.permission(t) },
             env = c.agent.env(convId, setOfNotNull(conversation.value.messages.lastOrNull { it.role == Role.USER }?.id, reply.id),
-                llm = chunkLlm, chunkTokens = chunkIn, enabledTools = tools),
+                llm = chunkLlm, chunkTokens = chunkIn, enabledTools = tools, attachments = userAttachments,
+                selectedSkills = selectedSkillNames, vision = browserVision),
             callbacks = callbacks, maxSteps = ag.stepLimit,
             contextBudget = budget,
             answerOf = { ThinkParser.parse(it, expectThinking = prefix.isNotEmpty()).answer },
@@ -311,8 +369,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             // 补充 typed during the run reach the model before its next step.
             pendingNotes = { takeAgentNotes(convId) },
             requiredTools = conversation.value.messages.lastOrNull { it.role == Role.USER }?.refs.orEmpty()
-                .filter { it.kind == TurnRefKind.TOOL }.map { it.name },
-            userTask = conversation.value.messages.lastOrNull { it.role == Role.USER }?.content.orEmpty().trim(),
+                .filter { it.kind == TurnRefKind.TOOL }.map { it.name } + if (imageOriginFirst) listOf(ImageSearchTool.name) else emptyList(),
+            userTask = userTextNow,
+            imageSearchFirst = imageOriginFirst,
+            ocrDirect = imageTextOnly,
         )
         agentTranscript = null
         val o = loop.run(runBase)

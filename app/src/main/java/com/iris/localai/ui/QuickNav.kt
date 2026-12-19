@@ -15,9 +15,10 @@ object QuickNav {
     const val VOICE = "voice"
     const val IMAGEGEN = "imagegen"
     const val TOOLBOX = "toolbox"
+    const val BROWSER = "browser"
 
     /** 3.4.6：只留真有入口发出的动作（快捷方式 / 小组件 / 悬浮窗）；旧的 floating / guide / downloads 没人发，已删。 */
-    val ALL = setOf(NEW_CHAT, VOICE, IMAGEGEN, TOOLBOX)
+    val ALL = setOf(NEW_CHAT, VOICE, IMAGEGEN, TOOLBOX, BROWSER)
 
     private val _pending = MutableStateFlow<String?>(null)
     val pending: StateFlow<String?> = _pending.asStateFlow()

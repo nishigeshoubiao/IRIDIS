@@ -175,6 +175,8 @@ fun HistoryDrawer(
     onApi: () -> Unit,
     onFiles: () -> Unit = {},
     onImageGen: () -> Unit = {},
+    /** 3.7.15 AI 视频（和生图并排） */
+    onVideoGen: () -> Unit = {},
     /** 3.0 AI 工具箱 */
     onToolbox: () -> Unit = {},
     /** 角色卡 */
@@ -711,6 +713,7 @@ fun HistoryDrawer(
                 for (t in DrawerBento.TOOLS) {
                     val (icon, label) = when (t) {
                         DrawerBento.Tool.IMAGEGEN -> IrisIcons.Image to DrawerNavText.IMAGEGEN
+                        DrawerBento.Tool.VIDEOGEN -> IrisIcons.Video to DrawerNavText.VIDEOGEN
                         DrawerBento.Tool.TOOLBOX -> IrisIcons.Tool to DrawerNavText.TOOLBOX
                         DrawerBento.Tool.FILES -> IrisIcons.Folder to DrawerNavText.FILES
                         DrawerBento.Tool.SETTINGS -> IrisIcons.Settings to DrawerNavText.SETTINGS
@@ -720,7 +723,7 @@ fun HistoryDrawer(
                         badge = DrawerBento.badge(t, apiRunning),
                         enabled = !selecting,
                         modifier = Modifier.weight(1f),
-                        onClick = DrawerBento.action(t, onImageGen, onToolbox, onFiles, onSettings),
+                        onClick = DrawerBento.action(t, onImageGen, onVideoGen, onToolbox, onFiles, onSettings),
                     )
                 }
             }
@@ -835,6 +838,7 @@ private fun SearchHitRow(h: HistorySearch.Hit, modifier: Modifier, onClick: () -
 internal object DrawerNavText {
     /** 2.1.7 */
     val IMAGEGEN: String get() = I18n.s(R.string.chat_19a9bc)
+    const val VIDEOGEN = "视频"
     val CHARACTERS: String get() = I18n.s(R.string.ch232_nav)
     val FILES: String get() = I18n.s(R.string.chat_2a0c47)
     val TOOLBOX: String get() = I18n.s(R.string.v30_toolbox)

@@ -221,6 +221,8 @@ class ImageGenViewModel(app: Application) : AndroidViewModel(app) {
     private var ownSerial = -1L
 
     init {
+        // 恢复上次选的模型；若还没下载，refresh() 会自动切到已下载的优先模型（Z-Image Turbo NPU 优先）
+        prefs.getString("selected_model", null)?.let { id -> if (ImageCatalog.byId(id) != null) _ui.update { it.copy(modelId = id) } }
         refresh()
         loadLoras()
         viewModelScope.launch {
@@ -280,6 +282,11 @@ class ImageGenViewModel(app: Application) : AndroidViewModel(app) {
             }
             val sd = engines.sdEngine()
             _ui.update { it.copy(downloaded = dl, history = hist.map { f -> f.path }, historyBytes = hist.sumOf { f -> f.length() }, sdGpuCrashed = sd.gpuCrashedBefore, sdOnCpu = sd.usesCpu, sdHtpCrashed = sd.htpCrashedBefore) }
+            val curId = _ui.value.modelId
+            if (curId !in dl && dl.isNotEmpty()) {
+                val best = ImageCatalog.Z_IMAGE_NPU.takeIf { it.id in dl } ?: ImageCatalog.all.firstOrNull { it.id in dl }
+                if (best != null) selectModel(best)
+            }
             updateLoraBase()
         }
     }
@@ -371,6 +378,7 @@ class ImageGenViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectModel(m: ImageModel) {
+        prefs.edit().putString("selected_model", m.id).apply()
         _ui.update {
             val old = it.model
             // a model's suggested prompt / negative fill fields that are empty or still the previous model's default

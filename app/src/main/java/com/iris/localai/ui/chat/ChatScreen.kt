@@ -15,7 +15,6 @@ import com.iris.localai.data.TurnRef
 import com.iris.localai.data.TurnRefs
 import com.iris.localai.ui.agent.AgentPermissionDialog
 import com.iris.localai.ui.agent.AgentPermissionPill
-import com.iris.localai.ui.agent.GuiSetupDialog
 import com.iris.localai.ui.agent.PlanCard
 import com.iris.localai.ui.character.CharacterAvatar
 import com.iris.localai.ui.components.Adaptive
@@ -178,6 +177,7 @@ fun ChatScreen(
     onOpenSettings: () -> Unit,
     onOpenFiles: () -> Unit = {},
     onOpenImageGen: () -> Unit = {},
+    onOpenVideoGen: () -> Unit = {},
     onOpenCharacters: () -> Unit = {},
     onOpenToolbox: () -> Unit = {},
     onOpenVoiceSettings: () -> Unit,
@@ -190,7 +190,7 @@ fun ChatScreen(
     androidx.compose.runtime.CompositionLocalProvider(
         com.iris.localai.ui.theme.LocalChatTextScale provides com.iris.localai.data.ChatTextScale.factor(textScale.chatTextScale),
     ) {
-        ChatScreenContent(vm, onOpenModels, onOpenSettings, onOpenFiles, onOpenImageGen, onOpenCharacters, onOpenVoiceSettings, onOpenApi, onOpenToolbox, onOpenPerformance)
+        ChatScreenContent(vm, onOpenModels, onOpenSettings, onOpenFiles, onOpenImageGen, onOpenVideoGen, onOpenCharacters, onOpenVoiceSettings, onOpenApi, onOpenToolbox, onOpenPerformance)
     }
 }
 
@@ -201,6 +201,7 @@ private fun ChatScreenContent(
     onOpenSettings: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenImageGen: () -> Unit,
+    onOpenVideoGen: () -> Unit,
     onOpenCharacters: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onOpenApi: () -> Unit,
@@ -209,6 +210,15 @@ private fun ChatScreenContent(
 ) {
     val c = Iris.colors
     val ui by vm.state.collectAsStateWithLifecycle()
+    // 3.7.28：当前会话出现过 GenUI 卡片（schemaJson 代码块 / <schemaJson> 标签）时，关闭抽屉的
+    // 边缘滑动手势，避免横向滑动卡片里的表格时把左侧历史菜单带出来；左上角菜单按钮仍可打开。
+    val hasGenuiCard = remember(ui.conversation.id, ui.conversation.messages) {
+        ui.conversation.messages.any { m ->
+            if (m.role == Role.USER) return@any false
+            val t = m.content.lowercase()
+            t.contains("<schemajson>") || t.contains("```schemajson") || t.contains("```schema-json") || t.contains("```genui")
+        }
+    }
     val character by vm.character.collectAsStateWithLifecycle() // 角色卡
     // feedback when a reply finishes, only while the app is in the foreground.
     val feedback = com.iris.localai.ui.feedback.rememberIrisFeedback()
@@ -224,7 +234,6 @@ private fun ChatScreenContent(
     val models by vm.pickerModels.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val homeLayout = remember(settings.homeLayout) { HomeLayout.parse(settings.homeLayout) }
-    val guiSetup by vm.guiSetup.collectAsStateWithLifecycle()
     /** last load per model / backend (model sheet: 「上次加载 N 秒 · 已用缓存」). */
     val tierApply by vm.tierApply.collectAsStateWithLifecycle()
     val speakingId by vm.speakingMessageId.collectAsStateWithLifecycle()
@@ -467,6 +476,7 @@ private fun ChatScreenContent(
     val trash by vm.trash.collectAsStateWithLifecycle()
     ModalNavigationDrawer(
         drawerState = drawer,
+        gesturesEnabled = !hasGenuiCard,
         scrimColor = LARGE_SCRIM,
         drawerContent = {
             HistoryDrawer(
@@ -484,6 +494,7 @@ private fun ChatScreenContent(
                 onApi = { leaveViaDrawer(onOpenApi) },
                 onFiles = { leaveViaDrawer(onOpenFiles) },
                 onImageGen = { leaveViaDrawer(onOpenImageGen) },
+                onVideoGen = { leaveViaDrawer(onOpenVideoGen) },
                 onToolbox = { leaveViaDrawer(onOpenToolbox) },
                 onCharacters = { leaveViaDrawer(onOpenCharacters) },
                 onMonitor = { leaveViaDrawer(onOpenPerformance) },
@@ -720,6 +731,7 @@ private fun ChatScreenContent(
                                         onAcceptMemory = { vm.acceptMemorySuggestion(m.id) },
                                         onDismissMemory = { vm.dismissMemorySuggestion(m.id) },
                                         onDelete = if (m.id == ui.streamingId) null else ({ deletingMsg = m }),
+                                        onGenuiAction = { text -> vm.send(text, emptyList(), emptyList()) },
                                     )
                                 }
                                 if (ui.context.compactedMessages > 0 && m.id == ui.conversation.compaction?.upToId) {
@@ -1199,7 +1211,6 @@ private fun ChatScreenContent(
         onDismiss = { vm.ttsSetup.value = false }, title = I18n.s(R.string.v342_tts_title),
         confirmText = I18n.s(R.string.v342_tts_go), onConfirm = { vm.ttsSetup.value = false; onOpenVoiceSettings() },
     ) { Text(I18n.s(R.string.v342_tts_body), style = IrisType.body, color = Iris.colors.textSecondary) }
-    guiSetup?.let { b -> GuiSetupDialog(b, onDismiss = vm::dismissGuiSetup, onPickModel = { vm.dismissGuiSetup(); onOpenModels() }) }
     // a tool of the chat running in the background asks only once that chat is on screen.
     LaunchedEffect(permissionAsk != null && backgroundRunId != null) {
         if (permissionAsk != null && backgroundRunId != null) vm.showNotice(I18n.s(R.string.chat_3b8d7a))

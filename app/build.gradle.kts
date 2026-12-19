@@ -39,8 +39,8 @@ android {
         applicationId = "com.iridis"
         minSdk = 31
         targetSdk = 35
-        versionCode = 3060402
-        versionName = "3.6.4"
+        versionCode = 3060563
+        versionName = "3.7.54"
 
         ndk { abiFilters += "arm64-v8a" }
         if (prebuiltNative == null) externalNativeBuild {
@@ -96,10 +96,12 @@ android {
         }
     }
 
+    // iris.minify=false: skip R8 shrinking on memory-constrained build hosts (bigger APK, same code).
+    val minifyRelease = (project.findProperty("iris.minify") as String?)?.toBoolean() ?: true
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            isMinifyEnabled = minifyRelease
+            isShrinkResources = minifyRelease
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // 2.5.0: skip AGP version-control info (extractFullReleaseVersionControlInfo failed: protobuf NoClassDefFound).
             vcsInfo.include = false
@@ -165,6 +167,7 @@ android {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

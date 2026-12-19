@@ -749,7 +749,7 @@ class FloatingService : Service() {
         val sb = StringBuilder()
         show("…")
         engine.generate(
-            listOf(PromptMessage(PromptMessage.SYSTEM, system), PromptMessage(PromptMessage.USER, text)),
+            listOf(PromptMessage(PromptMessage.SYSTEM, system + "\n\n" + com.iris.localai.agent.core.NowTime.line()), PromptMessage(PromptMessage.USER, text)),
             engine.samplingFor(disableThinking = true), Requester.CHAT, GenOwner("floating"),
         ).collect { ev ->
             when (ev) {

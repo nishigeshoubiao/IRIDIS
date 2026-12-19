@@ -185,7 +185,16 @@ class McpTool(
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
         manager.allowForSession(server.id)
         val r = try {
-            manager.call(server, info.name, McpSchema.unflatten(args, info.schemaJson()))
+            // 3.6.5: @attachment... 占位符 → 用户附件的真实内容（base64 / data URI / 文本）
+            val schema = info.schemaJson()
+            // 3.7.5: 再修一次参数（多包一层 / 别名 / 位置参数），并校验必填参数，避免把坏参数发给服务器
+            val fixed = McpSchema.repairArgs(args, schema)
+            val missing = McpSchema.missingRequired(fixed, schema)
+            if (missing.isNotEmpty()) {
+                return ToolResult(false, "Error: 调用 ${info.name} 缺少必填参数：${missing.joinToString("、")}。正确用法：$promptLine", "缺少参数 ${missing.joinToString("、")}")
+            }
+            val raw = AttachmentPlaceholder.resolve(McpSchema.unflatten(fixed, schema), env.attachments, schema)
+            manager.call(server, info.name, raw)
         } catch (e: Exception) {
             val msg = McpClient.describe(e)
             HintLog.add(I18n.s(R.string.agent_e7af6f, server.name, info.name, msg), HintLog.Source.TOOL)

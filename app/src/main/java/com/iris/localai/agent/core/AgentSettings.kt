@@ -76,6 +76,8 @@ data class AgentSettings(
     val imageLowMemSet: Boolean = false,
     /** 提示词扩写：短描述自动补全（生图页用已加载文本模型，没有就用规则模板）。默认开。 */
     val imagePromptExpand: Boolean = true,
+    /** 3.7.44: 内置 time-sense 的开启范围（[TimeSenseMode] name）：GLOBAL / CHARACTER_ONLY / OFF。 */
+    val timeSense: String = TimeSenseMode.DEFAULT.key,
 ) {
     val search: SearchProvider get() = SearchProvider.parse(searchProvider)
     /** 生效的低内存模式（用户设过用用户的，否则按本机内存）。 */
@@ -97,6 +99,7 @@ data class AgentSettings(
         enabled = enabled.filterKeys { AgentTools.byName(it) != null },
         permissions = permissions.filter { (k, v) -> AgentTools.byName(k) != null && Permission.parse(v) != null },
         workspace = WorkspaceLocation.parse(workspace).name,
+        timeSense = TimeSenseMode.parse(timeSense).key,
     )
 
     companion object {
@@ -386,14 +389,23 @@ class AgentContainer(context: Context) {
     val plans: PlanStore by lazy { Plans.of(appContextForTools) }
     val skills: SkillCatalog by lazy {
         val am = appContextForTools.assets
-        val builtIn by lazy {
+        val assetSkills by lazy {
             runCatching { am.list(SkillCatalog.DIR).orEmpty().mapNotNull { d ->
                 runCatching { am.open("${SkillCatalog.DIR}/$d/${SkillCatalog.FILE}").bufferedReader().use { it.readText() } }.getOrNull()
                     ?.let { SkillCatalog.parse(d, it, "内置") }
             } }.getOrDefault(emptyList())
         }
+        val builtIn = {
+            val plug = runCatching { plugins.skills() }.getOrDefault(emptyList())
+            val names = plug.map { it.name.lowercase() }.toSet()
+            plug + assetSkills.filter { it.name.lowercase() !in names }
+        }
         // user skills in Download/IRIDIS/skills (or filesDir/iridis/skills) — outside the sandbox.
-        SkillCatalog({ builtIn }, { appRoot })
+        SkillCatalog(builtIn, { appRoot })
+    }
+    /** 插件：技能包 + MCP 预设（filesDir/plugins），安装/启用后自动并入 [skills] 和 [mcp]。 */
+    val plugins: com.iris.localai.agent.plugins.PluginManager by lazy {
+        com.iris.localai.agent.plugins.PluginManager(appContextForTools, mcp = { mcp }, onSkillsChanged = { runCatching { skills.invalidate() } })
     }
 
     /** Bumped after any workspace change so the file browser and the undo row refresh. */
@@ -430,7 +442,7 @@ class AgentContainer(context: Context) {
     fun memoryChanged() { _memoryRevision.value++ }
 
     /** Tool environment of one agent reply in [conversationId]. */
-    fun env(conversationId: String, exclude: Set<String>, llm: ChunkLlm? = null, chunkTokens: Int = 1200, enabledTools: List<AgentTool> = emptyList()): ToolEnv = ToolEnv(
+    fun env(conversationId: String, exclude: Set<String>, llm: ChunkLlm? = null, chunkTokens: Int = 1200, enabledTools: List<AgentTool> = emptyList(), attachments: List<com.iris.localai.data.Attachment> = emptyList(), selectedSkills: List<String> = emptyList(), vision: Boolean = false): ToolEnv = ToolEnv(
         sandbox, undo, fetcher = fetcher,
         history = history?.let { HistorySearchAdapter(it) },
         memory = memoryDocs.takeIf { memorySettings.current.enabled },
@@ -458,7 +470,10 @@ class AgentContainer(context: Context) {
         imageLowMem = settings.current.imageLowMemOn,
         imageExpand = settings.current.imagePromptExpand,
         imageTags = { TagLibrary.tags(appContextForTools) },
-        gui = gui,
+        attachments = attachments,
+        selectedSkills = selectedSkills,
+        context = appContext,
+        vision = vision,
     )
 
     /**
@@ -473,9 +488,6 @@ class AgentContainer(context: Context) {
     }
     @Volatile private var imageGenOn: Boolean? = null
     @Volatile private var imageGenChecked = 0L
-
-    /** `screen`'s backend (set by the app container: GuiAgentRunner). */
-    @Volatile var gui: GuiTaskBackend? = null
 
     /** unloads / reloads the chat model around a large image (set by the app container). */
     @Volatile var chatYield: ChatModelYield? = null

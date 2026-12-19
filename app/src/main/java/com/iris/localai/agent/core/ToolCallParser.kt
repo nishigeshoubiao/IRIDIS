@@ -143,7 +143,7 @@ object ToolCallParser {
      * filled from the user's latest message ([fillMainArg]).
      */
     val MAIN_ARG = mapOf(
-        "generate_image" to "prompt", "web_search" to "query", "search_local" to "query", "screen" to "task",
+        "generate_image" to "prompt", "web_search" to "query", "search_local" to "query",
     )
     /** first positional argument of other tools in Python-style calls. */
     private val POSITIONAL = MAIN_ARG + mapOf(
@@ -559,6 +559,14 @@ object ToolCallParser {
             if (XML_FN.containsMatchIn(body)) xmlCall(body)?.let { return ParsedReply.Call(it, before) }
             // GLM-4.5 arg_key / arg_value body.
             if (body.contains("<arg_key>", ignoreCase = true)) glmCall(body)?.let { return ParsedReply.Call(it, before) }
+            // 3.7.39: 有些模型（例如 Gemma 4）把 <tool_call>image_search</tool_call> 里的工具名直接写成裸名字（没有 JSON/括号）。
+            val bare = body.trim().trim('`', '"', '\'').trim()
+            if (TOOL_NAME.matches(bare) && bare.lowercase() !in ROLE_NAMES) {
+                val names = known()
+                val real = names.firstOrNull { it.equals(bare, true) }
+                    ?: canonicalizeName(bare, names)
+                if (real != null) return ParsedReply.Call(ToolCall(real, JsonObject(emptyMap()), CallFormat.QWEN_TAG), before)
+            }
             if (!body.trimStart().startsWith("{")) pyCall(body, CallFormat.QWEN_TAG)?.let { return ParsedReply.Call(it, before) }
             return fromObjectText(body, CallFormat.QWEN_TAG, before, required = true)
         }
@@ -589,7 +597,11 @@ object ToolCallParser {
             val g = gemmaArgs(body.substring(start))
             val el = JsonRepair.parse(JsonRepair.extractObject(g, 0), json) as? JsonObject
                 ?: return ParsedReply.Malformed("Gemma 工具调用的参数无法解析", before)
-            return ParsedReply.Call(ToolCall(name, el, CallFormat.FENCED), before)
+            // 3.7.5: Gemma 有时会照抄提示里的 {"arguments":{…}} / {"args":{…}} 外壳，把真正参数拆出来
+            val inner = ARG_KEYS.firstNotNullOfOrNull { k -> el[k] as? JsonObject }
+            val metaOnly = el.keys.all { it == "name" || it == "tool" || it in ARG_KEYS }
+            val args = if (inner != null && metaOnly) inner else el
+            return ParsedReply.Call(ToolCall(name, args, CallFormat.FENCED), before)
         }
 
         // 2) Fenced block. ```tool always means a call; ```json / ``` only when the object names a tool.

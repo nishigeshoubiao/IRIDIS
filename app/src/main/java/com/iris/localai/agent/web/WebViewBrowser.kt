@@ -1,15 +1,28 @@
 package com.iris.localai.agent.web
 
 import com.iris.localai.agent.core.*
+import org.json.JSONObject
 import com.iris.localai.agent.tools.*
 import com.iris.localai.agent.workspace.*
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.os.Environment
+import android.net.Uri
+import androidx.core.content.FileProvider
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -24,6 +37,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.io.File
 
 /**
  * the agent's browser — one WebView kept for the app's lifetime (so cookies and logins
@@ -37,6 +51,19 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     @Volatile private var view: WebView? = null
     @Volatile private var loading = false
     @Volatile private var navigated = 0L
+    /** 3.7.40: 供百度识图页面的 input[type=file] 取图（onShowFileChooser 回调）。 */
+    @Volatile private var pendingUploadPath: String? = null
+    /** 3.7.43: 最近一次浏览器下载的文件名（Download/IRIDIS/downloads）。 */
+    @Volatile private var lastDownload: String? = null
+    /** 3.7.44: 最近一次下载的真实结果（成功带大小 / 失败带原因），给工具结果用。 */
+    @Volatile private var lastDownloadMsg: String? = null
+    @Volatile private var lastDownloadOk: Boolean = false
+    @Volatile private var uploadPicked = false
+    /** 3.7.48: 最近一次点击在画面里的相对位置（0..1）——截给视觉模型看时画红圈；只对紧跟的下一张截图有效。 */
+    @Volatile private var lastTap: Pair<Float, Float>? = null
+    @Volatile private var shotSeq = 0
+    /** 3.7.54: 上一次 clickText 是否因为点到「发弹幕的发送按钮」而被拦下（给浏览器工具报准确的原因）。 */
+    @Volatile private var clickBlocked: String? = null
 
     /**
      * the `browser` tool and 浏览器搜索 share this one WebView, so every call holds this lock
@@ -61,6 +88,10 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val w = WebView(ctx)
         w.settings.javaScriptEnabled = true
         w.settings.domStorageEnabled = true
+        w.settings.databaseEnabled = true
+        // 3.7.45: 默认电脑版浏览器——先设桌面 UA，再开宽视口 + 整页缩放，网站直接给桌面布局；
+        // 页面若强制走手机版（没有 viewport 或宽高比异常），在 onPageFinished 里补一个桌面 viewport。
+        w.settings.userAgentString = UA_DESKTOP
         w.settings.loadWithOverviewMode = true
         w.settings.useWideViewPort = true
         w.settings.setSupportMultipleWindows(false)
@@ -73,6 +104,13 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
             override fun onPageFinished(v: WebView, url: String) {
                 loading = false
                 _status.value = Status(url, v.title.orEmpty(), false)
+                // 3.7.45: 桌面模式兜底——页面没写 viewport（或写死手机宽度）时，补成 1280 宽的桌面视口。
+                runCatching {
+                    v.evaluateJavascript(
+                        "(function(){try{if(!document.querySelector('meta[name=viewport]')){var m=document.createElement('meta');m.name='viewport';m.content='width=1280';document.head&&document.head.appendChild(m);}else{var w=Math.max(1280,window.screen&&window.screen.width||0);if(window.innerWidth<900&&w>0){document.querySelector('meta[name=viewport]').content='width=1280';}}}catch(e){}})()",
+                        null,
+                    )
+                }
             }
             // navigations (links, redirects, form posts) to a local name / private IP literal
             // are dropped. Main thread: pure check only, no DNS.
@@ -87,6 +125,34 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
                 if (scheme != "http" && scheme != "https") return null
                 val refuse = BrowserNet.obviouslyLocal(u.toString()) || (request.isForMainFrame && !BrowserNet.resolvesPublic(u.host))
                 return if (refuse) BrowserNet.refusal() else null
+            }
+        }
+        // 3.7.44: 页面里点到的下载链接用 [IrisDownloads] 在后台线程下载（带进度、校验大小、真实结果）。
+        w.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            val pref = runCatching { android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType) }.getOrNull()
+            Thread {
+                runCatching { startDownload(url, userAgent, pref) }
+            }.start()
+        }
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean {
+                val p = pendingUploadPath
+                if (p == null || filePathCallback == null) {
+                    runCatching { filePathCallback?.onReceiveValue(null) }
+                    return false
+                }
+                pendingUploadPath = null
+                uploadPicked = true
+                return runCatching {
+                    val f = File(p)
+                    val uri = runCatching { FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f) }.getOrElse { Uri.fromFile(f) }
+                    filePathCallback.onReceiveValue(arrayOf(uri))
+                    true
+                }.getOrDefault(false)
             }
         }
         layoutOffscreen(w)
@@ -119,6 +185,13 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         w.evaluateJavascript(script) { r -> done(r ?: "null") }
     }
 
+    /** evaluateJavascript 对字符串返回值会再 JSON 编码一层（带引号和转义），这里还原成真实字符串。 */
+    private fun jsString(raw: String?): String {
+        val r = raw?.trim().orEmpty()
+        if (r.isEmpty() || r == "null") return ""
+        return runCatching { org.json.JSONTokener(r).nextValue().let { if (it is String) it else r } }.getOrDefault(r)
+    }
+
     /** Waits for a navigation started after [since] to finish (or a short settle when none starts). */
     private fun settle(since: Long, maxMs: Long = 20_000) {
         val end = System.currentTimeMillis() + maxMs
@@ -145,36 +218,300 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     }
 
     override fun open(url: String): PageSnapshot = exclusive {
+        lastTap = null
         navigate(url)
-        snapshot()
+        readSnapshot()
+    }
+
+    /** Reads title/url/text of the page. Caller holds [gate]. */
+    private fun readSnapshot(): PageSnapshot {
+        val raw = js(BrowserScripts.SNAPSHOT) ?: return PageSnapshot("", status.value.url, listOf("(page did not answer)"))
+        return BrowserScripts.parseSnapshot(raw) ?: PageSnapshot("", status.value.url, listOf("(page could not be read)"))
     }
 
     override fun snapshot(): PageSnapshot = exclusive {
-        val raw = js(BrowserScripts.SNAPSHOT) ?: return@exclusive PageSnapshot("", status.value.url, listOf("(page did not answer)"))
-        BrowserScripts.parseSnapshot(raw) ?: PageSnapshot("", status.value.url, listOf("(page could not be read)"))
+        lastTap = null
+        readSnapshot()
     }
 
     override fun click(id: Int): PageSnapshot? = exclusive {
+        lastTap = null
         val t = System.currentTimeMillis()
         val r = js(BrowserScripts.click(id)) ?: return@exclusive null
         if (!r.contains("ok")) return@exclusive null
+        lastTap = parseTap(r)
         settle(t)
-        snapshot()
+        readSnapshot()
     }
 
     override fun type(id: Int, text: String, submit: Boolean): PageSnapshot? = exclusive {
+        lastTap = null
         val t = System.currentTimeMillis()
         val r = js(BrowserScripts.type(id, text, submit)) ?: return@exclusive null
         if (!r.contains("ok")) return@exclusive null
         if (submit) settle(t) else pause(300)
-        snapshot()
+        readSnapshot()
     }
 
     override fun back(): PageSnapshot = exclusive {
+        lastTap = null
         val t = System.currentTimeMillis()
         onMain<Unit> { w, done -> if (w.canGoBack()) w.goBack(); done(Unit) }
         settle(t)
-        snapshot()
+        readSnapshot()
+    }
+
+    // ---- 3.7.46: click/scroll/input by text, for pages whose like/btn divs are not <button> ----
+
+    override fun clickText(text: String): PageSnapshot? = exclusive {
+        lastTap = null
+        clickBlocked = null
+        val t = System.currentTimeMillis()
+        val r = js(BrowserScripts.clickText(text))
+        if (r == "blocked") { clickBlocked = text; return@exclusive null }
+        if (r == null || !r.contains("ok")) return@exclusive null
+        lastTap = parseTap(r)
+        settle(t)
+        readSnapshot()
+    }
+
+    override fun lastClickBlocked(): String? = clickBlocked
+
+    /** 3.7.54: 按一下键盘键（默认 Enter）——焦点/上次输入的框在评论框时，回车提交评论。 */
+    override fun press(key: String): PageSnapshot? = exclusive {
+        lastTap = null
+        val t = System.currentTimeMillis()
+        val r = js(BrowserScripts.press(key.ifBlank { "Enter" })) ?: return@exclusive null
+        if (!r.contains("ok")) return@exclusive null
+        settle(t)
+        pause(600)
+        readSnapshot()
+    }
+
+    override fun scroll(direction: String): PageSnapshot? = exclusive {
+        lastTap = null
+        val t = System.currentTimeMillis()
+        val r = js(BrowserScripts.scroll(direction))
+        pause(700)
+        readSnapshot()
+    }
+
+    // ---- 3.7.48: 给带视觉的模型「看见」页面 / 按画面坐标点击 ----
+
+    /** JS click/clickText 返回 "ok:<x1000>:<y1000>"（相对视口 0..1000），转成 0..1 的点击位置。 */
+    private fun parseTap(raw: String?): Pair<Float, Float>? {
+        val m = Regex("ok:(\\d{1,4}):(\\d{1,4})").find(raw ?: return null) ?: return null
+        val x = (m.groupValues[1].toFloat() / 1000f).coerceIn(0f, 1f)
+        val y = (m.groupValues[2].toFloat() / 1000f).coerceIn(0f, 1f)
+        return x to y
+    }
+
+    /** 3.7.48: 按截图上的相对位置（x,y ∈ 0..1）点一下——真实触摸事件，能点图片/视频封面/图标等任意元素。 */
+    override fun tap(x: Float, y: Float): PageSnapshot? = exclusive {
+        lastTap = null
+        val fx = x.coerceIn(0f, 1f)
+        val fy = y.coerceIn(0f, 1f)
+        val t = System.currentTimeMillis()
+        val sent = onMain<Boolean>(8_000) { w, done ->
+            val vw = w.width.coerceAtLeast(1)
+            val vh = w.height.coerceAtLeast(1)
+            val px = fx * vw
+            val py = fy * vh
+            val t0 = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, px, py, 0)
+            val up = MotionEvent.obtain(t0, t0 + 64, MotionEvent.ACTION_UP, px, py, 0)
+            down.source = InputDevice.SOURCE_TOUCHSCREEN
+            up.source = InputDevice.SOURCE_TOUCHSCREEN
+            val r1 = runCatching { w.dispatchTouchEvent(down) }.getOrDefault(false)
+            val r2 = runCatching { w.dispatchTouchEvent(up) }.getOrDefault(false)
+            runCatching { down.recycle() }
+            runCatching { up.recycle() }
+            done(r1 || r2)
+        } ?: false
+        if (!sent) return@exclusive null
+        lastTap = fx to fy
+        settle(t)
+        readSnapshot()
+    }
+
+    /**
+     * 3.7.48: 截取当前页面画面（最后一次点击处画红圈），存成 JPEG（cacheDir/browser_shot）。
+     * 3.7.49: 长边上限 768 → 1600 —— 小窗里中文只有几像素高，768 缩放后视觉模型根本认不出字；
+     * 同时画 250/500/750 坐标网格线，帮模型估 x,y（0-1000 相对坐标）。
+     * 返回本机绝对路径，给带视觉的模型（本地 mmproj / 远程多模态）当图片附件看。
+     */
+    override fun screenshot(): String? = exclusive {
+        val marker = lastTap
+        lastTap = null // 红圈只标在紧跟这次操作的那张图上
+        var bmp = captureBitmap()
+        if (bmp != null && looksBlank(bmp)) {
+            pause(350)
+            runCatching { bmp.recycle() }
+            bmp = captureBitmap()
+        }
+        val raw = bmp ?: return@exclusive null
+        runCatching {
+            markGrid(raw)
+            if (marker != null) markTap(raw, marker.first, marker.second)
+            val maxSide = 1600
+            val k = maxSide.toFloat() / maxOf(raw.width, raw.height).coerceAtLeast(1)
+            val scaled = if (k >= 1f) raw else Bitmap.createScaledBitmap(raw, (raw.width * k).toInt().coerceAtLeast(1), (raw.height * k).toInt().coerceAtLeast(1), true)
+            val dir = File(ctx.cacheDir, "browser_shot").apply { mkdirs() }
+            // 只留最近几张，别把缓存越攒越大
+            runCatching { dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() } }
+            val f = File(dir, "shot_${System.currentTimeMillis()}_${shotSeq++}.jpg")
+            f.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+            if (scaled !== raw) scaled.recycle()
+            raw.recycle()
+            f.absolutePath
+        }.getOrNull()
+    }
+
+    /** 3.7.49: 淡青网格（25%/50%/75%）+ 250/500/750 刻度标签，视觉模型可据此报出更准的 x,y。 */
+    private fun markGrid(b: Bitmap) {
+        val c = Canvas(b)
+        val w = b.width.toFloat()
+        val h = b.height.toFloat()
+        if (w < 80f || h < 80f) return
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(60, 0, 190, 255)
+            strokeWidth = (w * 0.0022f).coerceIn(2f, 5f)
+            style = Paint.Style.STROKE
+        }
+        for (k in 1..3) {
+            val f = k / 4f
+            c.drawLine(w * f, 0f, w * f, h, line)
+            c.drawLine(0f, h * f, w, h * f, line)
+        }
+        val ts = (w * 0.030f).coerceIn(18f, 42f)
+        val bg = Paint().apply { color = Color.argb(120, 0, 0, 0) }
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(120, 235, 255)
+            textSize = ts
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        for (k in 1..3) {
+            val label = (k * 250).toString()
+            val f = k / 4f
+            val tw = tp.measureText(label)
+            // 顶边（竖线旁）
+            c.drawRect(w * f + 4f, 2f, w * f + tw + ts * 0.6f + 4f, ts * 1.35f + 2f, bg)
+            c.drawText(label, w * f + ts * 0.3f + 4f, ts * 1.15f + 2f, tp)
+            // 左边（横线旁）
+            c.drawRect(2f, h * f - ts * 1.35f - 2f, tw + ts * 0.6f + 2f, h * f - 4f, bg)
+            c.drawText(label, ts * 0.3f + 2f, h * f - ts * 0.25f - 4f, tp)
+        }
+    }
+
+    /** Draws the WebView (same view the user sees in the mini window) into a bitmap. Caller holds [gate]. */
+    private fun captureBitmap(): Bitmap? = onMain<Bitmap?>(10_000) { w, done ->
+        val b = runCatching {
+            val vw = w.width.coerceAtLeast(1)
+            val vh = w.height.coerceAtLeast(1)
+            val bm = Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bm)
+            c.drawColor(Color.WHITE)
+            w.draw(c)
+            bm
+        }.getOrNull()
+        done(b)
+    }
+
+    /** A single flat colour means the WebView hasn't committed a frame yet (often all-white). */
+    private fun looksBlank(b: Bitmap): Boolean {
+        val first = b.getPixel(b.width / 2, b.height / 2)
+        for (ix in 1..9) for (iy in 1..9) {
+            val px = b.getPixel(b.width * ix / 10, b.height * iy / 10)
+            if (px != first) return false
+        }
+        return true
+    }
+
+    /** 3.7.48: red target ring + white halo at the last click, so the vision model sees where it clicked. */
+    private fun markTap(b: Bitmap, fx: Float, fy: Float) {
+        val c = Canvas(b)
+        val x = fx * b.width
+        val y = fy * b.height
+        val r = (b.width * 0.03f).coerceIn(16f, 64f)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.style = Paint.Style.STROKE
+        p.color = Color.WHITE
+        p.strokeWidth = r * 0.42f
+        c.drawCircle(x, y, r * 1.2f, p)
+        p.color = Color.rgb(255, 45, 45)
+        p.strokeWidth = r * 0.34f
+        c.drawCircle(x, y, r, p)
+        p.style = Paint.Style.FILL
+        c.drawCircle(x, y, r * 0.24f, p)
+    }
+
+    override fun findInput(label: String): Int? = exclusive {
+        val r = js(BrowserScripts.findInput(label)) ?: return@exclusive null
+        r.trim().trim('"').toIntOrNull()
+    }
+
+    // ---- 3.7.43: 下载（3.7.44 改为同步自下载，能拿到真实进度与结果） ----
+
+    override fun download(url: String): String = startDownload(url, null, null)
+
+    override fun lastDownloadName(): String? = lastDownload
+    override fun lastDownloadMessage(): String? = lastDownloadMsg
+    override fun lastDownloadSucceeded(): Boolean = lastDownloadOk
+
+    /** 3.7.46: 关闭浏览器——停止加载并清空当前页面（下次 open 重新加载，Cookie/登录态保留）。 */
+    fun closeSession() {
+        _status.value = Status()
+        main.post {
+            runCatching { view?.stopLoading() }
+            runCatching { view?.loadUrl("about:blank") }
+            runCatching { view?.clearHistory() }
+        }
+    }
+
+    /** Downloads [url] into Download/IRIDIS/downloads and blocks until done. Errors are thrown with a clear reason. */
+    private fun startDownload(url: String, userAgent: String?, preferredName: String?): String {
+        if (url.startsWith("data:", true)) return saveDataUrl(url)
+        if (url.startsWith("blob:", true)) throw IllegalStateException("这是网页临时生成的文件（blob），暂不能直接下载；请让页面提供普通 http 下载链接")
+        val ua = userAgent ?: runCatching { view?.settings?.userAgentString }.getOrNull()
+        val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+        val referer = runCatching { view?.url }.getOrNull()?.takeIf { it.startsWith("http") }
+        val r = IrisDownloads.download(ctx, url, preferredName, ua, cookie, referer)
+        if (r.status == IrisDownloads.Status.DONE) {
+            lastDownload = r.name
+            lastDownloadMsg = r.message
+            lastDownloadOk = true
+            return r.message + "（大小 ${r.done} 字节，已校验）"
+        }
+        lastDownload = r.name.takeIf { it.isNotBlank() }
+        lastDownloadMsg = r.message
+        lastDownloadOk = false
+        throw IllegalStateException(r.message)
+    }
+
+    /** data: URL (small inline files) → file under Download/IRIDIS/downloads. */
+    private fun saveDataUrl(url: String): String {
+        val comma = url.indexOf(',')
+        if (comma < 0) throw IllegalArgumentException("无效的 data URL")
+        val meta = url.substring(5, comma)
+        val payload = url.substring(comma + 1)
+        val bytes = if (meta.contains("base64", true)) android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+            else java.net.URLDecoder.decode(payload, "UTF-8").toByteArray()
+        val ext = when {
+            meta.contains("image/png", true) -> "png"
+            meta.contains("image/jpeg", true) -> "jpg"
+            meta.contains("application/pdf", true) -> "pdf"
+            meta.contains("text/", true) -> "txt"
+            else -> "bin"
+        }
+        val name = "iris_" + System.currentTimeMillis() + "." + ext
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "IRIDIS/downloads")
+        dir.mkdirs()
+        val f = File(dir, name)
+        f.writeBytes(bytes)
+        lastDownload = name
+        lastDownloadMsg = "已保存：Download/IRIDIS/downloads/$name（${bytes.size} 字节）"
+        lastDownloadOk = true
+        return lastDownloadMsg!!
     }
 
     // ---- 2.0.0 浏览器搜索: same WebView, cookies and network checks as the browser tool ----
@@ -191,6 +528,195 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         override fun pause(ms: Long) = this@WebViewBrowser.pause(ms)
     }
 
+    /**
+     * 3.7.40: 用真实 WebView 打开百度识图（graph.baidu.com）上传图片并读取渲染后的识别结果与相似图候选。
+     * 走真实页面 + Cookie + 页面自己的上传逻辑，比直接 POST upload 接口稳定（接口已加 acs-token/风控，常返回 Reject）。
+     * 调用方：ImageSearchTool。失败返回 null（调用方再退回 HTTP 百度/Lens）。
+     */
+    fun reverseImageSearchBaidu(imageBytes: ByteArray, progress: ((String) -> Unit)? = null, budgetMs: Long = 30_000): String? = exclusive {
+        val sharedDir = File(ctx.cacheDir, "shared").apply { mkdirs() }
+        val temp = File(sharedDir, "iris_rev_${System.currentTimeMillis()}.jpg")
+        runCatching { temp.writeBytes(imageBytes) }.getOrNull() ?: return@exclusive null
+        val w = onMain<WebView>(8_000) { v, done -> done(v) }
+        val oldUa = w?.settings?.userAgentString
+        val pcUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+        try {
+            if (w != null) onMain<Unit>(5_000) { v, done -> v.settings.userAgentString = pcUa; done(Unit) }
+            progress?.invoke("正在用应用内浏览器打开百度识图…")
+            runCatching { navigate("https://graph.baidu.com/pcpage/index?tpl_from=pc") }
+            // 等待页面出现 input[type=file]
+            var hasInput = false
+            val inputDeadline = System.currentTimeMillis() + minOf(budgetMs, 20_000)
+            while (System.currentTimeMillis() < inputDeadline) {
+                val n = js("(function(){return document.querySelectorAll('input[type=file]').length})()")?.trim()?.toIntOrNull() ?: 0
+                if (n > 0) { hasInput = true; break }
+                pause(300)
+            }
+            if (!hasInput) return@exclusive null
+            pause(600)
+            pendingUploadPath = temp.absolutePath
+            uploadPicked = false
+            progress?.invoke("正在上传图片到百度识图…")
+            // 3.7.41: 不依赖需要用户手势的 file chooser——直接把 JPEG 字节注入页面 input[type=file]（DataTransfer + change 事件），
+            // 页面自己的上传逻辑会带 Acs-Token 上传并跳转结果页；失败再退回 click() + onShowFileChooser。
+            val b64 = android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP)
+            val inject = jsString(js("""(function(){try{var b64='$b64';var bin=atob(b64);var len=bin.length;var arr=new Uint8Array(len);for(var i=0;i<len;i++)arr[i]=bin.charCodeAt(i);var file=new File([arr],'image.jpg',{type:'image/jpeg'});var list=document.querySelectorAll('input[type=file]');if(!list.length)return 'noinput';var inp=list[0];var dt=new DataTransfer();dt.items.add(file);inp.files=dt.files;try{inp.dispatchEvent(new Event('input',{bubbles:true}));}catch(e){}try{inp.dispatchEvent(new Event('change',{bubbles:true}));}catch(e){}return 'ok:'+(inp.files?inp.files.length:0);}catch(e){return 'err:'+e;}})()""", 20_000))
+            if (!inject.contains("ok")) {
+                js("""(function(){var list=document.querySelectorAll('input[type=file]');if(!list.length)return 'noinput';var i=list[0];try{i.style.display='block';i.style.visibility='visible';i.style.opacity='1';i.style.width='1px';i.style.height='1px';i.removeAttribute('hidden');}catch(e){}try{i.click();}catch(e){return 'err';}return 'ok';})()""")
+                // 等 onShowFileChooser 取走文件
+                for (i in 0 until 20) { if (uploadPicked) break; pause(150) }
+            }
+            progress?.invoke("正在等待百度识图结果…")
+            // 等结果页：URL 变成 /s? 或出现识别块/相似图容器
+            var ready = false
+            val deadline = System.currentTimeMillis() + budgetMs
+            while (System.currentTimeMillis() < deadline) {
+                val raw = js("""(function(){var u=location.href||'';var g=document.querySelector('.graph-guess-word');var s=document.querySelector('.graph-similar,.graph-product-list,.graph-search-result');var b=(document.body&&document.body.innerText||'');return JSON.stringify({u:u,g:g?(g.innerText||''):'',s:!!s,l:b.length,k:b.indexOf('图中可能是')>=0});})()""")
+                val st = runCatching { JSONObject(jsString(raw)) }.getOrNull()
+                if (st != null) {
+                    val u = st.optString("u"); val g = st.optString("g"); val s = st.optBoolean("s")
+                    if (u.contains("/s?") && (g.isNotBlank() || s || st.optBoolean("k"))) { ready = true; break }
+                }
+                pause(500)
+            }
+            if (!ready) pause(1800) else pause(1200)
+            progress?.invoke("正在读取百度识图结果…")
+            val raw = js("""(function(){
+function clean(x){return (x||'').replace(/\s+/g,' ').trim();}
+var rec=clean((document.querySelector('.graph-guess-word')||{}).innerText||'');
+var cards=[],seen={};
+function add(t,h,i){t=clean(t).slice(0,140);i=(i||'').slice(0,300);h=(h||'').slice(0,260);var k=(t||i).slice(0,70);if(!k||seen[k])return;if(!t&&!i)return;seen[k]=1;cards.push({t:t,h:h,i:i});}
+document.querySelectorAll('.graph-similar a,.graph-product-list a,[class*=similar] a,[class*=card] a,[class*=result] a').forEach(function(a){
+  var img=a.querySelector('img');var t=clean(a.innerText||a.getAttribute('title')||'');
+  if(img)t=t||clean(img.getAttribute('alt')||img.getAttribute('title')||'');
+  add(t,a.href||'',img?(img.currentSrc||img.src||''):'');
+});
+document.querySelectorAll('img[alt]').forEach(function(img){var t=clean(img.getAttribute('alt')||'');if(t.length>=3&&t.length<=120)add(t,'',img.currentSrc||img.src||'');});
+var body=clean((document.body&&document.body.innerText)||'').slice(0,4200);
+var links=[];document.querySelectorAll('a[href^="http"]').forEach(function(a){var t=clean(a.innerText||a.getAttribute('title')||'');var h=a.href||'';if(t.length>=2&&t.length<=120&&!/baidu\.com/.test(h)){links.push(t+' — '+h.slice(0,200));}});
+links=links.filter(function(x,i,arr){return arr.indexOf(x)===i;}).slice(0,25);
+return JSON.stringify({u:location.href||'',title:document.title||'',rec:rec,body:body,cards:cards.slice(0,30),links:links});
+})()""")
+            val o = runCatching { JSONObject(jsString(raw)) }.getOrNull() ?: return@exclusive null
+            var rec = o.optString("rec").trim()
+            val body = o.optString("body").trim()
+            if (rec.isBlank()) rec = Regex("图中可能是[^\\n，。]{1,40}").find(body)?.value?.trim().orEmpty()
+            val cards = o.optJSONArray("cards")
+            val links = o.optJSONArray("links")
+            val pageUrl = o.optString("u")
+            val onResult = pageUrl.contains("/s?")
+            // 3.7.46: 只有真正出了识别语/相似卡片，或在结果页（/s?...）上读到内容才算成功；
+            // 上传失败时页面只是普通首页（body 非空），以前会被误当成有结果返回一堆首页文字。
+            val hasData = rec.isNotBlank() || (cards?.length() ?: 0) > 0 || (onResult && ((links?.length() ?: 0) > 0 || body.length > 20))
+            if (!hasData) return@exclusive null
+            val out = StringBuilder("【百度识图】\n")
+            if (rec.isNotBlank()) out.append("识别语：").append(rec).append("\n")
+            if (cards != null && cards.length() > 0) {
+                out.append("相似图/卡片标题候选：\n")
+                var added = 0
+                for (i in 0 until cards.length()) {
+                    val c = cards.optJSONObject(i) ?: continue
+                    val t = c.optString("t").trim(); val h = c.optString("h").trim()
+                    if (t.isBlank() && h.isBlank()) continue
+                    out.append("${++added}. ${t.ifBlank { "（无标题图片）" }}")
+                    if (h.isNotBlank()) out.append(" — $h")
+                    out.append("\n")
+                    if (added >= 8) break
+                }
+            }
+            if (links != null && links.length() > 0) {
+                out.append("相关网页标题：\n")
+                for (i in 0 until minOf(links.length(), 6)) {
+                    val l = links.optString(i).trim()
+                    if (l.isNotBlank()) out.append("- $l\n")
+                }
+            }
+            if (body.isNotBlank()) {
+                // 页面正文里常包含“图中可能是…/相关搜索/相似图片/来源站点”，截取前 1200 字给模型判断
+                out.append("页面可见文字（截取）：\n").append(body.take(600)).append("\n")
+            }
+            out.toString().trim()
+        } catch (t: Throwable) {
+            null
+        } finally {
+            pendingUploadPath = null
+            uploadPicked = false
+            runCatching { temp.delete() }
+            if (w != null && oldUa != null) runCatching { onMain<Unit>(3_000) { v, done -> v.settings.userAgentString = oldUa; done(Unit) } }
+        }
+    }
+
+    /**
+     * 3.7.42: 360 识图（st.so.com，国内直连）真实页面反查：直接注入图片到 input[type=file]，等待结果页并读取文字/候选标题。
+     * 用于补充百度识图（电影/动漫/人物等），失败返回 null。
+     */
+    fun reverseImageSearch360(imageBytes: ByteArray, progress: ((String) -> Unit)? = null): String? = exclusive {
+        val w = onMain<WebView>(8_000) { v, done -> done(v) }
+        val oldUa = w?.settings?.userAgentString
+        val pcUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+        try {
+            if (w != null) onMain<Unit>(5_000) { v, done -> v.settings.userAgentString = pcUa; done(Unit) }
+            progress?.invoke("正在用应用内浏览器打开360识图…")
+            runCatching { navigate("https://st.so.com/") }
+            var hasInput = false
+            for (i in 0 until 45) {
+                val n = js("(function(){return document.querySelectorAll('input[type=file]').length})()")?.trim()?.toIntOrNull() ?: 0
+                if (n > 0) { hasInput = true; break }
+                pause(300)
+            }
+            if (!hasInput) return@exclusive null
+            pause(400)
+            progress?.invoke("正在上传图片到360识图…")
+            val b64 = android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP)
+            val inject = jsString(js("""(function(){try{var b64='$b64';var bin=atob(b64);var len=bin.length;var arr=new Uint8Array(len);for(var i=0;i<len;i++)arr[i]=bin.charCodeAt(i);var file=new File([arr],'image.jpg',{type:'image/jpeg'});var list=document.querySelectorAll('input[type=file]');if(!list.length)return 'noinput';var inp=list[0];var dt=new DataTransfer();dt.items.add(file);inp.files=dt.files;try{inp.dispatchEvent(new Event('input',{bubbles:true}));}catch(e){}try{inp.dispatchEvent(new Event('change',{bubbles:true}));}catch(e){}return 'ok:'+(inp.files?inp.files.length:0);}catch(e){return 'err:'+e;}})()""", 20_000))
+            if (!inject.contains("ok")) return@exclusive null
+            progress?.invoke("正在等待360识图结果…")
+            var ready = false
+            val deadline = System.currentTimeMillis() + 25_000
+            while (System.currentTimeMillis() < deadline) {
+                val raw = js("""(function(){var b=(document.body&&document.body.innerText||'');return JSON.stringify({u:location.href||'',b:b.slice(0,1500)});})()""")
+                val st = runCatching { JSONObject(jsString(raw)) }.getOrNull()
+                if (st != null) {
+                    val u = st.optString("u"); val b = st.optString("b")
+                    if (u.contains("st.so.com/r") && (b.contains("相似图片") || b.contains("图片尺寸"))) { ready = true; break }
+                }
+                pause(500)
+            }
+            if (!ready) pause(1500) else pause(2200)
+            progress?.invoke("正在读取360识图结果…")
+            val raw = js("""(function(){
+function clean(x){return (x||'').replace(/\s+/g,' ').trim();}
+var b=clean((document.body&&document.body.innerText)||'');
+var i=b.indexOf('图片尺寸'); if(i<0)i=b.indexOf('相似图片');
+if(i>0)b=b.slice(i); else b='';
+var titles=[],seen={};
+document.querySelectorAll('img[alt],a[title],a').forEach(function(e){var t=clean(e.getAttribute?e.getAttribute('alt')||e.getAttribute('title')||e.innerText:'');if(t.length>=2&&t.length<=100&&!/^(搜索|360|图片|相似图片|其他尺寸搜索|暂无|反馈|登录)$/.test(t)&&!seen[t]){seen[t]=1;titles.push(t);}});
+return JSON.stringify({u:location.href||'',title:document.title||'',body:b.slice(0,1800),titles:titles.slice(0,25)});
+})()""")
+            val o = runCatching { JSONObject(jsString(raw)) }.getOrNull() ?: return@exclusive null
+            val body = o.optString("body").trim()
+            val titles = o.optJSONArray("titles")
+            val hasData = body.isNotBlank() || (titles?.length() ?: 0) > 0
+            if (!hasData) return@exclusive null
+            val out = StringBuilder("【360识图】\n")
+            val u = o.optString("u"); if (u.isNotBlank()) out.append("结果页：").append(u).append("\n")
+            if (titles != null && titles.length() > 0) {
+                out.append("候选标题：\n"); var added = 0
+                for (i in 0 until titles.length()) {
+                    val t = titles.optString(i).trim()
+                    if (t.isBlank()) continue
+                    out.append("${++added}. $t\n"); if (added >= 8) break
+                }
+            }
+            if (body.isNotBlank()) out.append("页面可见文字（截取）：\n").append(body.take(600)).append("\n")
+            out.toString().trim()
+        } catch (t: Throwable) {
+            null
+        } finally {
+            if (w != null && oldUa != null) runCatching { onMain<Unit>(3_000) { v, done -> v.settings.userAgentString = oldUa; done(Unit) } }
+        }
+    }
+
     /** The page is left on the results, so the 浏览器 page shows what was searched. */
     override fun <T> withSearchPage(block: (SearchPageOps) -> T): T = exclusive { block(searchOps) }
 
@@ -200,7 +726,11 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         Thread.sleep(ms)
     }
 
-    private companion object { const val BUSY_WAIT_S = 90L }
+    private companion object {
+        const val BUSY_WAIT_S = 90L
+        /** 3.7.45: 桌面版 Chrome UA（Windows），内置浏览器默认用它，网站给电脑版页面。 */
+        const val UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    }
 }
 
 /**
@@ -224,50 +754,207 @@ object BrowserNet {
 object BrowserScripts {
     private val json = Json { ignoreUnknownKeys = true }
 
+    // 3.7.49: 穿进 Shadow DOM（B站新版评论区是 <bili-comments> 自定义元素，输入框/发布按钮/评论都在它的 shadowRoot 里，
+    // 普通 document.querySelectorAll 完全看不到——模型「识别不出评论区」的根因）。以下脚本统一用递归 all() 收集全页元素。
     val SNAPSHOT = """
 (function(){
-var SEL='a[href],button,input,textarea,select,[role=button],[role=link],[role=tab],[role=menuitem],[onclick],summary';
+var SEL='a[href],button,input,textarea,select,[role=button],[role=link],[role=tab],[role=menuitem],[role=textbox],[onclick],summary,button[aria-label],[class*="like"],[class*="btn"],[class*="button"],[contenteditable]:not([contenteditable="false"]),[tabindex]';
 var BLOCK=/^(P|DIV|LI|TR|H[1-6]|SECTION|ARTICLE|HEADER|FOOTER|NAV|UL|OL|TABLE|FORM|MAIN|ASIDE|BR|DT|DD|BLOCKQUOTE|PRE)$/;
 var out=[],cur='',n=0;
-document.querySelectorAll('[data-iris]').forEach(function(e){e.removeAttribute('data-iris');});
+function all(root,o){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)all(e.shadowRoot,o);o.push(e);}return o;}
+all(document,[]).forEach(function(e){if(e.hasAttribute&&e.hasAttribute('data-iris'))e.removeAttribute('data-iris');});
 function flush(){var t=cur.replace(/\s+/g,' ').trim();if(t)out.push(t);cur='';}
 function vis(e){return !!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);}
-function label(e){var t=(e.innerText||'').replace(/\s+/g,' ').trim();if(!t)t=e.getAttribute('aria-label')||e.getAttribute('placeholder')||e.getAttribute('title')||e.getAttribute('alt')||e.name||'';if(!t){var i=e.querySelector&&e.querySelector('img[alt]');if(i)t=i.alt;}return t.slice(0,80);}
+function clean(s){return (s||'').replace(/\s+/g,' ').trim();}
+function label(e){var t=clean(e.innerText||'');var x=clean(e.getAttribute('aria-label')||e.getAttribute('title')||'');if(x&&t&&t.indexOf(x)<0&&x.length<=24&&t.length<=40)t=t+' ('+x+')';else if(!t)t=x||clean(e.getAttribute('placeholder')||e.getAttribute('data-placeholder')||e.getAttribute('aria-placeholder')||e.getAttribute('alt')||e.name||'');if(!t){var i=e.querySelector&&e.querySelector('img[alt]');if(i)t=clean(i.alt);}return t.slice(0,80);}
+// 3.7.54: B站等页面同时有「弹幕输入框」和「评论输入框」，评论没有发送按钮、回车提交——在快照里直接标清楚，避免小模型点错弹幕的「发送」。
+function hint(e,l){var s=(l||'');try{var n=e,k=0;while(n&&k++<14){s+=' '+(n.tagName||'')+' '+(n.id||'')+' '+(typeof n.className=='string'?n.className:'');n=n.parentNode||n.host;}}catch(x){}if(s.indexOf('弹幕')>=0||s.toLowerCase().indexOf('danmaku')>=0||s.toLowerCase().indexOf('dm-wrap')>=0)return ' ←弹幕框，不是评论';if(s.indexOf('评论')>=0||s.toLowerCase().indexOf('comment')>=0)return ' ←评论框，输入后按回车提交（没有发送按钮）';return '';}
+function nearDm(e){var r=e.getBoundingClientRect();var best=null,bd=1e18;all(document,[]).forEach(function(x){if(!x.matches)return;if(!x.matches('input,textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox]'))return;if(!vis(x))return;var q=x.getBoundingClientRect();if(q.width>700||q.height>300)return;var h=clean((x.getAttribute('placeholder')||'')+' '+(x.getAttribute('data-placeholder')||'')+' '+(x.getAttribute('aria-label')||'')+' '+(typeof x.className=='string'?x.className:''));var isDm=h.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h);var dx=Math.max(0,Math.max(q.left-r.right,r.left-q.right));var dy=Math.max(0,Math.max(q.top-r.bottom,r.top-q.bottom));var d=dx*dx+dy*dy-(isDm?1e9:0);if(d<bd){bd=d;best=x;}});if(!best)return false;var h2=clean((best.getAttribute('placeholder')||'')+' '+(best.getAttribute('data-placeholder')||'')+' '+(best.getAttribute('aria-label')||'')+' '+(typeof best.className=='string'?best.className:''));return h2.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h2);}
 function desc(e){var tag=e.tagName.toLowerCase();
- if(tag=='input'){var ty=(e.type||'text').toLowerCase();if(ty=='hidden')return null;var v=(ty=='password')?(e.value?'***':''):(e.value||'');if(ty=='checkbox'||ty=='radio')v=e.checked?'checked':'unchecked';return 'input:'+ty+' "'+label(e)+'"'+(v?' = '+v.slice(0,60):'');}
- if(tag=='textarea')return 'textarea "'+label(e)+'"'+(e.value?' = '+e.value.slice(0,60):'');
+ if(tag=='input'){var ty=(e.type||'text').toLowerCase();if(ty=='hidden')return null;var v=(ty=='password')?(e.value?'***':''):(e.value||'');if(ty=='checkbox'||ty=='radio')v=e.checked?'checked':'unchecked';var lb=label(e);return 'input:'+ty+' "'+lb+'"'+(v?' = '+v.slice(0,60):'')+hint(e,lb);}
+ if(tag=='textarea'){var lb=label(e);return 'textarea "'+lb+'"'+(e.value?' = '+e.value.slice(0,60):'')+hint(e,lb);}
+ if(e.isContentEditable||e.getAttribute('role')=='textbox'){var rv=clean(e.innerText||'');var lb=label(e);return 'input:rich "'+lb+'"'+(rv?' = '+rv.slice(0,60):'')+hint(e,lb);}
  if(tag=='select'){var o=e.options[e.selectedIndex];return 'select "'+label(e).slice(0,30)+'" = '+(o?o.text:'');}
- if(tag=='a')return 'link "'+label(e)+'"';
- return 'button "'+label(e)+'"';}
+ if(tag=='a'){var l=label(e);return l?'link "'+l+'"':null;}
+ var l2=label(e);
+ if(l2&&/^(发送|发布|提交|发表)$/.test(l2)&&nearDm(e))l2=l2+'（发弹幕，不是评论）';
+ return l2?'button "'+l2+'"':null;}
 function walk(node){for(var c=node.firstChild;c;c=c.nextSibling){
  if(c.nodeType==3){cur+=' '+c.textContent;continue;}
  if(c.nodeType!=1)continue;
- var tag=c.tagName;if(/^(SCRIPT|STYLE|NOSCRIPT|SVG|TEMPLATE|IFRAME|CANVAS)$/.test(tag))continue;
+ var tag=c.tagName;if(/^(SCRIPT|STYLE|NOSCRIPT|SVG|TEMPLATE|IFRAME|CANVAS|SLOT)$/.test(tag))continue;
  if(!vis(c))continue;
- if(c.matches(SEL)){var d=desc(c);if(d){flush();n++;c.setAttribute('data-iris',n);out.push('['+n+'] '+d);}continue;}
- var b=BLOCK.test(tag);if(b)flush();walk(c);if(b)flush();}}
+ if(c.matches(SEL)){var d=desc(c);if(d){flush();n++;c.setAttribute('data-iris',n);out.push('['+n+'] '+d);}if(c.shadowRoot){flush();walk(c.shadowRoot);flush();}continue;}
+ var b=BLOCK.test(tag);if(b)flush();walk(c);
+ if(c.shadowRoot){flush();walk(c.shadowRoot);flush();}
+ if(b)flush();}}
 if(document.body)walk(document.body);flush();
 return JSON.stringify({title:document.title||'',url:location.href,lines:out.slice(0,1500)});
 })()
 """.trimIndent()
 
     fun click(id: Int) = """
-(function(){var e=document.querySelector('[data-iris="$id"]');if(!e)return 'missing';
-e.scrollIntoView({block:'center'});if(e.tagName=='A'&&e.target)e.removeAttribute('target');e.click();return 'ok';})()
+(function(){
+function all(root,o){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)all(e.shadowRoot,o);o.push(e);}return o;}
+var e=null,a=all(document,[]);
+for(var i=0;i<a.length;i++){if(a[i].getAttribute('data-iris')==('$id')){e=a[i];break;}}
+if(!e)return 'missing';
+try{e.scrollIntoView({block:'center'});}catch(x){}
+var r=e.getBoundingClientRect();var vw=window.innerWidth||1,vh=window.innerHeight||1;
+var res='ok:'+Math.max(0,Math.min(1000,Math.round((r.left+r.width/2)/vw*1000)))+':'+Math.max(0,Math.min(1000,Math.round((r.top+r.height/2)/vh*1000)));
+if(e.tagName=='A'){if(e.target)e.removeAttribute('target');e.click();return res;}
+var o={bubbles:true,cancelable:true,composed:true,view:window,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0};
+try{e.dispatchEvent(new PointerEvent('pointerdown',o));}catch(x){}
+try{e.dispatchEvent(new MouseEvent('mousedown',o));}catch(x){}
+try{e.dispatchEvent(new PointerEvent('pointerup',o));}catch(x){}
+try{e.dispatchEvent(new MouseEvent('mouseup',o));}catch(x){}
+// 3.7.49: 只发一次 click（之前再 dispatchEvent(MouseEvent click) + e.click() 会触发两次——
+// 点赞这类 toggle 按钮被点两次等于没点）
+try{e.click();}catch(x){}
+return res;})()
 """.trimIndent()
 
     fun type(id: Int, text: String, submit: Boolean): String {
         val lit = kotlinx.serialization.json.JsonPrimitive(text).toString()
         return """
-(function(){var e=document.querySelector('[data-iris="$id"]');if(!e)return 'missing';
-e.focus();var t=$lit;var p=Object.getPrototypeOf(e);var d=Object.getOwnPropertyDescriptor(p,'value');
-if(d&&d.set)d.set.call(e,t);else e.value=t;
-e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));
-if($submit){var o={key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true};e.dispatchEvent(new KeyboardEvent('keydown',o));e.dispatchEvent(new KeyboardEvent('keyup',o));
-if(e.form){if(e.form.requestSubmit)e.form.requestSubmit();else e.form.submit();}}
+(function(){
+function all(root,o){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)all(e.shadowRoot,o);o.push(e);}return o;}
+var e=null,a=all(document,[]);
+for(var i=0;i<a.length;i++){if(a[i].getAttribute('data-iris')==('$id')){e=a[i];break;}}
+if(!e)return 'missing';
+var t=$lit;
+try{e.focus();}catch(x){}
+if(e.isContentEditable||e.getAttribute('role')=='textbox'){
+  try{var s=window.getSelection();var rg=document.createRange();rg.selectNodeContents(e);s.removeAllRanges();s.addRange(rg);}catch(x){}
+  var ok=false;
+  try{ok=document.execCommand('insertText',false,t);}catch(x){}
+  if(!ok||((e.innerText||'').trim().length==0&&t.length>0)){
+    e.textContent=t;
+    try{e.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true,inputType:'insertText',data:t}));}catch(x){e.dispatchEvent(new Event('input',{bubbles:true,composed:true}));}
+  }
+}else{
+  var p=Object.getPrototypeOf(e);var d=Object.getOwnPropertyDescriptor(p,'value');
+  if(d&&d.set)d.set.call(e,t);else e.value=t;
+  e.dispatchEvent(new Event('input',{bubbles:true,composed:true}));e.dispatchEvent(new Event('change',{bubbles:true,composed:true}));
+}
+window.__irisLastType=('$id');
+if($submit){
+  // 3.7.54: 按真实键盘的回车发送（keydown/keypress/keyup，并补上 keyCode=13——有些组件只认 keyCode/which）。
+  var mk=function(ty){var ev=new KeyboardEvent(ty,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true});try{Object.defineProperty(ev,'keyCode',{get:function(){return 13;}});Object.defineProperty(ev,'which',{get:function(){return 13;}});Object.defineProperty(ev,'charCode',{get:function(){return 13;}});}catch(x){}return ev;};
+  var kd=mk('keydown');e.dispatchEvent(kd);
+  if(!kd.defaultPrevented)e.dispatchEvent(mk('keypress'));
+  e.dispatchEvent(mk('keyup'));
+  if(e.form){if(e.form.requestSubmit)e.form.requestSubmit();else e.form.submit();}
+}
 return 'ok';})()
 """.trimIndent()
     }
+
+    /** 3.7.54: 在当前焦点/上一次输入的框上按键（默认 Enter）——B站评论输入后按回车提交。 */
+    fun press(key: String) = """
+(function(){
+var k=${jsStr(key)};var map={Enter:13,Escape:27,Tab:9,Backspace:8,Space:32,ArrowDown:40,ArrowUp:38};var kc=map[k]||(k.length==1?k.toUpperCase().charCodeAt(0):0);
+function all(root,o){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)all(e.shadowRoot,o);o.push(e);}return o;}
+var el=null;try{var ae=document.activeElement;while(ae&&ae.shadowRoot&&ae.shadowRoot.activeElement)ae=ae.shadowRoot.activeElement;if(ae&&ae!==document.body&&ae!==document.documentElement)el=ae;}catch(x){}
+if(!el&&window.__irisLastType){var a=all(document,[]);for(var i=0;i<a.length;i++){if(a[i].getAttribute&&a[i].getAttribute('data-iris')==(''+window.__irisLastType)){el=a[i];break;}}}
+if(!el)return 'noinput';
+try{el.focus&&el.focus();}catch(x){}
+var mk=function(ty){var ev=new KeyboardEvent(ty,{key:k,code:k,keyCode:kc,which:kc,bubbles:true,cancelable:true,composed:true});try{Object.defineProperty(ev,'keyCode',{get:function(){return kc;}});Object.defineProperty(ev,'which',{get:function(){return kc;}});Object.defineProperty(ev,'charCode',{get:function(){return kc;}});}catch(x){}return ev;};
+var kd=mk('keydown');el.dispatchEvent(kd);if(kd.defaultPrevented===false)el.dispatchEvent(mk('keypress'));el.dispatchEvent(mk('keyup'));
+if(k=='Enter'&&el.tagName=='INPUT'&&el.form){if(el.form.requestSubmit)el.form.requestSubmit();else el.form.submit();}
+return 'ok';})()
+""".trimIndent()
+
+    private fun jsStr(s: String): String = kotlinx.serialization.json.JsonPrimitive(s).toString()
+
+    /** 3.7.46: finds the smallest visible element whose label matches [text] and clicks it. 3.7.49: 含 Shadow DOM，且有纯文字兜底。 */
+    fun clickText(text: String) = """
+(function(){
+var q=${jsStr(text)}.toLowerCase();
+var SEL='a[href],button,[role=button],[role=link],[role=tab],[role=menuitem],[role=textbox],[onclick],[aria-label],[title],[class*="like"],[class*="btn"],[class*="button"],[class*="coin"],[class*="share"],[class*="fav"],[tabindex]';
+function clean(s){return (s||'').replace(/\s+/g,' ').trim();}
+function vis(e){return !!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);}
+function all(root,o){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)all(e.shadowRoot,o);o.push(e);}return o;}
+function lab(e){var t=clean(e.innerText||'');var x=clean((e.getAttribute('aria-label')||'')+' '+(e.getAttribute('title')||''));if(x&&t.toLowerCase().indexOf(x.toLowerCase())<0)t=(t?t+' ':'')+x;if(!t){var i=e.querySelector&&e.querySelector('img[alt]');if(i)t=clean(i.alt);}return t;}
+var els=all(document,[]);
+var best=null,bestScore=1e18;var blocked=false;
+function nearDm(e){var r=e.getBoundingClientRect();var b=null,bd=1e18;all(document,[]).forEach(function(x){if(!x.matches)return;if(!x.matches('input,textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox]'))return;if(!vis(x))return;var qq=x.getBoundingClientRect();if(qq.width>700||qq.height>300)return;var h=clean((x.getAttribute('placeholder')||'')+' '+(x.getAttribute('data-placeholder')||'')+' '+(x.getAttribute('aria-label')||'')+' '+(typeof x.className=='string'?x.className:''));var isDm=h.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h);var dx=Math.max(0,Math.max(qq.left-r.right,r.left-qq.right));var dy=Math.max(0,Math.max(qq.top-r.bottom,r.top-qq.bottom));var d=dx*dx+dy*dy-(isDm?1e9:0);if(d<bd){bd=d;b=x;}});if(!b)return false;var h2=clean((b.getAttribute('placeholder')||'')+' '+(b.getAttribute('data-placeholder')||'')+' '+(b.getAttribute('aria-label')||'')+' '+(typeof b.className=='string'?b.className:''));return h2.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h2);}
+function isCommentPage(){var has=false;all(document,[]).forEach(function(x){if(!x.matches)return;if(!vis(x))return;if(!x.matches('textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox],input'))return;var s=clean((x.getAttribute('placeholder')||'')+' '+(x.getAttribute('data-placeholder')||'')+' '+(x.getAttribute('aria-label')||'')+' '+(x.getAttribute('aria-placeholder')||''));var c=x.className&&typeof x.className=='string'?x.className:'';var tag=x.tagName||'';if(s.indexOf('评论')>=0||/comment/i.test(c)||/COMMENT/i.test(tag))has=true;});return has;}
+var commentPage=isCommentPage();
+function badSend(e,l){return commentPage&&/^(发送|发布|提交|发表)$/.test(clean(l))&&nearDm(e);}
+els.forEach(function(e){
+  if(!vis(e))return;
+  var l=lab(e);if(!l)return;
+  var ll=l.toLowerCase();
+  if(ll.indexOf(q)<0)return;
+  if(l.length>q.length+24)return;
+  if(badSend(e,l)){blocked=true;return;}
+  var r=e.getBoundingClientRect();var area=r.width*r.height;
+  if(area<=0||area>300000)return;
+  var score=(ll===q?0:500)+l.length*10+area/10000;
+  if(score<bestScore){bestScore=score;best=e;}
+});
+if(!best){
+  els.forEach(function(e){
+    if(!vis(e))return;
+    var t=clean(e.innerText||'');if(!t)return;
+    var tl=t.toLowerCase();
+    if(tl!==q&&tl.indexOf(q)!==0)return;
+    if(t.length>q.length+12)return;
+    if(badSend(e,t)){blocked=true;return;}
+    var r=e.getBoundingClientRect();var area=r.width*r.height;
+    if(area<=0||area>120000)return;
+    var score=(tl===q?0:300)+t.length*10+area/10000;
+    if(score<bestScore){bestScore=score;best=e;}
+  });
+}
+if(!best){if(blocked)return 'blocked';return 'missing';}
+var wrap=best.closest&&best.closest('a[href],button');if(wrap)best=wrap;
+try{best.scrollIntoView({block:'center'});}catch(e){}
+var r=best.getBoundingClientRect();var x=r.left+r.width/2,y=r.top+r.height/2;
+var vw=window.innerWidth||1,vh=window.innerHeight||1;
+var res='ok:'+Math.max(0,Math.min(1000,Math.round(x/vw*1000)))+':'+Math.max(0,Math.min(1000,Math.round(y/vh*1000)));
+var o={bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0};
+if(best.tagName=='A'){try{best.removeAttribute('target');}catch(e){} best.click();return res;}
+try{best.dispatchEvent(new PointerEvent('pointerdown',o));}catch(e){}
+try{best.dispatchEvent(new MouseEvent('mousedown',o));}catch(e){}
+try{best.dispatchEvent(new PointerEvent('pointerup',o));}catch(e){}
+try{best.dispatchEvent(new MouseEvent('mouseup',o));}catch(e){}
+// 3.7.49: 只发一次 click（两次会把点赞/关注这种 toggle 抵消掉）
+try{best.click();}catch(e){}
+return res;})()
+""".trimIndent()
+
+    /** 3.7.46: scrolls one viewport (down/up/top/bottom). */
+    fun scroll(direction: String) = """
+(function(){var d=${jsStr(direction)}.toLowerCase();var h=window.innerHeight||800;
+if(d=='up')window.scrollBy(0,-h);else if(d=='top')window.scrollTo(0,0);else if(d=='bottom')window.scrollTo(0,document.body.scrollHeight);else window.scrollBy(0,h);
+return 'ok';})()
+""".trimIndent()
+
+    /** 3.7.46: finds an input/textarea by its placeholder/label/aria-label and returns its element id. 3.7.49: 含 Shadow DOM 与富文本评论框。 */
+    fun findInput(label: String) = """
+(function(){
+var q=${jsStr(label)}.toLowerCase();
+function clean(s){return (s||'').replace(/\s+/g,' ').trim();}
+function vis(e){return !!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);}
+function all(root,o){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)all(e.shadowRoot,o);o.push(e);}return o;}
+var els=all(document,[]);
+var best=null,bs=1e18;
+els.forEach(function(e){
+  if(!e.matches)return;
+  if(!e.matches('input,textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox]'))return;
+  if(!vis(e))return;var ty=(e.type||'text').toLowerCase();if(ty=='hidden'||ty=='checkbox'||ty=='radio'||ty=='file')return;
+  var l=clean(e.getAttribute('placeholder')||e.getAttribute('data-placeholder')||e.getAttribute('aria-placeholder')||e.getAttribute('aria-label')||e.getAttribute('name')||e.getAttribute('title')||'');
+  if(!l){var lb=e.closest&&e.closest('label');if(lb)l=clean(lb.innerText||'');}
+  if(!l||l.toLowerCase().indexOf(q)<0)return;
+  var r=e.getBoundingClientRect();var s=l.length*10+r.width*r.height/10000;
+  if(s<bs){bs=s;best=e;}
+});
+if(!best)return '';
+var n=0;els.forEach(function(x){var v=parseInt(x.getAttribute&&x.getAttribute('data-iris'),10);if(v>n)n=v;});
+n++;best.setAttribute('data-iris',n+'');return n+'';})()
+""".trimIndent()
 
     /** evaluateJavascript hands back a JSON string literal holding our JSON object. */
     fun parseSnapshot(raw: String): PageSnapshot? = runCatching {
