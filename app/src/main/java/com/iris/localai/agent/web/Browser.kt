@@ -53,7 +53,7 @@ object BrowserTool : AgentTool {
     override val name = "browser"
     override val label = "浏览器调用"
     override val description = "让智能体直接操控内置浏览器：打开网页、点击（按元素编号 id、按文字如 点赞、或带视觉的模型按截图坐标 x+y 点击图片/图标）、输入、滚动、返回、看图、下载文件（支持 JavaScript 和登录）。普通查资料请用网页搜索，不需要它。"
-    override val promptLine = "browser(action: open|read|click|type|press|scroll|back|shot|download, url?, id?, text?, x?, y?, submit?, key?): drive the in-app browser; read lists clickable elements (including comment boxes / buttons inside dynamic sections, shown as input:rich; inputs are tagged ←评论框 or ←弹幕框, buttons tagged （发弹幕，不是评论）); click takes id OR text (label like 点赞) OR x+y (0-1000 relative screenshot coords — click images/icons/cards); type(id=…, text=…, submit?: bool) fills input:rich/textarea boxes — id 只填纯数字（如 44，不要写 [44]）；发 B站评论最稳的做法：先 read 找标着「←评论框」的输入框（placeholder 常是「天青色等烟雨，评论区在等你」），然后一步 browser(action=type, id=评论框编号, text=评论内容, submit=true)：工具会自动在评论区找「发布」按钮点击（找不到会自动往下滚再找，仍找不到就按 Ctrl+Enter/回车），结果末尾的 [提交结果] 会写明是否点到、输入框是否已清空；提交后看最新截图/快照确认输入框已空并且评论列表里出现了你发的评论，没出现就 scroll(direction=down) 后 read 找「发布」点 click(text=发布) 或按截图坐标 click(x,y) 点蓝色「发布」按钮，直到真的发出去；NEVER click the 发送 button at the top of the page (that sends 弹幕, not a comment); press(key=Enter) presses Enter on the focused/last typed box (自动优先点旁边的发布/提交按钮，找不到才回车); scroll(direction: down|up|top|bottom); shot = look at the page again; with a vision model every action returns a screenshot (red ring = where you clicked; grid lines mark 250/500/750); when looking for a video/article, prefer links tagged [视频] (href has /video/BV…) and avoid cards tagged [活动/广告/推广，不是视频] or 直播 — if you land on an activity/ad page by mistake, call browser(action=back) and pick a real [视频] link instead of asking the user; download waits until finished and reports the real size or failure — only say 下载完成 when the tool says so; when the user already gave a URL, open that exact URL with browser(action=open, url=…) instead of searching, and on search results click the matching link (browser(action=click, id=…)) instead of answering from snippets; to download a repo APK, open the repo page, click Releases, then in the Assets list click the blue .apk filename link (or browser download that link) — do NOT click the version/release heading and never ask the user where the download button is; if the snapshot has no .apk link yet, read or scroll and read again; on a GitHub repo homepage use the right-side Releases / latest-version link shown in 【重点链接】 (never click a made-up name like IRIDIS.apk); only report success after the download tool confirms it; in-site search (e.g. the Bilibili homepage search box): use browser(action=type, id=搜索框编号, text=关键词, submit=true) (or type then press Enter) — the tool actually submits the search and waits for the results page; confirm the page title/URL changed to search results with video results before saying 搜到了, if it is still the homepage just retry submitting instead of claiming results appeared"
+    override val promptLine = "browser(action: open|read|click|type|press|scroll|back|shot|download, url?, id?, text?, x?, y?, submit?, key?): drive the in-app browser; read lists clickable elements (including comment boxes / buttons inside dynamic sections, shown as input:rich; inputs are tagged ←评论框 or ←弹幕框, buttons tagged （发弹幕，不是评论）); click takes id OR text (label like 点赞) OR x+y (0-1000 relative screenshot coords — click images/icons/cards); type(id=…, text=…, submit?: bool) fills input:rich/textarea boxes — id 只填纯数字（如 44，不要写 [44]）；评论内容必须逐字照用户要求：用户说「评论三个狗头」= 发一条评论，内容为 [doge][doge][doge]（B站狗头表情代码是 [doge]，三个狗头就是三个 [doge] 连写；不要换成「哈哈/笑哭」，也不要拆成三条评论）；用户让评论其他文字就原样照抄、不要改写；发 B站评论最稳的做法：先 read 找标着「←评论框」的输入框（placeholder 常是「天青色等烟雨，评论区在等你」），然后一步 browser(action=type, id=评论框编号, text=评论内容, submit=true)：工具会自动在评论区找「发布」按钮点击（找不到会自动往下滚再找，仍找不到就按 Ctrl+Enter/回车），结果末尾的 [提交结果] 会写明是否点到、输入框是否已清空；提交后看最新截图/快照确认输入框已空并且评论列表里出现了你发的评论，没出现就 scroll(direction=down) 后 read 找「发布」点 click(text=发布) 或按截图坐标 click(x,y) 点蓝色「发布」按钮，直到真的发出去；NEVER click the 发送 button at the top of the page (that sends 弹幕, not a comment); press(key=Enter) presses Enter on the focused/last typed box (自动优先点旁边的发布/提交按钮，找不到才回车); scroll(direction: down|up|top|bottom); shot = look at the page again; with a vision model every action returns a screenshot (red ring = where you clicked; grid lines mark 250/500/750); when looking for a video/article, prefer links tagged [视频] (href has /video/BV…) and avoid cards tagged [活动/广告/推广，不是视频] or 直播 — if you land on an activity/ad page by mistake, call browser(action=back) and pick a real [视频] link instead of asking the user; download waits until finished and reports the real size or failure — only say 下载完成 when the tool says so; when the user already gave a URL, open that exact URL with browser(action=open, url=…) instead of searching, and on search results click the matching link (browser(action=click, id=…)) instead of answering from snippets; to download a repo APK, open the repo page, click Releases, then in the Assets list click the blue .apk filename link (or browser download that link) — do NOT click the version/release heading and never ask the user where the download button is; if the snapshot has no .apk link yet, read or scroll and read again; on a GitHub repo homepage use the right-side Releases / latest-version link shown in 【重点链接】 (never click a made-up name like IRIDIS.apk); only report success after the download tool confirms it; in-site search (e.g. the Bilibili homepage search box): use browser(action=type, id=搜索框编号, text=关键词, submit=true) (or type then press Enter) — the tool actually submits the search and waits for the results page; confirm the page title/URL changed to search results with video results before saying 搜到了, if it is still the homepage just retry submitting instead of claiming results appeared"
     override val risk = ToolRisk.NETWORK
     // 3.7.43: no longer gated by 联网搜索 — on by default, allowed without asking, so the agent can
     // freely navigate/click/type/download. The user can watch it from the notification or the launcher shortcut.
@@ -159,7 +159,7 @@ object BrowserTool : AgentTool {
                 return ToolResult(false, "Error: 没找到要点击的元素（$what）$hint$commentHint。本次点击没有成功——不要对用户说已点赞/已评论/已完成。", "找不到元素", visionImages = listOfNotNull(shot))
             }
             "type", "fill", "input" -> {
-                val text = Args.str(args, "text", "value", "content", "query") ?: throw IllegalArgumentException("缺少参数 text")
+                var text = Args.str(args, "text", "value", "content", "query") ?: throw IllegalArgumentException("缺少参数 text")
                 val submit = Args.bool(args, "submit", "enter") ?: false
                 val lbl = Args.str(args, "label", "name", "placeholder")?.takeIf { it.isNotBlank() }
                 val auto = if (id == null && lbl == null) {
@@ -175,6 +175,14 @@ object BrowserTool : AgentTool {
                     )
                     auto != null -> auto
                     else -> throw IllegalArgumentException("type 需要 id（输入框编号，纯数字如 44，不要写 [44]）或 label（输入框提示文字，如 评论）")
+                }
+                // 3.7.64: 小模型把用户的「评论三个狗头」擅自换成「哈哈」发出去。评论框若用户明确要求狗头，
+                // 模型却写成别的词，就按用户原意改成 B站狗头表情代码 [doge]（「三个狗头」= 一条评论 [doge][doge][doge]）。
+                val isCommentBox = auto != null || box == b.findInput("评论")
+                val fixedComment = BrowserText.fixCommentText(env.userText, text, isCommentBox)
+                if (fixedComment != text) {
+                    android.util.Log.i("IrisAgent", "comment text fixed by user request: \"${text.take(60)}\" -> \"${fixedComment.take(60)}\"")
+                    text = fixedComment
                 }
                 b.type(box, text, submit)
                     ?: return ToolResult(false, "Error: 没找到输入框 [$box]（页面可能变了）；先 browser(action=read) 重新看元素编号再输入。没有输入成功，不要对用户说已写好。", "找不到输入框 [$box]")
@@ -269,6 +277,28 @@ object BrowserText {
     fun isSearchResidual(url: String): Boolean {
         val u = url.lowercase()
         return (u.contains("bing.com/search") || u.contains("google.com/search") || u.contains("google.com.hk/search")) && !u.contains("search.bilibili.com")
+    }
+
+    /** 3.7.64: 保住用户要发的评论内容——「评论三个狗头」必须是 [doge][doge][doge]，不能被模型改成「哈哈」。 */
+    fun fixCommentText(userText: String, text: String, isCommentBox: Boolean): String {
+        if (!isCommentBox) return text
+        if (!userText.contains("评论")) return text
+        val wantsDoge = userText.contains("狗头") || userText.contains("doge", ignoreCase = true) || userText.contains("🐶")
+        if (!wantsDoge) return text
+        val n = when {
+            Regex("(三个|三条|三只|三次|3个|3条|3只|3次)").containsMatchIn(userText) -> 3
+            Regex("(两个|两条|两只|两次|2个|2条|2只|2次)").containsMatchIn(userText) -> 2
+            else -> 1
+        }
+        val doge = Regex("\\[doge\\]", RegexOption.IGNORE_CASE)
+        var t = text.trim()
+        if (!doge.containsMatchIn(t)) {
+            t = t.replace("狗头", "[doge]").replace("🐶", "[doge]")
+            if (!doge.containsMatchIn(t)) t = "[doge]".repeat(n)
+        }
+        val cnt = doge.findAll(t).count()
+        if (cnt in 1 until n && doge.replace(t, "").isBlank()) t = "[doge]".repeat(n)
+        return t
     }
 
     fun normalizeUrl(raw: String): String {
