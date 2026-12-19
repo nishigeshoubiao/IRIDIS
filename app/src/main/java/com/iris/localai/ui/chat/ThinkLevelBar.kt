@@ -194,12 +194,18 @@ internal fun LevelPill(
                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                         if (open) {
                             if (!moved && (abs(ch.position.x - down.position.x) > slopPx || abs(ch.position.y - down.position.y) > slopPx)) moved = true
-                            if (moved && geo.glassLeftPx > 0f) {
-                                val winX = geo.pillLeftPx + ch.position.x
-                                val i = levelAtBar(winX - geo.glassLeftPx, segPx, count)
-                            } else if (moved) {
-                                val i = ThinkLevelBar.indexAt(ch.position.x, segPx, labelsNow.size)
-                                if (i != sel) { sel = i; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                            if (moved) {
+                                // 3.7.67: 之前 geo.glassLeftPx > 0 的分支只算了 i 却没赋给 sel，档位条永远停在初始档，按住滑不动。
+                                val i = if (geo.glassLeftPx > 0f) {
+                                    val winX = geo.pillLeftPx + ch.position.x
+                                    levelAtBar(winX - geo.glassLeftPx, segPx, count)
+                                } else {
+                                    ThinkLevelBar.indexAt(ch.position.x, segPx, labelsNow.size)
+                                }
+                                if (i != sel) {
+                                    sel = i
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
                             }
                         }
                         if (!ch.pressed) break

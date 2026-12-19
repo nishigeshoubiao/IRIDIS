@@ -21,6 +21,10 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.67：长按「观看」弹出的档位条按住滑不动——算出档位后忘了更新 sel，永远停在初始档。
+        Release("3.7.67", listOf(
+            b("修复长按「观看」/「思考」弹出的玻璃档位条按住滑动不切换档位的问题：现在滑到哪一格就高亮哪一格并震动反馈，松手生效（小窗观看 / 全屏观看 / 关闭浏览器都能正常滑选）。"),
+        )),
         // 3.7.66：模型误点 B站顶部「投稿」进了创作中心上传页；member.bilibili.com 被登录正则当成登录页，反复提示扫码并停掉浏览器。
         Release("3.7.66", listOf(
             b("修复登录页误判：member.bilibili.com（B站创作中心）不再被当成登录页，不会再在投稿页错误提示「需要登录，请扫码」并暂停浏览器。"),
