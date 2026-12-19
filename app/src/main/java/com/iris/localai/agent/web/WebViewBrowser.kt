@@ -298,6 +298,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         // 3.7.57: 不再只靠回车（B站新版评论区回车不提交）——先等输入后的按钮渲染出来，再点旁边的「发布」按钮；
         // 没清空就往下滚一屏重试（用户反馈往下滑「发布」才出现），最后把真实结果告诉模型，避免它瞎猜。
         pause(430)
+        // 3.7.65: 先确保焦点真的还在评论框（B站评论框失焦会收起工具栏，「发布」按钮不在 DOM/不可见，回车也不会提交）。
+        if (jsString(js(BrowserScripts.focusLastInput())) == "ok") pause(280)
         var sub = jsString(js(BrowserScripts.submitLast()))
         if (sub.startsWith("search:")) {
             submitNote = "已提交搜索：" + sub.removePrefix("search:")
@@ -309,7 +311,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         var present = jsString(js(BrowserScripts.typeStillPresent()))
         if (present == "yes" && sub != "noinput") {
             js(BrowserScripts.scroll("down"))
-            pause(650)
+            pause(500)
+            if (jsString(js(BrowserScripts.focusLastInput())) == "ok") pause(280)
             val sub2 = jsString(js(BrowserScripts.submitLast()))
             if (sub2.startsWith("clicked") || sub2 == "enter") sub = sub2
             pause(1100)
@@ -382,6 +385,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         lastTap = null
         val t = System.currentTimeMillis()
         val k = key.ifBlank { "Enter" }
+        // 3.7.65: 用户反馈「点回车的时候并没有在输入」——回车前把焦点放回上次输入的框，等 B站评论框展开出「发布」按钮再提交。
+        if (k.equals("Enter", true) && jsString(js(BrowserScripts.focusLastInput())) == "ok") pause(320)
         val r = jsString(js(BrowserScripts.press(k)))
         if (r.startsWith("search:")) {
             submitNote = "已提交搜索：" + r.removePrefix("search:")
@@ -1084,13 +1089,41 @@ t=(t||'').replace(/\s+/g,' ').trim();
 return t.length?'yes':'no';})()
 """.trimIndent()
 
+    /** 3.7.65: 把焦点放回上一次 type 的输入框（B站评论框得到 focus 才会展开底部工具栏并渲染「发布」按钮）。 */
+    fun focusLastInput() = """
+(function(){
+function findLast(){
+  var el=window.__irisLastEl||null;
+  if(el&&el.isConnected)return el;
+  if(window.__irisLastType){
+    var a=[];(function all(root){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)all(e.shadowRoot);a.push(e);}})(document);
+    for(var i=0;i<a.length;i++){if(a[i].getAttribute&&a[i].getAttribute('data-iris')==(''+window.__irisLastType)){window.__irisLastEl=a[i];return a[i];}}
+  }
+  return null;
+}
+var el=findLast();if(!el)return 'noinput';
+try{el.scrollIntoView({block:'center'});}catch(x){}
+try{if(el.tagName!='INPUT'&&el.tagName!='TEXTAREA')el.click();}catch(x){}
+try{el.focus();}catch(x){}
+try{
+  if(el.isContentEditable||el.getAttribute('role')=='textbox'){
+    var s=window.getSelection();var rg=document.createRange();rg.selectNodeContents(el);rg.collapse(false);s.removeAllRanges();s.addRange(rg);
+  }
+}catch(x){}
+try{el.dispatchEvent(new FocusEvent('focus',{bubbles:true}));}catch(x){}
+try{el.dispatchEvent(new FocusEvent('focusin',{bubbles:true}));}catch(x){}
+return 'ok';})()
+""".trimIndent()
+
     /** 3.7.54: 在当前焦点/上一次输入的框上按键（默认 Enter）——B站评论输入后回车提交。3.7.57: Enter 先点旁边的发布按钮。 */
     fun press(key: String) = """
 (function(){
 $SUBMIT_JS
 var k=${jsStr(key)};var map={Enter:13,Escape:27,Tab:9,Backspace:8,Space:32,ArrowDown:40,ArrowUp:38};var kc=map[k]||(k.length==1?k.toUpperCase().charCodeAt(0):0);
-var el=null;try{var ae=document.activeElement;while(ae&&ae.shadowRoot&&ae.shadowRoot.activeElement)ae=ae.shadowRoot.activeElement;if(ae&&ae!==document.body&&ae!==document.documentElement)el=ae;}catch(x){}
-if(!el&&window.__irisLastEl&&window.__irisLastEl.isConnected)el=window.__irisLastEl;
+function __irisEditable(x){try{if(!x)return false;var tg=(x.tagName||'').toLowerCase();if(tg=='input'||tg=='textarea')return true;if(x.isContentEditable)return true;var r=x.getAttribute&&x.getAttribute('role');return r=='textbox';}catch(e){return false;}}
+var el=null;try{var ae=document.activeElement;while(ae&&ae.shadowRoot&&ae.shadowRoot.activeElement)ae=ae.shadowRoot.activeElement;if(ae&&__irisEditable(ae))el=ae;}catch(x){}
+if(!el&&window.__irisLastEl&&window.__irisLastEl.isConnected&&__irisEditable(window.__irisLastEl))el=window.__irisLastEl;
+if(!el){try{var ae2=document.activeElement;while(ae2&&ae2.shadowRoot&&ae2.shadowRoot.activeElement)ae2=ae2.shadowRoot.activeElement;if(ae2&&ae2!==document.body&&ae2!==document.documentElement)el=ae2;}catch(x){}}
 if(!el&&window.__irisLastType){var a=__irisAll2(document,[]);for(var i=0;i<a.length;i++){if(a[i].getAttribute&&a[i].getAttribute('data-iris')==(''+window.__irisLastType)){el=a[i];break;}}}
 if(!el)return 'noinput';
 if(k=='Enter')return __irisSubmit2(el);

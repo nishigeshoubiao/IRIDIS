@@ -21,6 +21,11 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.65：评论输入了 [doge][doge][doge] 但一直没发出，输入框还留着字；失焦后 B站评论框收起，没展开「发布」按钮，回车也不提交。
+        Release("3.7.65", listOf(
+            b("修复评论发出失败：type(submit=true) 和 press(Enter) 之前先把焦点放回上次输入的评论框并等工具栏展开出「发布」按钮，再自动点「发布」；回车优先作用于最后输入的输入框，不再对失焦/别的元素按回车。"),
+            b("提示词强调 B站评论回车不提交：文字还在就 read 找「←发布按钮」的 button 用 click(id=编号) 点它，直到输入框清空且评论列表出现评论才算成功。"),
+        )),
         // 3.7.64：用户让评论「三个狗头」，模型改成「哈哈」还发了三条。评论内容必须逐字照用户要求，狗头用 B站表情代码 [doge]。
         Release("3.7.64", listOf(
             b("修复评论内容被擅自改写：用户说「评论三个狗头」时，现在只发一条内容为 [doge][doge][doge] 的评论（B站狗头表情代码），不再换成「哈哈/笑哭」，也不拆成三条评论。"),
