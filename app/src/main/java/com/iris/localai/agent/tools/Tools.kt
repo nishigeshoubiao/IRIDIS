@@ -121,6 +121,8 @@ class ToolEnv(
     val imageTags: () -> List<PromptTag> = { PromptTags.BUILTIN },
     /** 3.6.5: images/files the user attached to the current turn (MCP placeholders resolve against this). */
     val attachments: List<com.iris.localai.data.Attachment> = emptyList(),
+    /** 3.7.62: 用户这一轮说的话（让 image_search 判断问的是明星/电影还是动漫/插画，决定先查通用图库还是插画库）。 */
+    val userText: String = "",
     /** 3.6.9: skills the user picked with @ for this turn (skill tool falls back to these when the model omits name). */
     val selectedSkills: List<String> = emptyList(),
     /** Android application context (for virtual-screen launches from phone/screen tools). */

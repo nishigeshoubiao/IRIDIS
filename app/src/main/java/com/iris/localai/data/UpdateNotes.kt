@@ -21,6 +21,12 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.62：B站首页搜索框合成回车事件不生效（Vue 不响应 isTrusted=false），搜索只打了字没提交。
+        Release("3.7.62", listOf(
+            b("修复 B站首页搜索只打字不提交：type(submit=true) 或 press(Enter) 遇到搜索框时不再只发合成键盘事件——B站搜索框直接提交到 search.bilibili.com/all?keyword=关键词 并等结果页加载，其他网站搜索框优先 requestSubmit 表单/点搜索按钮。"),
+            b("搜索提交后在 [提交结果] 里写明「已提交搜索：关键词」；提示词要求看到搜索页标题/网址和结果卡片才算搜到，页面还在首页就继续提交，不能谎称已经显示搜索结果。"),
+            b("修复识图顺序：问「电影/明星/演员/歌手/人物」时不再先跑动漫帧库/插画库，直接先用 360/百度通用识图，只有通用识图失败才回退 SauceNAO/trace.moe/ascii2d/IQDB；只有问动漫/插画/画师才先查动漫插画库。提示词要求识图第一步只调用 image_search，不能先写猜测答案。"),
+        )),
         // 3.7.61：GitHub 仓库首页的滚动容器带 tabindex，旧快照把它当按钮吞掉整页内容；长页面重点链接也不在首页快照里。
         Release("3.7.61", listOf(
             b("修复 GitHub 仓库首页快照只剩一行：带 tabindex 的大容器（repos-split-pane-content）不再被当成按钮吞掉子元素，现在能看到文件列表、README 和右侧 Releases 区域。"),

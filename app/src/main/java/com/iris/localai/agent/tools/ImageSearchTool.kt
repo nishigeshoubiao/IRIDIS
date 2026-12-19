@@ -45,6 +45,15 @@ object ImageSearchTool : SuspendTool {
 
     private const val UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 
+    /** 3.7.62: 用户明说是电影/明星/演员/歌手/真人 → 先查 360/百度通用识图；只有动漫/插画/画师问题才先查 SauceNAO/trace.moe/ascii2d/IQDB。 */
+    private val STRONG_GENERAL_Q = Regex("明星|演员|歌手|艺人|网红|名人|真人|电影|电视剧|综艺|剧照|影视|主演|谁演的|真人版|歌手|偶像")
+    private val ANIME_Q = Regex("动漫|动画|动画片|番剧|什么番|漫画|插画|画师|画手|绘师|原画|同人|galgame|二次元|哪一话|哪一集|角色|声优|配音|立绘|cg|壁纸|头像|pixiv|画作|谁画的|谁画")
+    fun generalFirst(text: String): Boolean {
+        val q = text.lowercase()
+        if (STRONG_GENERAL_Q.containsMatchIn(q)) return true
+        return !ANIME_Q.containsMatchIn(q)
+    }
+
     override suspend fun runSuspend(args: JsonObject, env: ToolEnv, progress: (String) -> Unit): ToolResult = withContext(Dispatchers.IO) {
         val imgs = env.attachments.filter { it.kind == AttachmentKind.IMAGE && File(it.path).isFile }
         if (imgs.isEmpty()) return@withContext ToolResult(false, "Error: 本轮消息没有图片附件。请用户先上传图片，再让我识别出处。", "没有图片")
@@ -56,85 +65,100 @@ object ImageSearchTool : SuspendTool {
         val bytes = encodeRegion(raw, box[0], box[1], box[2], box[3])
         if (bytes == null) { raw.recycle(); return@withContext ToolResult(false, "Error: 图片编码失败", "图片编码失败") }
         val notes = ArrayList<String>()
+        val preferGeneral = generalFirst(env.userText)
         // 3.7.40: 先做本地离线 OCR：水印/字幕/UP主/海报文字（如「荣梓杉」「大会员」「疯狂动物城」）是影视/明星/画师识别的关键线索
         val ocrText = runCatching { ImageOcrHolder.impl?.recognize(file.absolutePath) }.getOrNull().orEmpty().trim()
         fun withOcr(text: String): String = if (ocrText.isBlank()) text else text +
             "\n\n【图片文字 OCR（本地）】\n" + ocrText.take(700) +
             "\n提示：若 OCR 文字中出现人名/演员/UP主/作品名/画师名/水印，请把它当作高价值候选关键词，用内置 web_search（不要用报错的 MCP）搜索『关键词 + 演员/电影/动漫/画师』核实。"
 
-        // 0) SauceNAO（动漫/插画/同人图库，按图片本身检索）：对 JPEG 压缩和几像素裁切差异稳健，优先用
-        progress("正在用图片匹配 SauceNAO 图库…")
-        val sauce = runCatching { sauceNao(bytes) }.getOrNull()
-        if (sauce != null && sauce.first >= 0.85) {
-            return@withContext ToolResult(true, capTokens(withOcr(sauce.second), env.outputTokens * 3), "SauceNAO 识别完成")
-        }
-        if (sauce != null) notes += "SauceNAO 置信度不足(${(sauce.first * 100).toInt()}%)"
+        var sauce: Pair<Double, String>? = null
+        var best: Pair<Double, String>? = null
+        val creativeNotes = ArrayList<String>()
+        val generalNotes = ArrayList<String>()
+        var so360Err: String? = null
+        var baiduErr: String? = null
+        var so360Used = false
+        var baiduUsed = false
 
-        // 1) trace.moe：动漫截图出处（SauceNAO 没把握时的第二引擎）。
-        // 先传裁掉黑边的整帧；相似度不够再用几个取景框重试（黑边/构图偏移会让相似度从 0.8 掉到 0.5）
-        progress("正在用图片匹配动漫帧库…")
-        var best = runCatching { traceMoe(bytes) }.getOrNull()
-        if (best == null || best.first < 0.80) {
-            val W = box[2] - box[0]; val H = box[3] - box[1]
-            for (frac in listOf(0.86f, 0.80f)) {
-                val ww = (W * frac).toInt()
-                val starts = listOf((box[0] + W * 0.035f).toInt(), box[0] + (W - ww) / 2, box[2] - ww)
-                for (sx in starts) {
-                    if (best != null && best.first >= 0.80) break
-                    val b2 = encodeRegion(raw, sx, box[1], sx + ww, box[3]) ?: continue
-                    delay(1100) // trace.moe 限速：约 1 次/秒
-                    val r = runCatching { traceMoe(b2) }.getOrNull() ?: continue
-                    if (best == null || r.first > best.first) best = r
+        val phases = if (preferGeneral) listOf("general", "creative") else listOf("creative", "general")
+        for (phase in phases) {
+            if (phase == "general") {
+                // 2) 通用反向识图：电影、电视剧、明星、演员、歌手、人物、商品、景点等。
+                // 3.7.43: 360 识图改成纯 HTTP 表单反查（st.so.com 的 upload + stu 接口），不依赖 WebView，
+                // 先跑它保证「一定有结果」；百度识图再用真实页面补一轮（失败也不再拖垮整次识图）。
+                progress("正在用360识图反查（国内直连）…")
+                val so360 = runCatching { so360Http(bytes) }.getOrElse { e ->
+                    so360Err = (e.message ?: e.javaClass.simpleName).take(120); null
                 }
-                if (best != null && best.first >= 0.70) break
+                if (!so360.isNullOrBlank()) { generalNotes += so360.trim(); so360Used = true }
+                // 3.7.46: 360 HTTP 反查失败时，再试一次应用内真实 WebView 页面（st.so.com 上传→结果页）。
+                if (!so360Used) {
+                    val wv360 = runCatching {
+                        (env.browser as? WebViewBrowser)?.reverseImageSearch360(bytes, { msg -> progress(msg) })
+                    }.getOrNull()
+                    if (!wv360.isNullOrBlank()) { generalNotes += wv360.trim(); so360Used = true }
+                }
+                if (!so360Used) notes += "360识图无结果/不可达" + (so360Err?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: "")
+
+                progress("正在用应用内浏览器打开百度识图反查…")
+                val baiduWeb = runCatching {
+                    (env.browser as? WebViewBrowser)?.reverseImageSearchBaidu(bytes, { msg -> progress(msg) }, 30_000)
+                }.getOrElse { e -> baiduErr = (e.message ?: e.javaClass.simpleName).take(120); null }
+                if (!baiduWeb.isNullOrBlank()) { generalNotes += baiduWeb.trim(); baiduUsed = true }
+                else if (!so360Used) notes += "百度识图：应用内页面未返回结果（可能被风控）" + (baiduErr?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: "")
+                runCatching {
+                    android.util.Log.i("IrisAgent", "image_search general: 360=$so360Used err=$so360Err baidu=$baiduUsed err=$baiduErr")
+                }
+            } else {
+                // 通用识图已经拿到结果就不再跑动漫/插画库，免得明星/电影图等几十秒还先出动漫候选。
+                if (preferGeneral && (so360Used || baiduUsed)) continue
+                // 0) SauceNAO（动漫/插画/同人图库，按图片本身检索）：对 JPEG 压缩和几像素裁切差异稳健。
+                progress("正在用图片匹配 SauceNAO 图库…")
+                val sauceRes = runCatching { sauceNao(bytes) }.getOrNull()
+                sauce = sauceRes
+                if (sauceRes != null && sauceRes.first >= 0.85) {
+                    if (!raw.isRecycled) raw.recycle()
+                    return@withContext ToolResult(true, capTokens(withOcr(sauceRes.second), env.outputTokens * 3), "SauceNAO 识别完成")
+                }
+                if (sauceRes != null) notes += "SauceNAO 置信度不足(${(sauceRes.first * 100).toInt()}%)"
+
+                // 1) trace.moe：动漫截图出处（SauceNAO 没把握时的第二引擎）。
+                // 先传裁掉黑边的整帧；相似度不够再用几个取景框重试（黑边/构图偏移会让相似度从 0.8 掉到 0.5）
+                progress("正在用图片匹配动漫帧库…")
+                var bestRes = runCatching { traceMoe(bytes) }.getOrNull()
+                if (bestRes == null || bestRes.first < 0.80) {
+                    val W = box[2] - box[0]; val H = box[3] - box[1]
+                    for (frac in listOf(0.86f, 0.80f)) {
+                        val ww = (W * frac).toInt()
+                        val starts = listOf((box[0] + W * 0.035f).toInt(), box[0] + (W - ww) / 2, box[2] - ww)
+                        for (sx in starts) {
+                            if (bestRes != null && bestRes.first >= 0.80) break
+                            val b2 = encodeRegion(raw, sx, box[1], sx + ww, box[3]) ?: continue
+                            delay(1100) // trace.moe 限速：约 1 次/秒
+                            val r = runCatching { traceMoe(b2) }.getOrNull() ?: continue
+                            if (bestRes == null || r.first > bestRes.first) bestRes = r
+                        }
+                        if (bestRes != null && bestRes.first >= 0.70) break
+                    }
+                }
+                best = bestRes
+                if (bestRes != null && bestRes.second != null && bestRes.first >= 0.80) {
+                    if (!raw.isRecycled) raw.recycle()
+                    return@withContext ToolResult(true, capTokens(withOcr(bestRes.second!!), env.outputTokens * 3), "trace.moe 识别完成")
+                }
+
+                // 1b) ascii2d / IQDB：插画/漫画/同人图/画师溯源（尤其适合找画手、原图、Pixiv/Twitter 出处）。
+                progress("正在匹配 ascii2d / IQDB 插画图库…")
+                val ascii = runCatching { ascii2d(bytes) }.getOrNull()
+                val iqdb = runCatching { iqdb(bytes) }.getOrNull()
+                if (ascii != null && ascii.isNotBlank()) creativeNotes += ascii
+                if (iqdb != null && iqdb.isNotBlank()) creativeNotes += iqdb
+                if (sauceRes != null) creativeNotes.add(0, sauceRes.second)
+                if (bestRes != null && bestRes.second != null) creativeNotes += bestRes.second!!
             }
         }
-        raw.recycle()
-        if (best != null && best.second != null && best.first >= 0.80) {
-            return@withContext ToolResult(true, capTokens(withOcr(best.second!!), env.outputTokens * 3), "trace.moe 识别完成")
-        }
-
-        // 1b) ascii2d / IQDB：插画/漫画/同人图/画师溯源（尤其适合找画手、原图、Pixiv/Twitter 出处）。
-        progress("正在匹配 ascii2d / IQDB 插画图库…")
-        val ascii = runCatching { ascii2d(bytes) }.getOrNull()
-        val iqdb = runCatching { iqdb(bytes) }.getOrNull()
-        val creativeNotes = ArrayList<String>()
-        if (ascii != null && ascii.isNotBlank()) creativeNotes += ascii
-        if (iqdb != null && iqdb.isNotBlank()) creativeNotes += iqdb
-        if (sauce != null) creativeNotes.add(0, sauce.second)
-        if (best != null && best.second != null) creativeNotes += best.second!!
-        // 2) 通用反向识图：电影、电视剧、明星、演员、歌手、人物、商品、景点等。
-        // 3.7.40: 优先用应用内真实 WebView 打开百度识图页面（上传→识别→相似图卡片），HTTP upload 接口已加风控常返回 Reject。
-        val generalNotes = ArrayList<String>()
-        var baiduUsed = false
-        // 3.7.43: 360 识图改成纯 HTTP 表单反查（st.so.com 的 upload + stu 接口），不依赖 WebView，
-        // 先跑它保证「一定有结果」；百度识图再用真实页面补一轮（失败也不再拖垮整次识图）。
-        progress("正在用360识图反查（国内直连）…")
-        var so360Err: String? = null
-        val so360 = runCatching { so360Http(bytes) }.getOrElse { e ->
-            so360Err = (e.message ?: e.javaClass.simpleName).take(120); null
-        }
-        var so360Used = false
-        if (!so360.isNullOrBlank()) { generalNotes += so360.trim(); so360Used = true }
-        // 3.7.46: 360 HTTP 反查失败时，再试一次应用内真实 WebView 页面（st.so.com 上传→结果页）。
-        if (!so360Used) {
-            val wv360 = runCatching {
-                (env.browser as? WebViewBrowser)?.reverseImageSearch360(bytes, { msg -> progress(msg) })
-            }.getOrNull()
-            if (!wv360.isNullOrBlank()) { generalNotes += wv360.trim(); so360Used = true }
-        }
-        if (!so360Used) notes += "360识图无结果/不可达" + (so360Err?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: "")
-
-        progress("正在用应用内浏览器打开百度识图反查…")
-        var baiduErr: String? = null
-        val baiduWeb = runCatching {
-            (env.browser as? WebViewBrowser)?.reverseImageSearchBaidu(bytes, { msg -> progress(msg) }, 30_000)
-        }.getOrElse { e -> baiduErr = (e.message ?: e.javaClass.simpleName).take(120); null }
-        if (!baiduWeb.isNullOrBlank()) { generalNotes += baiduWeb.trim(); baiduUsed = true }
-        else if (!so360Used) notes += "百度识图：应用内页面未返回结果（可能被风控）" + (baiduErr?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: "")
-        runCatching {
-            android.util.Log.i("IrisAgent", "image_search general: 360=$so360Used err=$so360Err baidu=$baiduUsed err=$baiduErr")
-        }
+        if (!raw.isRecycled) raw.recycle()
 
         if (creativeNotes.isNotEmpty() || generalNotes.isNotEmpty()) {
             val out = StringBuilder()
@@ -156,7 +180,7 @@ object ImageSearchTool : SuspendTool {
             }
             out.append("提示：不同引擎结果可能冲突；请优先采用高相似度/高置信度结果，并将低置信度内容明确标为候选。若候选或 OCR 里出现作品名/人物名/演员/UP主/画师名，或画面描述仍不明确，请用内置 web_search 搜「名称/关键词 + 演员/电影/动漫/画师」交叉核实，不要只凭画面猜。")
             val summary = when {
-                (best != null && best.first >= 0.70) || (sauce != null && sauce.first >= 0.70) -> "识图完成（多引擎）"
+                (best != null && best!!.first >= 0.70) || (sauce != null && sauce!!.first >= 0.70) -> "识图完成（多引擎）"
                 baiduUsed && so360Used -> "反向识图完成（360+百度）"
                 so360Used -> "反向识图完成（360识图）"
                 baiduUsed -> "反向识图完成（百度识图）"

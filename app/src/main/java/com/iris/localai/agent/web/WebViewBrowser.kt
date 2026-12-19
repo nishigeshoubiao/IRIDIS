@@ -286,6 +286,12 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         // 没清空就往下滚一屏重试（用户反馈往下滑「发布」才出现），最后把真实结果告诉模型，避免它瞎猜。
         pause(430)
         var sub = jsString(js(BrowserScripts.submitLast()))
+        if (sub.startsWith("search:")) {
+            submitNote = "已提交搜索：" + sub.removePrefix("search:")
+            pause(350)
+            settle(t)
+            return@exclusive readSnapshot()
+        }
         pause(1100)
         var present = jsString(js(BrowserScripts.typeStillPresent()))
         if (present == "yes" && sub != "noinput") {
@@ -351,6 +357,12 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val t = System.currentTimeMillis()
         val k = key.ifBlank { "Enter" }
         val r = jsString(js(BrowserScripts.press(k)))
+        if (r.startsWith("search:")) {
+            submitNote = "已提交搜索：" + r.removePrefix("search:")
+            pause(350)
+            settle(t)
+            return@exclusive readSnapshot()
+        }
         if (!r.contains("ok") && !r.startsWith("clicked") && r != "enter") return@exclusive null
         if (k.equals("Enter", true)) {
             pause(1000)
@@ -915,8 +927,31 @@ return res;})()
     private const val SUBMIT_JS = """
 function __irisAll2(root,o){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)__irisAll2(e.shadowRoot,o);o.push(e);}return o;}
 function __irisClean2(s){return (s||'').replace(/\s+/g,' ').trim();}
+function __irisSearchSubmit(el){
+  try{
+    var tag=(el.tagName||'').toLowerCase();if(tag!='input'&&tag!='textarea'&&!el.isContentEditable&&el.getAttribute('role')!='textbox')return '';
+    var f=el.form||(el.closest&&el.closest('form'));
+    var hay=((typeof el.className=='string'?el.className:'')+' '+(el.id||'')+' '+(el.name||'')+' '+(el.getAttribute('placeholder')||'')+' '+(el.getAttribute('aria-label')||'')+' '+(f?((f.id||'')+' '+(typeof f.className=='string'?f.className:'')):'')).toLowerCase();
+    var isSearch=(el.type=='search')||/search|搜索/.test(hay);
+    if(!isSearch)return '';
+    var q=(el.value!==undefined&&el.value!==null?el.value:(el.innerText||'')).replace(/\s+/g,' ').trim();
+    if(!q)return '';
+    var host=(location.hostname||'').toLowerCase();
+    if(host==='bilibili.com'||host.endsWith('.bilibili.com')){
+      location.href='https://search.bilibili.com/all?keyword='+encodeURIComponent(q)+'&from_source=web_search&search_source=5';
+      return 'search:'+q;
+    }
+    if(f){try{if(f.requestSubmit)f.requestSubmit();else f.submit();return 'search:'+q;}catch(x){}}
+    var p=el.parentElement;for(var up=0;up<4&&p;up++,p=p.parentElement){
+      var bs=p.querySelectorAll('button,[type=submit],[role=button],div,svg');
+      for(var i=0;i<bs.length;i++){var b=bs[i];var c=((typeof b.className=='string'?b.className:'')+' '+(b.getAttribute('aria-label')||'')+' '+(b.getAttribute('title')||'')+' '+(b.innerText||'')).toLowerCase();if(/search|搜索/.test(c)){try{b.click();}catch(x){} return 'search:'+q;}}
+    }
+  }catch(x){}
+  return '';
+}
 function __irisSubmit2(el){
   if(!el)return 'noinput';
+  var sr=__irisSearchSubmit(el);if(sr)return sr;
   function vis(e){try{var r=e.getBoundingClientRect();return r.width>0&&r.height>0;}catch(x){return false;}}
   var er;try{er=el.getBoundingClientRect();}catch(x){er={left:0,top:0,width:0,height:0};}
   var ex=er.left+er.width/2,ey=er.top+er.height/2;
