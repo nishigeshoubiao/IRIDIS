@@ -220,6 +220,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         settle(t - 1)
     }
 
+    override fun currentUrl(): String = status.value.url
+
     override fun open(url: String): PageSnapshot = exclusive {
         lastTap = null
         navigate(url)

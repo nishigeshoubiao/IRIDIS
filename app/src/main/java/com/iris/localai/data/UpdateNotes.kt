@@ -21,6 +21,11 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.66：模型误点 B站顶部「投稿」进了创作中心上传页；member.bilibili.com 被登录正则当成登录页，反复提示扫码并停掉浏览器。
+        Release("3.7.66", listOf(
+            b("修复登录页误判：member.bilibili.com（B站创作中心）不再被当成登录页，不会再在投稿页错误提示「需要登录，请扫码」并暂停浏览器。"),
+            b("B站防误点：提示词明确顶部「投稿」是上传视频按钮、绝对不要点；误进 member.bilibili.com 投稿页时工具直接报错要求 back 或 open 回 B站首页，不再让用户扫码。"),
+        )),
         // 3.7.65：评论输入了 [doge][doge][doge] 但一直没发出，输入框还留着字；失焦后 B站评论框收起，没展开「发布」按钮，回车也不提交。
         Release("3.7.65", listOf(
             b("修复评论发出失败：type(submit=true) 和 press(Enter) 之前先把焦点放回上次输入的评论框并等工具栏展开出「发布」按钮，再自动点「发布」；回车优先作用于最后输入的输入框，不再对失焦/别的元素按回车。"),

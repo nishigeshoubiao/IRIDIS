@@ -12,6 +12,8 @@ data class PageSnapshot(val title: String, val url: String, val lines: List<Stri
 /** The browser the `browser` tool drives; injected so the tool stays testable on the JVM. */
 interface BrowserDriver {
     fun open(url: String): PageSnapshot
+    /** 3.7.66: 当前页面 URL（用于识别误入的投稿/创作中心页等）。 */
+    fun currentUrl(): String = ""
     fun snapshot(): PageSnapshot
     /** Clicks element [id] (the number shown as `[id]`); null = no such element. */
     fun click(id: Int): PageSnapshot?
@@ -64,6 +66,29 @@ object BrowserTool : AgentTool {
         val action = (Args.str(args, "action", "op", "do") ?: if (Args.str(args, "url") != null) "open" else "read").trim().lowercase()
         val page = (Args.int(args, "page", "part") ?: 1).coerceAtLeast(1)
         val id = Args.int(args, "id", "element", "index", "ref")
+        // 3.7.66: 误点了 B站顶部的「投稿」进入创作中心上传页后，别再往这个页面输入/点击；先回去。
+        val curUrl = runCatching { b.currentUrl() }.getOrDefault("")
+        if (BrowserText.isUploadPage(curUrl) && !BrowserText.wantsUpload(env.userText) &&
+            action !in setOf("open", "goto", "navigate", "visit", "back", "download", "save", "dl", "shot", "screenshot", "see", "screen")) {
+            // 自动退回上一页，避免小模型卡在投稿页里反复输入/点错。
+            val backSnap = runCatching { b.back() }.getOrNull()
+            if (backSnap != null && !BrowserText.isUploadPage(backSnap.url)) {
+                val shotBack = if (env.vision) runCatching { b.screenshot() }.getOrNull() else null
+                env.context?.let { BrowserWatch.show(it, backSnap.url) }
+                val backText = BrowserText.render(backSnap, page, env.outputTokens)
+                return ToolResult(
+                    false,
+                    "Error: 刚才误点了 B站顶部「投稿」按钮进了创作中心投稿页；已自动退回上一页「${backSnap.title.ifBlank { backSnap.url }}」，本次没有输入/点击。这里不是登录页，不要让用户扫码登录。请重新 browser(action=\"read\") 看当前页面，用顶部搜索框（input:search）搜索 UP 主/视频；不要点「投稿/创作中心/会员购/下载客户端」。\n" + backText,
+                    "误入投稿页，已自动返回",
+                    visionImages = listOfNotNull(shotBack),
+                )
+            }
+            return ToolResult(
+                false,
+                "Error: 当前浏览器停在 B站创作中心投稿页（member.bilibili.com/platform/upload），这不是看视频/点赞/评论的页面——刚才误点了顶部「投稿」按钮。不要在这里输入/点击，也不要让用户扫码登录。请立刻 browser(action=\"back\") 返回上一页，或 browser(action=\"open\", url=\"https://www.bilibili.com/\") 回到 B站首页，再 read 找搜索框搜索 UP 主；顶部「投稿/创作中心/会员购/下载客户端」都不要点。",
+                "误入投稿页，请返回",
+            )
+        }
         if (action == "download" || action == "save" || action == "dl") {
             val url = Args.str(args, "url", "link", "href") ?: throw IllegalArgumentException("缺少参数 url")
             val target = BrowserText.normalizeUrl(url)
@@ -190,6 +215,16 @@ object BrowserTool : AgentTool {
             "back" -> b.back()
             else -> return ToolResult(false, "Error: unknown action $action (open, read, click, type, scroll, back, shot, download)", "未知操作")
         }
+        // 3.7.66: 点/输入之后发现页面变成 B站投稿上传页（顶部「投稿」按钮）→ 明确报错让模型返回，不把错误页面当完成。
+        if (BrowserText.isUploadPage(snap.url) && !BrowserText.wantsUpload(env.userText) && action != "back") {
+            val shotUp = if (env.vision) runCatching { b.screenshot() }.getOrNull() else null
+            return ToolResult(
+                false,
+                "Error: 点错了！浏览器进入了 B站创作中心投稿页（${snap.url.take(120)}）——刚才点到了页面顶部的「投稿」按钮（这是上传视频的，不是搜索/点赞/评论）。这里不是登录页，不要让用户扫码登录。请立刻 browser(action=\"back\") 返回上一页，或 browser(action=\"open\", url=\"https://www.bilibili.com/\") 回到 B站首页，再用顶部搜索框搜索 UP 主。",
+                "点错按钮：进了投稿页",
+                visionImages = listOfNotNull(shotUp),
+            )
+        }
         env.context?.let { BrowserWatch.show(it, snap.url) }
         val text = BrowserText.render(snap, page, env.outputTokens)
         val dl = b.lastDownloadMessage()
@@ -217,7 +252,7 @@ object BrowserText {
     // 所有 browser 操作都报错「com.iris.localai.agent.web.BrowserText」。修好括号，并改成懒加载 + 全程兜底，任何正则问题都不能拖垮浏览器。
     private val LOGIN_URL: Regex by lazy {
         Regex(
-            "(?i)(?:^https?://[^/]*(?:passport\\.|login\\.|signin\\.|sign-in\\.|accounts?\\.|account\\.|member\\.|user\\.|auth\\.|sso\\.|oauth\\.)" +
+            "(?i)(?:^https?://[^/]*(?:passport\\.|login\\.|signin\\.|sign-in\\.|accounts\\.|auth\\.|sso\\.|oauth\\.)" +
                 "|/(?:login|signin|sign-in|sign_in|log-in|log_in|account/login|user/login|member/login|passport|sso)(?:[/?#.]|$))"
         )
     }
@@ -271,6 +306,18 @@ object BrowserText {
         val m = URL_IN_TEXT.find(u)?.value ?: return null
         val clean = m.trimEnd('.', ',', ';', ')', '。', '，', '；')
         return if (clean.startsWith("http", true)) clean else "https://$clean"
+    }
+
+    /** 3.7.66: B站创作中心投稿/上传视频页——不是登录页，也不是看视频/评论页。 */
+    fun isUploadPage(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("member.bilibili.com/platform/upload") || (u.contains("member.bilibili.com/platform") && (u.contains("/upload") || u.contains("/submit") || u.contains("/publish")))
+    }
+
+    /** 用户本轮确实要投稿/上传视频时才允许进创作中心上传页。 */
+    fun wantsUpload(userText: String): Boolean {
+        val t = userText
+        return t.contains("投稿") || t.contains("上传视频") || t.contains("发布视频") || t.contains("上传稿件") || t.contains("创作中心") || t.contains("up投稿")
     }
 
     /** 3.7.63: 页面是不是必应/谷歌的搜索结果页（web_search 残留页）。 */
