@@ -178,7 +178,7 @@ object ImageSearchTool : SuspendTool {
             if (generalNotes.isEmpty() && notes.isNotEmpty()) {
                 out.append("识图引擎状态：").append(notes.joinToString("；")).append("\n")
             }
-            out.append("提示：不同引擎结果可能冲突；请优先采用高相似度/高置信度结果，并将低置信度内容明确标为候选。若候选或 OCR 里出现作品名/人物名/演员/UP主/画师名，或画面描述仍不明确，请用内置 web_search 搜「名称/关键词 + 演员/电影/动漫/画师」交叉核实，不要只凭画面猜。")
+            out.append("提示：不同引擎结果可能冲突；请优先采用高相似度/高置信度结果，并将低置信度内容明确标为候选。若候选或 OCR 里出现作品名/人物名/演员/UP主/画师名，或画面描述仍不明确，请用内置 web_search 搜「候选名/关键词 + 演员/电影/动漫/画师」交叉核实（例如「白敬亭 边程 演员 对比」），不要重复搜「这是哪个明星」这种原问题；搜一次仍不确定就如实列出候选并说明无法确认，不要只凭画面猜。")
             val summary = when {
                 (best != null && best!!.first >= 0.70) || (sauce != null && sauce!!.first >= 0.70) -> "识图完成（多引擎）"
                 baiduUsed && so360Used -> "反向识图完成（360+百度）"

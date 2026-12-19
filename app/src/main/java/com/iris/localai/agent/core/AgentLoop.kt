@@ -152,6 +152,7 @@ object AgentPrompt {
             if (tools.any { it.name == "browser" }) {
                 append("- 用 browser 找视频/文章：先 read，优先点快照里标了 [视频] 的链接；标了 [活动/广告/推广，不是视频] 或 [直播，不是视频] 的卡片不要点；点错进了活动页/广告页就直接 browser(action=back) 返回换一个，不要反问用户。\n")
                 append("- 用户已经给了网址/链接（http… 或 github.com/… 等）：第一步直接 browser(action=\"open\", url=\"完整网址\") 打开，禁止把网址当关键词丢进 web_search 或搜索引擎；如果已经在搜索结果页且第一条/明显匹配的就是目标链接，立刻 browser(action=\"click\", id=编号) 点进去，不能只看搜索摘要就回答。\n")
+                append("- 用户说「浏览器打开 B站 / 打开某网站」：第一步直接 browser(action=\"open\", url=\"https://www.bilibili.com/\") 打开官网（b站/bilibili/哔哩哔哩 都会自动转成官网），然后再 read 看页面、搜索。web_search 之后浏览器常留在上一次的必应/谷歌搜索页（标题像「这是哪个明星 - 搜索」），那只是残留页：不要点里面的链接（新窗口/脚本拦截，点了不会跳转），不要在上面输入，直接 open 目标网站。若点击后工具报「点击后页面没跳转」，立刻用工具给出的地址 browser(action=\"open\", url=地址)，别再说已打开。\n")
                 append("- 在网站里搜索（如 B站首页搜索框）：一步 browser(action=\"type\", id=搜索框编号, text=关键词, submit=true) 输入并提交（或 type 后 press(key=Enter)），工具会自动提交搜索并等结果页加载；必须看到页面标题/网址变成搜索结果页、出现结果卡片才算搜到，如果还在首页/只是输入框里打上了字，就继续提交，绝不能谎称「已经显示搜索结果」。\n")
                 append("- 下载 GitHub 仓库里编译好的 APK：打开仓库页后先 read，看快照顶部【重点链接】或页面右侧 About 下方的 Releases / 最新版本链接（如 IRIDIS 3.7.4 Latest），直接 browser(action=\"click\", id=编号) 点它进入 Releases；不要点不存在的 \"IRIDIS.apk\"，不要在 README 文字里猜下载按钮；Releases 页面里 Assets 下的蓝色文件名 XXXXX.apk 就是下载链接（快照里标 [APK下载链接，点它下载]），直接 browser(action=\"click\", id=编号) 或 click(text=文件名) 点它即可下载，也可以 browser(action=\"download\", url=完整链接)；不要点版本标题/Release 标题，不要问用户下载按钮在哪；快照没看到 .apk 就先 browser(action=read) 或 scroll 后 read 再找，只有下载工具确认成功才说已下载，没有发布 APK 就如实说明。\n")
             }
@@ -160,7 +161,7 @@ object AgentPrompt {
             }
             if (tools.any { it.name == "image_search" }) {
                 append("- 用户发来图片并问出处、电影/电视剧/综艺/动漫/漫画、明星/演员/歌手/人物、画师/画手/插画师/作者，或问这是什么/同款/哪里拍的等任何识图来源问题：第一步直接调用 image_search()（无参数；App 会按问题自动选引擎：电影/明星/演员/真人优先 360/百度通用识图，动漫/插画/画师优先 SauceNAO/trace.moe/ascii2d/IQDB，返回后按实际结果回答）。第一步只输出 image_search() 调用，不要先写答案或猜测；在它返回前不要调用 firecrawl_scrape、firecrawl_search、web_search、skill 或浏览器。\n")
-        append("- image_search 返回后若仍没有确定答案（置信度低、只有画面描述、候选不明确），必须再用内置 web 搜索 OCR 文字/水印/UP主名/画面主体描述 + 电影/动漫/演员/明星/画师 交叉核实（若 MCP 搜索失败/限流仍优先用内置 web，不要重复调用同一个失败 MCP）；电影/明星/演员类不要只凭画面猜。\n")
+        append("- image_search 返回后若仍没有确定答案（置信度低、只有画面描述、候选不明确），必须再用内置 web 搜索 OCR 文字/水印/UP主名/画面主体或候选名 + 电影/动漫/演员/明星/画师 交叉核实：query 必须写候选名/关键词（如「白敬亭 边程 演员 对比」），不能把「这是哪个明星」这种原问题再搜一遍；若 MCP 搜索失败/限流仍优先用内置 web，不要重复调用同一个失败 MCP；电影/明星/演员类不要只凭画面猜，搜一次仍不确定就如实列出候选并说明无法确认。\n")
             }
             if (tools.any { it.name == "generate_image" }) {
                 append("- 只有用户明确要求「生成/画/修改一张图片」时才调用 generate_image。用户只是让你写/改写/优化/翻译提示词（尤其视频提示词），或要求生成视频时：禁止调用 generate_image，也不要反复思考要不要画图，直接用文字输出提示词/回答。\n")

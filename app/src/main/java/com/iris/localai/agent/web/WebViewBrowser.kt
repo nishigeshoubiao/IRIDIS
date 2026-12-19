@@ -258,6 +258,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         clickBlocked = null
         lastDownloadMsg = null
         lastDownloadOk = false
+        val beforeUrl = status.value.url
+        val beforeTitle = status.value.title
         // 3.7.60: 点到的是 .apk 资源链接（如 GitHub Releases 的 IRIDIS-3.7.4.apk）→ 直接用下载器下载（带 Cookie/Referer，真实校验大小），不要只靠 WebView 拦截。
         val apkHref = jsString(js("(function(){try{var e=document.querySelector('[data-iris=\"$id\"]');if(!e||e.tagName!='A')return '';var h=e.href||'';return /\\.apk(?:[?#]|$)/i.test(h)?h:'';}catch(x){return '';}})()"))
         if (apkHref.isNotBlank()) {
@@ -271,8 +273,19 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val r = js(BrowserScripts.click(id)) ?: return@exclusive null
         if (!r.contains("ok")) return@exclusive null
         lastTap = parseTap(r)
+        // 3.7.63: 点的是普通网页链接（a[href]），等页面跳转；一直停在原 URL/标题说明链接被脚本/新窗口拦了。
+        val href = jsString(js("window.__irisClickHref||''")).trim()
         settle(t)
-        readSnapshot()
+        var after = readSnapshot()
+        if (href.startsWith("http", true) && href != beforeUrl && after.url == beforeUrl && after.title == beforeTitle) {
+            pause(900) // 有的站点链接跳转延迟；再给一次机会，仍停在原页才算拦截
+            after = readSnapshot()
+        }
+        if (href.startsWith("http", true) && href != beforeUrl && after.url == beforeUrl && after.title == beforeTitle) {
+            clickBlocked = "nav:$href"
+            return@exclusive null
+        }
+        after
     }
 
     override fun type(id: Int, text: String, submit: Boolean): PageSnapshot? = exclusive {
@@ -330,6 +343,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         clickBlocked = null
         lastDownloadMsg = null
         lastDownloadOk = false
+        val beforeUrl = status.value.url
+        val beforeTitle = status.value.title
         val t = System.currentTimeMillis()
         val r = js(BrowserScripts.clickText(text))
         if (r == "blocked") { clickBlocked = text; return@exclusive null }
@@ -346,7 +361,18 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
             }
         }
         settle(t)
-        readSnapshot()
+        var after = readSnapshot()
+        // 3.7.63: 点的是网页链接却没跳转（如必应搜索结果脚本拦了新窗口）——返回 null 并让工具明确报错。
+        val href = jsString(js("window.__irisClickHref||''")).trim()
+        if (href.startsWith("http", true) && href != beforeUrl && after.url == beforeUrl && after.title == beforeTitle) {
+            pause(900)
+            after = readSnapshot()
+        }
+        if (href.startsWith("http", true) && href != beforeUrl && after.url == beforeUrl && after.title == beforeTitle) {
+            clickBlocked = "nav:$href"
+            return@exclusive null
+        }
+        after
     }
 
     override fun lastClickBlocked(): String? = clickBlocked
@@ -910,6 +936,7 @@ if(!e)return 'missing';
 try{e.scrollIntoView({block:'center'});}catch(x){}
 var r=e.getBoundingClientRect();var vw=window.innerWidth||1,vh=window.innerHeight||1;
 var res='ok:'+Math.max(0,Math.min(1000,Math.round((r.left+r.width/2)/vw*1000)))+':'+Math.max(0,Math.min(1000,Math.round((r.top+r.height/2)/vh*1000)));
+try{var ca=(e.closest&&e.closest('a[href]'))||(e.tagName=='A'?e:null);window.__irisClickHref=(ca&&/^https?:/i.test(ca.href||''))?ca.href:'';}catch(x){window.__irisClickHref='';}
 if(e.tagName=='A'){if(e.target)e.removeAttribute('target');e.click();return res;}
 var o={bubbles:true,cancelable:true,composed:true,view:window,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0};
 try{e.dispatchEvent(new PointerEvent('pointerdown',o));}catch(x){}
@@ -1129,6 +1156,7 @@ var r=best.getBoundingClientRect();var x=r.left+r.width/2,y=r.top+r.height/2;
 var vw=window.innerWidth||1,vh=window.innerHeight||1;
 var res='ok:'+Math.max(0,Math.min(1000,Math.round(x/vw*1000)))+':'+Math.max(0,Math.min(1000,Math.round(y/vh*1000)));
 var o={bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0};
+try{window.__irisClickHref=(best.tagName=='A'&&/^https?:/i.test(best.href||''))?best.href:'';}catch(e){window.__irisClickHref='';}
 if(best.tagName=='A'){try{best.removeAttribute('target');}catch(e){} if(/\.apk(?:[?#]|$)/i.test(best.href||'')){try{window.__irisApkHref=best.href;}catch(e){} return 'apk:'+res;} best.click();return res;}
 try{best.dispatchEvent(new PointerEvent('pointerdown',o));}catch(e){}
 try{best.dispatchEvent(new MouseEvent('mousedown',o));}catch(e){}

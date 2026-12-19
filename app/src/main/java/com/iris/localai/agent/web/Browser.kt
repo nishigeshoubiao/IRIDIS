@@ -94,7 +94,13 @@ object BrowserTool : AgentTool {
                 // local names / private IP literals are refused here without DNS; names are
                 // resolved and checked by the real browser (WebViewBrowser) before loading.
                 if (NetGuard.obviouslyLocal(target)) return ToolResult(false, "Error: ${NetGuard.REFUSED}", NetGuard.REFUSED)
-                b.open(target)
+                val opened = b.open(target)
+                // 3.7.63: open 之后如果页面还停在上一次的必应/谷歌搜索页，说明新页面压根没打开（WebView 加载失败/被拦），
+                // 不能返回“完成”让模型误以为已经进入 B站。
+                if (BrowserText.isSearchResidual(opened.url) && !BrowserText.isSearchResidual(target)) {
+                    return ToolResult(false, "Error: 打开 ${target} 失败——浏览器还停在旧的搜索页「${opened.title.ifBlank { opened.url }}」，没有进入目标网站。请检查网址是否完整（如 https://www.bilibili.com/）后再 browser(action=\"open\", url=\"...\") 试一次；不要对用户说已打开。", "打开失败（仍停在搜索页）")
+                }
+                opened
             }
             "read", "snapshot", "look", "next" -> b.snapshot()
             "press", "key", "enter", "submit" -> {
@@ -118,9 +124,20 @@ object BrowserTool : AgentTool {
                 else throw IllegalArgumentException("click 需要 id（元素编号）、text（要点的文字，如 点赞）或 x+y（截图位置，0-1000 相对坐标）")
             } ?: run {
                 val shot = if (env.vision) runCatching { b.screenshot() }.getOrNull() else null
-                val blocked = if (clickLabel != null) b.lastClickBlocked() else null
+                val blocked = b.lastClickBlocked()
                 val what = clickXy?.let { "x=${it.first.toInt()} y=${it.second.toInt()}（0-1000 相对坐标）" }
                     ?: "id=${id ?: "-"} text=${clickLabel ?: "-"}"
+                // 3.7.63: 点了链接但页面根本没跳转（必应/谷歌搜索结果的脚本拦截了 target=_blank 新窗口）。
+                // 明确报错并给出 href，让模型直接 browser(action=open, url=href)，不能把“完成”当成“已打开”。
+                if (blocked != null && blocked.startsWith("nav:")) {
+                    val href = blocked.removePrefix("nav:")
+                    return ToolResult(
+                        false,
+                        "Error: 点击了链接（$what）但页面没有跳转，还停在原来的页面上——这个链接被网页脚本拦截了（常见于必应/谷歌搜索结果的“在新窗口打开”），本次没有打开成功，不要对用户说已打开/已进入 B站。请立刻改用 browser(action=\"open\", url=\"$href\") 直接打开这个地址；如果用户只是让你“打开 B站/打开某网站”，直接 open 官网（B站=https://www.bilibili.com/），不要点旧搜索页里的链接。",
+                        "点击后页面没跳转",
+                        visionImages = listOfNotNull(shot),
+                    )
+                }
                 if (blocked != null) {
                     val hint2 = if (env.vision) "；已附上当前画面" else ""
                     return ToolResult(
@@ -248,8 +265,19 @@ object BrowserText {
         return if (clean.startsWith("http", true)) clean else "https://$clean"
     }
 
+    /** 3.7.63: 页面是不是必应/谷歌的搜索结果页（web_search 残留页）。 */
+    fun isSearchResidual(url: String): Boolean {
+        val u = url.lowercase()
+        return (u.contains("bing.com/search") || u.contains("google.com/search") || u.contains("google.com.hk/search")) && !u.contains("search.bilibili.com")
+    }
+
     fun normalizeUrl(raw: String): String {
         val u = raw.trim()
+        // 3.7.63: 小模型常写「B站 / bilibili / 哔哩哔哩」当网址；以前会落到必应搜索，现在直接打开官网。
+        val alias = u.lowercase().trim().trimEnd('/')
+        if (alias in setOf("b站", "b站首页", "b站官网", "哔哩哔哩", "哔哩哔哩首页", "bilibili", "bilibili首页", "bilibili.com", "www.bilibili.com", "https://bilibili.com", "https://www.bilibili.com", "http://bilibili.com", "http://www.bilibili.com")) {
+            return "https://www.bilibili.com/"
+        }
         return when {
             u.startsWith("http://", true) || u.startsWith("https://", true) -> u.takeWhile { !it.isWhitespace() }
             u.contains('.') && !u.contains(' ') -> "https://$u"

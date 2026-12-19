@@ -21,6 +21,12 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.63：web_search 后浏览器留在必应搜索页，模型点旧结果链接被新窗口拦截，B站任务卡在「这是哪个明星 - 搜索」并谎称已打开。
+        Release("3.7.63", listOf(
+            b("修复点击搜索结果链接没跳转却显示「完成」：点链接后页面标题/网址没变时明确报错并给出链接地址，要求模型直接 browser(action=open, url=地址) 打开，不再把没跳转当成已打开 B站。"),
+            b("「打开 B站 / bilibili / 哔哩哔哩」自动识别为官网 https://www.bilibili.com/；提示词要求浏览器任务第一步直接 open 目标网站，不要点上一次 web_search 留在浏览器里的必应结果页链接。"),
+            b("识图后核实人物时提示模型用候选名关键词搜索（如「白敬亭 边程 演员 对比」），不要重复搜「这是哪个明星」这种原问题；仍不确定就如实列出候选。"),
+        )),
         // 3.7.62：B站首页搜索框合成回车事件不生效（Vue 不响应 isTrusted=false），搜索只打了字没提交。
         Release("3.7.62", listOf(
             b("修复 B站首页搜索只打字不提交：type(submit=true) 或 press(Enter) 遇到搜索框时不再只发合成键盘事件——B站搜索框直接提交到 search.bilibili.com/all?keyword=关键词 并等结果页加载，其他网站搜索框优先 requestSubmit 表单/点搜索按钮。"),
