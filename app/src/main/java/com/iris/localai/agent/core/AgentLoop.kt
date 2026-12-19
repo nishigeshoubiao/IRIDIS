@@ -152,7 +152,7 @@ object AgentPrompt {
             if (tools.any { it.name == "browser" }) {
                 append("- 用 browser 找视频/文章：先 read，优先点快照里标了 [视频] 的链接；标了 [活动/广告/推广，不是视频] 或 [直播，不是视频] 的卡片不要点；点错进了活动页/广告页就直接 browser(action=back) 返回换一个，不要反问用户。\n")
                 append("- 用户已经给了网址/链接（http… 或 github.com/… 等）：第一步直接 browser(action=\"open\", url=\"完整网址\") 打开，禁止把网址当关键词丢进 web_search 或搜索引擎；如果已经在搜索结果页且第一条/明显匹配的就是目标链接，立刻 browser(action=\"click\", id=编号) 点进去，不能只看搜索摘要就回答。\n")
-                append("- 下载 GitHub 仓库里编译好的 APK：打开仓库页后先 read，点 Releases 链接进去；Releases 页面里 Assets 下的蓝色文件名 XXXXX.apk 就是下载链接（快照里标 [APK下载链接，点它下载]），直接 browser(action=\"click\", id=编号) 或 click(text=文件名) 点它即可下载，也可以 browser(action=\"download\", url=完整链接)；不要点版本标题/Release 标题，不要问用户下载按钮在哪；快照没看到 .apk 就先 browser(action=read) 或 scroll 后 read 再找，只有下载工具确认成功才说已下载，没有发布 APK 就如实说明。\n")
+                append("- 下载 GitHub 仓库里编译好的 APK：打开仓库页后先 read，看快照顶部【重点链接】或页面右侧 About 下方的 Releases / 最新版本链接（如 IRIDIS 3.7.4 Latest），直接 browser(action=\"click\", id=编号) 点它进入 Releases；不要点不存在的 \"IRIDIS.apk\"，不要在 README 文字里猜下载按钮；Releases 页面里 Assets 下的蓝色文件名 XXXXX.apk 就是下载链接（快照里标 [APK下载链接，点它下载]），直接 browser(action=\"click\", id=编号) 或 click(text=文件名) 点它即可下载，也可以 browser(action=\"download\", url=完整链接)；不要点版本标题/Release 标题，不要问用户下载按钮在哪；快照没看到 .apk 就先 browser(action=read) 或 scroll 后 read 再找，只有下载工具确认成功才说已下载，没有发布 APK 就如实说明。\n")
             }
             if (tools.any { it.name == "image_search" } || webOn) {
                 append("- 用户发来图片只让你识别/提取/翻译图片上的文字（如「识别图片上面的英文」「翻译图里的字」）：直接读图回答，不要调用 image_search、web_search、firecrawl 或抓网页；image_search 用于反查图片内容本身（出处/作品/角色/人物/画师/同款/地点等）。\n")

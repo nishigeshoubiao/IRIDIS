@@ -21,6 +21,11 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.61：GitHub 仓库首页的滚动容器带 tabindex，旧快照把它当按钮吞掉整页内容；长页面重点链接也不在首页快照里。
+        Release("3.7.61", listOf(
+            b("修复 GitHub 仓库首页快照只剩一行：带 tabindex 的大容器（repos-split-pane-content）不再被当成按钮吞掉子元素，现在能看到文件列表、README 和右侧 Releases 区域。"),
+            b("长页面快照分页时，顶部新增【重点链接】汇总 Releases / .apk / 下载 APK 链接及编号；GitHub 仓库首页直接点右侧 Releases 或 IRIDIS 3.7.4 Latest 的编号进入，不再去点不存在的 IRIDIS.apk 或猜坐标。"),
+        )),
         // 3.7.60：GitHub Releases 页面内容被 display:contents 包裹，旧快照看不到 Assets/.apk 链接，模型只能瞎点并反问用户。
         Release("3.7.60", listOf(
             b("修复 GitHub Releases 页面看不到下载链接：页面快照现在会进入 display:contents 容器（GitHub 新版布局），并等待 Assets 异步加载完成；蓝色 IRIDIS-xxx.apk 链接会被标成「[APK下载链接，点它下载]」，模型直接点它或按文字「apk/下载」就能下载。"),

@@ -874,12 +874,13 @@ function desc(e){var tag=e.tagName.toLowerCase();
  var l2=label(e);
  if(l2&&/^(发送|发布|提交|发表)$/.test(l2)){if(nearDm(e))l2=l2+'（发弹幕，不是评论）';else if(/^(发布|发表)$/.test(l2))return 'button "'+l2+'" ←发布按钮（评论框打好字后点它提交；发弹幕不在这里）';}
  return l2?'button "'+l2+'"':null;}
+function isWrap(e){try{var t=e.tagName;if(/^(DIV|SECTION|MAIN|ARTICLE|ASIDE|HEADER|FOOTER|NAV|FORM|TABLE|UL|OL|TBODY)$/.test(t)){var role=(e.getAttribute('role')||'').toLowerCase();if(/^(button|link|tab|menuitem|textbox|checkbox|radio|switch|combobox)$/.test(role)||e.hasAttribute('onclick')||e.isContentEditable)return false;if(e.querySelectorAll('a,button,input,textarea,select,[role=button],[role=link]').length>=3)return true;if(((e.innerText||'').trim()).length>80)return true;}}catch(x){}return false;}
 function walk(node){for(var c=node.firstChild;c;c=c.nextSibling){
  if(c.nodeType==3){cur+=' '+c.textContent;continue;}
  if(c.nodeType!=1)continue;
  var tag=c.tagName;if(/^(SCRIPT|STYLE|NOSCRIPT|SVG|TEMPLATE|IFRAME|CANVAS|SLOT)$/.test(tag))continue;
  if(!vis(c))continue;
- if(c.matches(SEL)){var d=desc(c);if(d){flush();n++;c.setAttribute('data-iris',n);out.push('['+n+'] '+d);}if(c.shadowRoot){flush();walk(c.shadowRoot);flush();}continue;}
+ if(c.matches(SEL)&&!isWrap(c)){var d=desc(c);if(d){flush();n++;c.setAttribute('data-iris',n);out.push('['+n+'] '+d);}if(c.shadowRoot){flush();walk(c.shadowRoot);flush();}continue;}
  var b=BLOCK.test(tag);if(b)flush();walk(c);
  if(c.shadowRoot){flush();walk(c.shadowRoot);flush();}
  if(b)flush();}}
