@@ -568,6 +568,8 @@ fun Composer(
                             else -> {}
                         }
                     } }
+                    // 3.7.56: 合并 3.6.5 新输入框后「观看」胶囊丢了——补回工具行（图标圆钮，和思考/技能同款；不依赖布局里有没有思考）。
+                    WatchPill(showText = false)
                 }
                 Spacer(Modifier.width(IrisSpace.S))
                 renderItem(HomeItem.VOICE)

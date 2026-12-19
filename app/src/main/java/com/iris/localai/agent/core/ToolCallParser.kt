@@ -1129,7 +1129,16 @@ object Args {
         (args[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
     }
 
-    fun int(args: JsonObject, vararg keys: String): Int? = str(args, *keys)?.trim()?.toDoubleOrNull()?.toInt()
+    fun int(args: JsonObject, vararg keys: String): Int? {
+        val s = str(args, *keys)?.trim() ?: return null
+        if (s.isEmpty()) return null
+        // 3.7.56: 小模型常把编号写成 "[44]" / "#44" / "id=44" / "编号44"——以前 toDoubleOrNull 直接 null，
+        // 导致 browser type 报「type 需要 id（输入框编号）或 label」。纯数字仍走原逻辑，其余提取第一个整数。
+        s.toDoubleOrNull()?.let { return it.toInt() }
+        val plain = s.replace(",", "")
+        plain.toDoubleOrNull()?.let { return it.toInt() }
+        return Regex("-?\\d+").find(plain)?.value?.toIntOrNull()
+    }
 
     fun bool(args: JsonObject, vararg keys: String): Boolean? = str(args, *keys)?.trim()?.lowercase()?.let {
         when (it) { "true", "1", "yes", "y" -> true; "false", "0", "no", "n" -> false; else -> null }

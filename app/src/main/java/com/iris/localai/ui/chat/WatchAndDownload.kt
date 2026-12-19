@@ -50,7 +50,7 @@ import java.util.Locale
  *  - 智能体正在操控浏览器、小窗或全屏浏览器页打开时高亮。
  */
 @Composable
-internal fun WatchPill(modifier: Modifier = Modifier) {
+internal fun WatchPill(modifier: Modifier = Modifier, showText: Boolean = true) {
     val context = LocalContext.current
     val driving by BrowserWatch.driving.collectAsStateWithLifecycle()
     val mini by BrowserViewer.mini
@@ -86,6 +86,7 @@ internal fun WatchPill(modifier: Modifier = Modifier) {
         segmentDp = 100,
         moveSlopDp = 16f,
         popupOriginX = 0.85f,
+        showText = showText,
     )
 }
 

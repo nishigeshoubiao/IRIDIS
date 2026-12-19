@@ -236,6 +236,7 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
 
     override fun click(id: Int): PageSnapshot? = exclusive {
         lastTap = null
+        clickBlocked = null
         val t = System.currentTimeMillis()
         val r = js(BrowserScripts.click(id)) ?: return@exclusive null
         if (!r.contains("ok")) return@exclusive null
@@ -246,6 +247,7 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
 
     override fun type(id: Int, text: String, submit: Boolean): PageSnapshot? = exclusive {
         lastTap = null
+        clickBlocked = null
         val t = System.currentTimeMillis()
         val r = js(BrowserScripts.type(id, text, submit)) ?: return@exclusive null
         if (!r.contains("ok")) return@exclusive null
@@ -767,18 +769,18 @@ function flush(){var t=cur.replace(/\s+/g,' ').trim();if(t)out.push(t);cur='';}
 function vis(e){return !!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);}
 function clean(s){return (s||'').replace(/\s+/g,' ').trim();}
 function label(e){var t=clean(e.innerText||'');var x=clean(e.getAttribute('aria-label')||e.getAttribute('title')||'');if(x&&t&&t.indexOf(x)<0&&x.length<=24&&t.length<=40)t=t+' ('+x+')';else if(!t)t=x||clean(e.getAttribute('placeholder')||e.getAttribute('data-placeholder')||e.getAttribute('aria-placeholder')||e.getAttribute('alt')||e.name||'');if(!t){var i=e.querySelector&&e.querySelector('img[alt]');if(i)t=clean(i.alt);}return t.slice(0,80);}
-// 3.7.54: B站等页面同时有「弹幕输入框」和「评论输入框」，评论没有发送按钮、回车提交——在快照里直接标清楚，避免小模型点错弹幕的「发送」。
-function hint(e,l){var s=(l||'');try{var n=e,k=0;while(n&&k++<14){s+=' '+(n.tagName||'')+' '+(n.id||'')+' '+(typeof n.className=='string'?n.className:'');n=n.parentNode||n.host;}}catch(x){}if(s.indexOf('弹幕')>=0||s.toLowerCase().indexOf('danmaku')>=0||s.toLowerCase().indexOf('dm-wrap')>=0)return ' ←弹幕框，不是评论';if(s.indexOf('评论')>=0||s.toLowerCase().indexOf('comment')>=0)return ' ←评论框，输入后按回车提交（没有发送按钮）';return '';}
-function nearDm(e){var r=e.getBoundingClientRect();var best=null,bd=1e18;all(document,[]).forEach(function(x){if(!x.matches)return;if(!x.matches('input,textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox]'))return;if(!vis(x))return;var q=x.getBoundingClientRect();if(q.width>700||q.height>300)return;var h=clean((x.getAttribute('placeholder')||'')+' '+(x.getAttribute('data-placeholder')||'')+' '+(x.getAttribute('aria-label')||'')+' '+(typeof x.className=='string'?x.className:''));var isDm=h.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h);var dx=Math.max(0,Math.max(q.left-r.right,r.left-q.right));var dy=Math.max(0,Math.max(q.top-r.bottom,r.top-q.bottom));var d=dx*dx+dy*dy-(isDm?1e9:0);if(d<bd){bd=d;best=x;}});if(!best)return false;var h2=clean((best.getAttribute('placeholder')||'')+' '+(best.getAttribute('data-placeholder')||'')+' '+(best.getAttribute('aria-label')||'')+' '+(typeof best.className=='string'?best.className:''));return h2.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h2);}
+// 3.7.54/3.7.56: B站等页面同时有「弹幕输入框」和「评论输入框」，评论可回车或滚到底点「发布」——在快照里直接标清楚，避免小模型点错弹幕的「发送」。
+function hint(e,l){var s=(l||'');try{var n=e,k=0;while(n&&k++<14){s+=' '+(n.tagName||'')+' '+(n.id||'')+' '+(typeof n.className=='string'?n.className:'');n=n.parentNode||n.host;}}catch(x){}if(s.indexOf('弹幕')>=0||s.toLowerCase().indexOf('danmaku')>=0||s.toLowerCase().indexOf('dm-wrap')>=0)return ' ←弹幕框，不是评论';if(s.indexOf('评论')>=0||s.toLowerCase().indexOf('comment')>=0)return ' ←评论框（可回车提交；没发出去就滚到下方点「发布」按钮）';return '';}
+function nearDm(e){var r=e.getBoundingClientRect();var best=null,bd=1e18;all(document,[]).forEach(function(x){if(!x.matches)return;if(!x.matches('input,textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox]'))return;if(!vis(x))return;var q=x.getBoundingClientRect();if(q.width>700||q.height>300)return;var h=clean((x.getAttribute('placeholder')||'')+' '+(x.getAttribute('data-placeholder')||'')+' '+(x.getAttribute('aria-label')||'')+' '+(typeof x.className=='string'?x.className:''));var isDm=h.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h);var dx=Math.max(0,Math.max(q.left-r.right,r.left-q.right));var dy=Math.max(0,Math.max(q.top-r.bottom,r.top-q.bottom));var d=dx*dx+dy*dy;if(d<bd){bd=d;best=x;}});if(!best||bd>90000)return false;var h2=clean((best.getAttribute('placeholder')||'')+' '+(best.getAttribute('data-placeholder')||'')+' '+(best.getAttribute('aria-label')||'')+' '+(typeof best.className=='string'?best.className:''));return h2.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h2);}
 function linkNote(e,l){try{var h=(e.href||e.getAttribute('href')||'');var lo=h.toLowerCase();var s=(l||'')+' '+(typeof e.className=='string'?e.className:'')+' '+(e.getAttribute('data-type')||'');if(/\/video\/(bv[0-9a-z]+|av\d+)/i.test(h))return ' [视频]';if(/live\.bilibili\.com|\/live\//i.test(lo))return ' [直播，不是视频]';if(/blackboard|activity|act-|promo|marketing|cm\.bilibili|advert|\/ad\b|\/ads?\/|campaign|mall\.bilibili|showroom/i.test(lo)||/(广告|推广|活动|创作激励|充能季|立即参与|立即下载|去看看|了解更多|下载客户端)/.test(s))return ' [活动/广告/推广，不是视频]';}catch(x){}return '';}
 function desc(e){var tag=e.tagName.toLowerCase();
- if(tag=='input'){var ty=(e.type||'text').toLowerCase();if(ty=='hidden')return null;var v=(ty=='password')?(e.value?'***':''):(e.value||'');if(ty=='checkbox'||ty=='radio')v=e.checked?'checked':'unchecked';var lb=label(e);return 'input:'+ty+' "'+lb+'"'+(v?' = '+v.slice(0,60):'')+hint(e,lb);}
+ if(tag=='input'){var ty=(e.type||'text').toLowerCase();if(ty=='hidden')return null;var v=(ty=='password')?(e.value?'***':''):(e.value||'');if(ty=='checkbox'||ty=='radio')v=e.checked?'checked':'unchecked';var lb=label(e);return 'input:'+ty+' "'+lb+'"'+(v?' = '+v.slice(0,60):'')+((ty=='checkbox'||ty=='radio')?'':hint(e,lb));}
  if(tag=='textarea'){var lb=label(e);return 'textarea "'+lb+'"'+(e.value?' = '+e.value.slice(0,60):'')+hint(e,lb);}
  if(e.isContentEditable||e.getAttribute('role')=='textbox'){var rv=clean(e.innerText||'');var lb=label(e);return 'input:rich "'+lb+'"'+(rv?' = '+rv.slice(0,60):'')+hint(e,lb);}
  if(tag=='select'){var o=e.options[e.selectedIndex];return 'select "'+label(e).slice(0,30)+'" = '+(o?o.text:'');}
  if(tag=='a'){var l=label(e);if(!l)l=clean(e.getAttribute('aria-label')||e.getAttribute('title')||'');if(!l)return null;return 'link "'+l+'"'+linkNote(e,l);}
  var l2=label(e);
- if(l2&&/^(发送|发布|提交|发表)$/.test(l2)&&nearDm(e))l2=l2+'（发弹幕，不是评论）';
+ if(l2&&/^(发送|发布|提交|发表)$/.test(l2)){if(nearDm(e))l2=l2+'（发弹幕，不是评论）';else if(/^(发布|发表)$/.test(l2))return 'button "'+l2+'" ←发布按钮（评论框打好字后点它提交；发弹幕不在这里）';}
  return l2?'button "'+l2+'"':null;}
 function walk(node){for(var c=node.firstChild;c;c=c.nextSibling){
  if(c.nodeType==3){cur+=' '+c.textContent;continue;}
@@ -874,38 +876,41 @@ return 'ok';})()
 var q=${jsStr(text)}.toLowerCase();
 var SEL='a[href],button,[role=button],[role=link],[role=tab],[role=menuitem],[role=textbox],[onclick],[aria-label],[title],[class*="like"],[class*="btn"],[class*="button"],[class*="coin"],[class*="share"],[class*="fav"],[tabindex]';
 function clean(s){return (s||'').replace(/\s+/g,' ').trim();}
+// 3.7.56: 小模型会把快照里的「4294 (点赞（Q）)」改写成中文括号/漏空格，直接比字符串会找不到——去掉标点空格再比。
+function norm(s){return clean(s).toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g,'');}
 function vis(e){return !!(e.offsetWidth||e.offsetHeight||e.getClientRects().length);}
 function all(root,o){var l=root.querySelectorAll('*');for(var i=0;i<l.length;i++){var e=l[i];if(e.shadowRoot)all(e.shadowRoot,o);o.push(e);}return o;}
 function lab(e){var t=clean(e.innerText||'');var x=clean((e.getAttribute('aria-label')||'')+' '+(e.getAttribute('title')||''));if(x&&t.toLowerCase().indexOf(x.toLowerCase())<0)t=(t?t+' ':'')+x;if(!t){var i=e.querySelector&&e.querySelector('img[alt]');if(i)t=clean(i.alt);}return t;}
 var els=all(document,[]);
+var nq=norm(q);
 var best=null,bestScore=1e18;var blocked=false;
-function nearDm(e){var r=e.getBoundingClientRect();var b=null,bd=1e18;all(document,[]).forEach(function(x){if(!x.matches)return;if(!x.matches('input,textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox]'))return;if(!vis(x))return;var qq=x.getBoundingClientRect();if(qq.width>700||qq.height>300)return;var h=clean((x.getAttribute('placeholder')||'')+' '+(x.getAttribute('data-placeholder')||'')+' '+(x.getAttribute('aria-label')||'')+' '+(typeof x.className=='string'?x.className:''));var isDm=h.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h);var dx=Math.max(0,Math.max(qq.left-r.right,r.left-qq.right));var dy=Math.max(0,Math.max(qq.top-r.bottom,r.top-qq.bottom));var d=dx*dx+dy*dy-(isDm?1e9:0);if(d<bd){bd=d;b=x;}});if(!b)return false;var h2=clean((b.getAttribute('placeholder')||'')+' '+(b.getAttribute('data-placeholder')||'')+' '+(b.getAttribute('aria-label')||'')+' '+(typeof b.className=='string'?b.className:''));return h2.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h2);}
+function nearDm(e){var r=e.getBoundingClientRect();var b=null,bd=1e18;all(document,[]).forEach(function(x){if(!x.matches)return;if(!x.matches('input,textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox]'))return;if(!vis(x))return;var qq=x.getBoundingClientRect();if(qq.width>700||qq.height>300)return;var h=clean((x.getAttribute('placeholder')||'')+' '+(x.getAttribute('data-placeholder')||'')+' '+(x.getAttribute('aria-label')||'')+' '+(typeof x.className=='string'?x.className:''));var isDm=h.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h);var dx=Math.max(0,Math.max(qq.left-r.right,r.left-qq.right));var dy=Math.max(0,Math.max(qq.top-r.bottom,r.top-qq.bottom));var d=dx*dx+dy*dy;if(d<bd){bd=d;b=x;}});if(!b||bd>90000)return false;var h2=clean((b.getAttribute('placeholder')||'')+' '+(b.getAttribute('data-placeholder')||'')+' '+(b.getAttribute('aria-label')||'')+' '+(typeof b.className=='string'?b.className:''));return h2.indexOf('弹幕')>=0||/danmaku|bpx-player-dm|dm-wrap|dm-input|dm-textarea/i.test(h2);}
 function isCommentPage(){var has=false;all(document,[]).forEach(function(x){if(!x.matches)return;if(!vis(x))return;if(!x.matches('textarea,[contenteditable]:not([contenteditable="false"]),[role=textbox],input'))return;var s=clean((x.getAttribute('placeholder')||'')+' '+(x.getAttribute('data-placeholder')||'')+' '+(x.getAttribute('aria-label')||'')+' '+(x.getAttribute('aria-placeholder')||''));var c=x.className&&typeof x.className=='string'?x.className:'';var tag=x.tagName||'';if(s.indexOf('评论')>=0||/comment/i.test(c)||/COMMENT/i.test(tag))has=true;});return has;}
 var commentPage=isCommentPage();
 function badSend(e,l){return commentPage&&/^(发送|发布|提交|发表)$/.test(clean(l))&&nearDm(e);}
 els.forEach(function(e){
   if(!vis(e))return;
   var l=lab(e);if(!l)return;
-  var ll=l.toLowerCase();
-  if(ll.indexOf(q)<0)return;
-  if(l.length>q.length+24)return;
+  var ll=norm(l);
+  if(!nq||ll.indexOf(nq)<0)return;
+  if(ll.length>nq.length+24)return;
   if(badSend(e,l)){blocked=true;return;}
   var r=e.getBoundingClientRect();var area=r.width*r.height;
   if(area<=0||area>300000)return;
-  var score=(ll===q?0:500)+l.length*10+area/10000;
+  var score=(ll===nq?0:500)+ll.length*10+area/10000;
   if(score<bestScore){bestScore=score;best=e;}
 });
 if(!best){
   els.forEach(function(e){
     if(!vis(e))return;
     var t=clean(e.innerText||'');if(!t)return;
-    var tl=t.toLowerCase();
-    if(tl!==q&&tl.indexOf(q)!==0)return;
-    if(t.length>q.length+12)return;
+    var tl=norm(t);
+    if(!nq||(tl!==nq&&tl.indexOf(nq)!==0))return;
+    if(tl.length>nq.length+12)return;
     if(badSend(e,t)){blocked=true;return;}
     var r=e.getBoundingClientRect();var area=r.width*r.height;
     if(area<=0||area>120000)return;
-    var score=(tl===q?0:300)+t.length*10+area/10000;
+    var score=(tl===nq?0:300)+tl.length*10+area/10000;
     if(score<bestScore){bestScore=score;best=e;}
   });
 }
