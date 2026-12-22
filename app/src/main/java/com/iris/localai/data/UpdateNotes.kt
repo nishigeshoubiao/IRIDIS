@@ -21,6 +21,10 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.70：修复内置 MobiInfer 的 JNI 转接库依赖 libc++_shared.so、在手机上 dlopen 失败的问题。
+        Release("3.7.70", listOf(
+            f("修复 MobiInfer 引擎加载时报 library libc++_shared.so not found 的问题：JNI 转接库改为静态链接 C++ 运行库，不再依赖系统里缺失的 libc++_shared.so。"),
+        )),
         // 3.7.69：单 APK 内置 MobiInfer v0.5.10 Hexagon NPU 引擎，直接导入 Qwen4-35B-A3B 分块模型目录。
         Release("3.7.69", listOf(
             f("内置 MobiInfer Hexagon NPU 推理引擎：将 Qwen4-35B-A3B 的完整 MobiInfer 模型目录（含 models/qwen4-les-hexagon.gguf、models 里的 draft/mmproj，以及 experts-htp-tiled/）放到 下载/IRIDIS/models/ 或 App 模型目录，刷新后会在本地模型列表里显示为「Qwen4-35B-A3B (MobiInfer NPU)」，可直接加载对话，不再需要另装 MobiInfer App。"),
