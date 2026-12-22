@@ -46,7 +46,7 @@ class V3030601Test {
     }
 
     @Test fun presets() {
-        assertEquals(listOf("DeepSeek", "硅基流动", "OpenRouter"), RemotePresets.ALL.map { it.name })
+        assertEquals(listOf("DeepSeek", "硅基流动", "OpenRouter", "MobiInfer 本地"), RemotePresets.ALL.map { it.name })
         RemotePresets.ALL.forEach { assertTrue(it.baseUrl, RemoteUrls.valid(it.baseUrl)) }
     }
 

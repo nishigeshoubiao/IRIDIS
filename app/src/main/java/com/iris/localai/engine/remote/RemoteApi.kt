@@ -57,6 +57,8 @@ object RemotePresets {
         Preset("DeepSeek", "https://api.deepseek.com/v1"),
         Preset("硅基流动", "https://api.siliconflow.cn/v1"),
         Preset("OpenRouter", "https://openrouter.ai/api/v1"),
+        // 3.7.68：MobiInfer（IPADS-SAI）Android App 内置的 OpenAI 兼容 Local API（默认端口 8080，无鉴权时 key 随便填）。
+        Preset("MobiInfer 本地", "http://127.0.0.1:8080/v1"),
     )
 }
 
