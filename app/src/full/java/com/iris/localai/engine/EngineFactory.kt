@@ -13,13 +13,14 @@ import com.iris.localai.engine.geniex.GenieXSupport
 import com.iris.localai.engine.litert.LiteRtEngine
 import com.iris.localai.engine.llama.LlamaEngine
 import com.iris.localai.engine.mnn.MnnEngine
+import com.iris.localai.engine.mobi.MobiEngine
 
 /**
  * "full" flavour: GGUF (llama.cpp) + LiteRT-LM 0.18 + MNN-LLM 3.6.1, and (2.2.0) Qualcomm GenieX 0.8.0
  * for GGUF (when chosen per model / as the default GGUF engine) and AI Hub QAIRT bundle folders.
  */
 object EngineFactory {
-    val supportedFormats: Set<ModelFormat> = setOf(ModelFormat.GGUF, ModelFormat.LITERT, ModelFormat.MNN, ModelFormat.QAIRT, ModelFormat.EDGE0)
+    val supportedFormats: Set<ModelFormat> = setOf(ModelFormat.GGUF, ModelFormat.LITERT, ModelFormat.MNN, ModelFormat.QAIRT, ModelFormat.EDGE0, ModelFormat.MOBI)
 
     // 3.4.6：天玑 NPU 已移除，NPU 只有高通一条路。
     fun npu(context: Context): NpuSupport = QualcommNpuRuntime.get(context)
@@ -33,6 +34,7 @@ object EngineFactory {
         ModelFormat.MNN -> MnnEngine(context)
         ModelFormat.QAIRT -> GenieXEngine(context)
         ModelFormat.EDGE0 -> Edge0Engine()
+        ModelFormat.MOBI -> MobiEngine(context)
         ModelFormat.REMOTE -> com.iris.localai.engine.remote.RemoteEngine(context)
     }
 }

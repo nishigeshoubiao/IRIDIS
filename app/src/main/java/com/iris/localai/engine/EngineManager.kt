@@ -6,6 +6,7 @@ import com.iris.localai.data.EffectiveModelConfig
 import com.iris.localai.data.ModelConfigRepository
 import com.iris.localai.data.TokenLimit
 import com.iris.localai.engine.geniex.GenieX
+import com.iris.localai.engine.mobi.MobiBundle
 import com.iris.localai.engine.geniex.GgufEngineRule
 import com.iris.localai.engine.llama.LlamaNative
 import com.iris.localai.engine.llama.MmprojPairing
@@ -183,6 +184,7 @@ class EngineManager(
         options: List<BackendOption>? = null,
     ): String = when (model.format) {
         ModelFormat.QAIRT -> GenieX.ENGINE_GENIEX
+        ModelFormat.MOBI -> MobiBundle.ENGINE_ID
         ModelFormat.GGUF -> {
             val opts = options ?: backendOptions(model)
             val b = backend ?: BackendCapabilities.preferred(cfg.backend, model.format, model.fileName, opts)
@@ -236,6 +238,9 @@ class EngineManager(
         if (model.format == ModelFormat.REMOTE) return MemoryPreflight.Verdict(MemoryPreflight.Level.OK, 0, 0, null) to false
         // 3.4.5：Edge0 边用边从存储读专家，不整个进内存，按文件大小估会把 35B 算成 27 GB，也会误把上下文缩到 4096 以下
         if (model.format == ModelFormat.EDGE0) return MemoryPreflight.Verdict(MemoryPreflight.Level.OK, 0, 0, null) to false
+        // 3.7.69: MobiInfer streams the 40 expert layers to Hexagon NPU and keeps only a small host window;
+        // the GGUF file-size RAM estimate would falsely flag a 25 GB bundle as impossible.
+        if (model.format == ModelFormat.MOBI) return MemoryPreflight.Verdict(MemoryPreflight.Level.OK, 0, 0, null) to false
         val mi = android.app.ActivityManager.MemoryInfo()
         appContext.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(mi)
         // the vision projector (mmproj) is loaded too — count it.
@@ -683,7 +688,7 @@ class EngineManager(
                 // bounded warm-up (WarmUpGuard): a first generation that never answers no longer
                 // keeps the load in flight forever; its own cancellation propagates (no runCatching).
                 // 3.3.6：外部模型不预热（预热会真的发一次请求）
-                if (cfg.warmup && model.format != ModelFormat.REMOTE) {
+                if (cfg.warmup && model.format != ModelFormat.REMOTE && model.format != ModelFormat.MOBI) {
                     val w = WarmUpGuard.run(onTimeout = { e?.cancel() }) { warmUp(e!!) }
                     if (w == WarmUpGuard.Outcome.TIMED_OUT) {
                         Log.w(TAG, "warm-up timed out after ${WarmUpGuard.TIMEOUT_MS}ms: ${model.fileName}")

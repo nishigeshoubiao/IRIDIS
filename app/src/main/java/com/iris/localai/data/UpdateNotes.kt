@@ -21,6 +21,11 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.69：单 APK 内置 MobiInfer v0.5.10 Hexagon NPU 引擎，直接导入 Qwen4-35B-A3B 分块模型目录。
+        Release("3.7.69", listOf(
+            f("内置 MobiInfer Hexagon NPU 推理引擎：将 Qwen4-35B-A3B 的完整 MobiInfer 模型目录（含 models/qwen4-les-hexagon.gguf、models 里的 draft/mmproj，以及 experts-htp-tiled/）放到 下载/IRIDIS/models/ 或 App 模型目录，刷新后会在本地模型列表里显示为「Qwen4-35B-A3B (MobiInfer NPU)」，可直接加载对话，不再需要另装 MobiInfer App。"),
+            f("MobiInfer 引擎通过独立 JNI 隔离加载，不影响原有 llama.cpp / MNN / LiteRT / GenieX 模型；分块专家包只支持骁龙 Hexagon NPU。"),
+        )),
         // 3.7.68：外部模型预设加入 MobiInfer 本地接口（手机端 OpenAI 兼容 Local API），方便配合 MobiInfer 的 Hexagon NPU 推理使用。
         Release("3.7.68", listOf(
             f("外部模型预设新增「MobiInfer 本地」（http://127.0.0.1:8080/v1）：在 MobiInfer 里加载模型并开启本地 API 后，IRIDIS 可直接调用它的 OpenAI 兼容接口；无鉴权时 API Key 随便填。"),

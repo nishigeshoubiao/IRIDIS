@@ -180,6 +180,15 @@ object BackendCapabilities {
                 BackendOption(Backend.GPU, false, I18n.s(R.string.e265_cpu_only)),
                 BackendOption(Backend.NPU, false, I18n.s(R.string.e265_cpu_only)),
             )
+            ModelFormat.MOBI -> if (!env.fullFlavor) listOf(
+                BackendOption(Backend.CPU, false, "需安装 full 版本"),
+                BackendOption(Backend.GPU, false, "需安装 full 版本"),
+                BackendOption(Backend.NPU, false, "需安装 full 版本"),
+            ) else listOf(
+                BackendOption(Backend.NPU, true, detail = "Hexagon HTP · MobiInfer v0.5.10"),
+                BackendOption(Backend.GPU, false, "MobiInfer 分块专家包仅支持 Hexagon NPU"),
+                BackendOption(Backend.CPU, false, "MobiInfer 分块专家包仅支持 Hexagon NPU"),
+            )
         }
     }
 
@@ -196,6 +205,7 @@ object BackendCapabilities {
         ModelFormat.MNN -> EngineFeatures(mmap = true)
         ModelFormat.QAIRT -> GenieXRules.QAIRT_FEATURES
         ModelFormat.EDGE0 -> EngineFeatures(minP = false, repeatPenalty = false)
+        ModelFormat.MOBI -> EngineFeatures(minP = false, repeatPenalty = false, seed = false)
         ModelFormat.REMOTE -> EngineFeatures(minP = false, repeatPenalty = false, presenceFrequency = true, seed = true)
     }
 
@@ -206,6 +216,7 @@ object BackendCapabilities {
         ModelFormat.MNN -> I18n.s(R.string.engine_4d508e)
         ModelFormat.QAIRT -> I18n.s(R.string.engine_c7c233)
         ModelFormat.EDGE0 -> I18n.s(R.string.e265_no_shift)
+        ModelFormat.MOBI -> "MobiInfer 由 NPU 运行时管理上下文，不支持 llama.cpp 式上下文平移"
         ModelFormat.REMOTE -> null
     }
 

@@ -77,3 +77,7 @@
 -dontwarn com.gemalto.jp2.**
 -dontwarn org.bouncycastle.**
 -dontwarn com.tom_roush.**
+
+# 3.7.69: bundled MobiInfer JNI surface (libmobishim.so forwards to libmobiinfer.so by name).
+-keep class com.mobiinfer.demo.** { *; }
+-keep class com.iris.localai.engine.mobi.** { *; }

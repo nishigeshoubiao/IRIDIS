@@ -1,5 +1,6 @@
 package com.iris.localai.data
 
+import com.iris.localai.engine.mobi.MobiBundle
 import com.iris.localai.I18n
 import com.iris.localai.R
 import com.iris.localai.engine.edge0.Edge0Assets
@@ -102,6 +103,9 @@ class ModelRepository(private val context: Context) {
     private fun entriesOf(f: File, mnn: Boolean): List<LocalModel> {
         // an Edge0 asset folder holds .gguf files too — never list them as GGUF models.
         if (f.isDirectory && !f.name.endsWith(PART_SUFFIX) && Edge0Assets.isAssetDir(f)) return listOfNotNull(entryOf(f, mnn))
+        // 3.7.69: MobiInfer Qwen4 NPU bundle = folder, not a single GGUF; never list its inner files as GGUF.
+        if (f.isDirectory && !f.name.endsWith(PART_SUFFIX) && ModelFormat.MOBI in EngineFactory.supportedFormats && MobiBundle.isBundle(f))
+            return listOfNotNull(entryOf(f, mnn))
         if (f.isDirectory && !f.name.endsWith(PART_SUFFIX) && !f.name.startsWith(".") && ModelFormat.GGUF in EngineFactory.supportedFormats) {
             val names = f.list().orEmpty().toList()
             if (!(mnn && MnnModels.isModelDir(f))) {
@@ -123,6 +127,8 @@ class ModelRepository(private val context: Context) {
             if (mnn && MnnModels.isModelDir(f)) return LocalModel(f.name, f.absolutePath, MnnModels.folderSize(f), ModelFormat.MNN)
             if (ModelFormat.EDGE0 in EngineFactory.supportedFormats && Edge0Assets.isAssetDir(f))
                 return LocalModel(f.name, f.absolutePath, MnnModels.folderSize(f), ModelFormat.EDGE0)
+            if (ModelFormat.MOBI in EngineFactory.supportedFormats && MobiBundle.isBundle(f))
+                return LocalModel(f.name, f.absolutePath, MnnModels.folderSize(f), ModelFormat.MOBI)
             // Qualcomm AI Hub QAIRT bundle folders (GenieX, full flavour).
             if (ModelFormat.QAIRT in EngineFactory.supportedFormats &&
                 QairtBundle.isFileSet(f.list().orEmpty().toSet())
