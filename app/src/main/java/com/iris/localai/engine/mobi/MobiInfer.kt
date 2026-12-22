@@ -67,8 +67,8 @@ internal object MobiNativeHolder {
     private val FILES = listOf(
         "libmobishim.so", "libmobiinfer.so", "libomni.so", "libmtmd.so", "libllama-common.so",
         "libllama.so", "libggml.so", "libggml-cpu.so", "libggml-base.so", "libggml-hexagon.so",
-        "libomp.so", "libggml-htp-v73.so", "libggml-htp-v75.so", "libggml-htp-v79.so",
-        "libggml-htp-v81.so", "libggml-htp-v85.so",
+        "libomp.so", "libggml-vulkan.so", "libggml-htp-v73.so", "libggml-htp-v75.so",
+        "libggml-htp-v79.so", "libggml-htp-v81.so", "libggml-htp-v85.so",
     )
     @Volatile private var instance: LlamaEngine? = null
 

@@ -21,6 +21,10 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.71：补回 MobiInfer 官方依赖的 libggml-vulkan.so，它同时提供 libomni/libllama 所需的 C++ 运行库符号。
+        Release("3.7.71", listOf(
+            f("修复 MobiInfer 加载时报 libomni.so 找不到 std::__ndk1::cout 的问题：补回官方发行包里的 libggml-vulkan.so（它同时承载整套 C++ 运行库符号），并保持官方原始依赖关系。"),
+        )),
         // 3.7.70：修复内置 MobiInfer 的 JNI 转接库依赖 libc++_shared.so、在手机上 dlopen 失败的问题。
         Release("3.7.70", listOf(
             f("修复 MobiInfer 引擎加载时报 library libc++_shared.so not found 的问题：JNI 转接库改为静态链接 C++ 运行库，不再依赖系统里缺失的 libc++_shared.so。"),
