@@ -21,6 +21,12 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.72：MobiInfer 速度修复——用原生 prefill/decode 统计、0 温度贪心保留、多轮复用 KV 缓存、官方弹性内存预算。
+        Release("3.7.72", listOf(
+            f("修复 MobiInfer 测速显示读取 0.0 / 生成只有 4.5 且提示没有可用组合：改为读取原生 prefill/decode 耗时与 token 数，不再把预填充时间算进生成速度；同时保留 0.0 贪心采样，让 DFlash2 投机解码快路径生效。"),
+            f("修复多轮对话越来越慢：连续对话不再每轮清空重放全部历史，直接复用 MobiInfer 的 KV 缓存与前缀缓存；切换对话、编辑或重试时才重放历史。"),
+            f("内存预算改为 MobiInfer 官方默认的弹性模式（按总内存扣除预留），加载后在模型信息里显示原生实际后端。"),
+        )),
         // 3.7.71：补回 MobiInfer 官方依赖的 libggml-vulkan.so，它同时提供 libomni/libllama 所需的 C++ 运行库符号。
         Release("3.7.71", listOf(
             f("修复 MobiInfer 加载时报 libomni.so 找不到 std::__ndk1::cout 的问题：补回官方发行包里的 libggml-vulkan.so（它同时承载整套 C++ 运行库符号），并保持官方原始依赖关系。"),

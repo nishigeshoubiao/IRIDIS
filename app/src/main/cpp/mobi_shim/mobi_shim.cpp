@@ -183,3 +183,30 @@ Java_com_mobiinfer_demo_LlamaEngine_nativeMoeStats(JNIEnv *env, jobject thiz) {
     auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_nativeMoeStats"));
     return fn ? fn(env, thiz) : nullptr;
 }
+extern "C" JNIEXPORT void JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_resetPerformanceStatsNative(JNIEnv *env, jobject thiz) {
+    using Fn = void (*)(JNIEnv *, jobject);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_resetPerformanceStatsNative"));
+    if (fn) fn(env, thiz);
+}
+
+extern "C" JNIEXPORT jdoubleArray JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_readPerformanceStatsNative(JNIEnv *env, jobject thiz) {
+    using Fn = jdoubleArray (*)(JNIEnv *, jobject);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_readPerformanceStatsNative"));
+    return fn ? fn(env, thiz) : nullptr;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_wasContextTruncatedNative(JNIEnv *env, jobject thiz) {
+    using Fn = jboolean (*)(JNIEnv *, jobject);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_wasContextTruncatedNative"));
+    return fn ? fn(env, thiz) : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_nativeIsLowVmem(JNIEnv *env, jobject thiz) {
+    using Fn = jboolean (*)(JNIEnv *, jobject);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_nativeIsLowVmem"));
+    return fn ? fn(env, thiz) : JNI_FALSE;
+}

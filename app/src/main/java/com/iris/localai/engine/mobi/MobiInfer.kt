@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToLong
 
 /** Layout of a MobiInfer Qwen4-35B-A3B NPU bundle (same layout its official Android app uses). */
 object MobiBundle {
@@ -116,14 +117,19 @@ internal object MobiNativeHolder {
  *
  * Qwen4-35B-A3B runs as a tiled-expert GGUF bundle: the dense backbone stays in Arm memory and
  * the 40 expert layers stream from `experts-htp-tiled` to the Hexagon HTP on demand. The runtime
- * keeps its own chat history internally, so for every turn we seed the full history via
- * restoreHistory (system + earlier turns) and submit only the newest user message.
+ * keeps its own chat history and KV cache. Consecutive turns that extend the tracked history are
+ * submitted incrementally (keeping prefix/KV reuse); branching/editing falls back to restoreHistory.
  */
 class MobiEngine(private val context: Context) : InferenceEngine {
+    private data class Turn(val role: String, val content: String)
+
     @Volatile private var loaded = false
     @Volatile private var cancelled = false
     @Volatile private var contextSize = 16_384
     @Volatile private var engine: LlamaEngine? = null
+    private var trackedSystem: String? = null
+    private var trackedTurns: List<Turn> = emptyList()
+    private var hasTrackedState = false
 
     override suspend fun load(model: LocalModel, config: LoadConfig, onProgress: (Float) -> Unit): ModelDetails {
         return withContext(Dispatchers.IO) {
@@ -139,8 +145,11 @@ class MobiEngine(private val context: Context) : InferenceEngine {
             val ctx = config.contextLength.takeIf { it > 0 }?.coerceIn(1024, 16_384) ?: 16_384
             val mi = ActivityManager.MemoryInfo()
             context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(mi)
-            val totalMb = (mi.totalMem / (1024L * 1024L)).toInt().takeIf { it > 0 } ?: 12_288
-            val budgetMb = (((totalMb - 3072) / 100) * 100).coerceIn(2048, 10_200)
+            // Mirror MobiInfer's default elastic budget: reserve max(3 GB, 20% RAM), step 100 MB.
+            val totalMb = (mi.totalMem / 1_000_000L).toInt().takeIf { it > 0 } ?: 16_000
+            val reserve = maxOf(3072, totalMb / 5)
+            val usable = ((totalMb - reserve) / 100) * 100
+            val budgetMb = 3800 + (((usable - 3800).coerceAtLeast(0)) / 100) * 100
 
             val e = try {
                 MobiNativeHolder.ensureInitialized(context)
@@ -149,8 +158,10 @@ class MobiEngine(private val context: Context) : InferenceEngine {
             }
             engine = e
             cancelled = false
+            hasTrackedState = false
+            trackedTurns = emptyList()
             onProgress(0.15f)
-            e.setElasticResizeEnabledNative(false)
+            e.setElasticResizeEnabledNative(true)
             runCatching { e.setImageTokenLimitsNative(64, 1024) }
             e.setEnableThinkingNative(true)
             e.setSamplingTemperatureNative(0.7f)
@@ -170,9 +181,15 @@ class MobiEngine(private val context: Context) : InferenceEngine {
             }
             loaded = true
             contextSize = ctx
+            val code = runCatching { e.nativeGetActiveBackend() }.getOrNull().orEmpty().trim()
+            val actualBackend = when (code.uppercase()) {
+                "NPU_HEXAGON" -> Backend.NPU
+                "GPU_VULKAN" -> Backend.GPU
+                else -> Backend.CPU
+            }
             val desc = runCatching { e.nativeGetBackendDescription() }.getOrNull().orEmpty().trim()
-            val backendText = "NPU · Hexagon · MobiInfer" + if (desc.isNotEmpty()) " · $desc" else ""
-            Log.i("IrisMobiInfer", "loaded ${main.name} ctx=$ctx budget=${budgetMb}MB backend=$backendText")
+            val backendText = "MobiInfer v0.5.10" + if (desc.isNotEmpty()) " · $desc" else if (code.isNotEmpty()) " · $code" else ""
+            Log.i("IrisMobiInfer", "loaded ${main.name} ctx=$ctx budget=${budgetMb}MB elastic=true backendCode=$code desc=$desc")
             onProgress(1f)
             ModelDetails(
                 description = "Qwen4-35B-A3B · MobiInfer Hexagon NPU",
@@ -184,7 +201,7 @@ class MobiEngine(private val context: Context) : InferenceEngine {
                 supportsAudio = false,
                 hasChatTemplate = true,
                 backend = backendText,
-                activeBackend = Backend.NPU,
+                activeBackend = actualBackend,
             )
         }
     }
@@ -204,53 +221,95 @@ class MobiEngine(private val context: Context) : InferenceEngine {
             emit(GenEvent.Done(StopReason.ERROR, null, "没有可发送的用户消息"))
             return@flow
         }
-        val current = turns[lastUser].content
-        val prior = turns.subList(0, lastUser)
+        val activeTurns = turns.subList(0, lastUser + 1).map {
+            Turn(if (it.role == PromptMessage.ASSISTANT) "assistant" else "user", it.content)
+        }
+        val current = activeTurns.last().content
+        val prior = activeTurns.subList(0, activeTurns.size - 1)
         val maxNew = if (params.maxNewTokens > 0) params.maxNewTokens.coerceAtMost(32_768) else 2048
         val started = System.currentTimeMillis()
+        var firstPieceAt = 0L
         var count = 0
         var reason = StopReason.END
+        val reply = StringBuilder()
+
+        val continuesTracked = hasTrackedState && trackedSystem == system &&
+            activeTurns.size == trackedTurns.size + 1 &&
+            activeTurns.subList(0, trackedTurns.size) == trackedTurns
         try {
             e.setEnableThinkingNative(!params.disableThinking)
-            e.setSamplingTemperatureNative(params.temperature.coerceIn(0.1f, 1.5f))
+            // IRIDIS benchmarks use temperature 0.0 (greedy). Keep it exact: MobiInfer's
+            // greedy/speculative fast path is selected by temp == 0.
+            e.setSamplingTemperatureNative(params.temperature.coerceIn(0f, 1.5f))
             runCatching { e.setToolSchemasNative(null) }
-            e.fullReset()
-            val roles = ArrayList<String>(prior.size + 1)
-            val texts = ArrayList<String>(prior.size + 1)
-            if (system.isNotEmpty()) { roles.add("system"); texts.add(system) }
-            prior.forEach { m ->
-                roles.add(if (m.role == PromptMessage.ASSISTANT) "assistant" else "user")
-                texts.add(m.content)
-            }
-            if (roles.isNotEmpty()) {
-                val rc = e.restoreHistory(
-                    roles.toTypedArray(), texts.toTypedArray(), IntArray(roles.size), emptyArray(),
-                )
-                if (rc != 0) throw IllegalStateException("恢复历史失败（$rc）")
+            if (!continuesTracked) {
+                e.fullReset()
+                hasTrackedState = false
+                trackedTurns = emptyList()
+                val roles = ArrayList<String>(prior.size + 1)
+                val texts = ArrayList<String>(prior.size + 1)
+                if (system.isNotEmpty()) { roles.add("system"); texts.add(system) }
+                prior.forEach { m -> roles.add(m.role); texts.add(m.content) }
+                if (roles.isNotEmpty()) {
+                    val rc = e.restoreHistory(
+                        roles.toTypedArray(), texts.toTypedArray(), IntArray(roles.size), emptyArray(),
+                    )
+                    if (rc != 0) throw IllegalStateException("恢复历史失败（$rc）")
+                }
             }
             if (cancelled) { emit(GenEvent.Done(StopReason.CANCELLED, null)); return@flow }
+            runCatching { e.resetPerformanceStatsNative() }
             val rc = e.processUserPrompt(current, maxNew)
             if (rc != 0) throw IllegalStateException("提交用户消息失败（$rc）：${e.lastErrorNative().orEmpty().trim()}")
             e.onPrefillProgress = null
             while (!cancelled) {
                 val piece = e.generateNextToken() ?: break
                 if (piece.isNotEmpty()) {
+                    if (firstPieceAt == 0L) firstPieceAt = System.currentTimeMillis()
                     count++
+                    reply.append(piece)
                     emit(GenEvent.Piece(piece))
                     if (count >= maxNew) { reason = StopReason.MAX_TOKENS; break }
                 }
             }
             if (cancelled) reason = StopReason.CANCELLED
+            if (reason != StopReason.CANCELLED && reply.isNotEmpty()) {
+                trackedSystem = system
+                trackedTurns = activeTurns + Turn("assistant", reply.toString())
+                hasTrackedState = true
+            } else {
+                hasTrackedState = false
+            }
         } catch (t: CancellationException) {
+            hasTrackedState = false
             runCatching { e.nativeCancelGeneration() }
             reason = StopReason.CANCELLED
         } catch (t: Throwable) {
+            hasTrackedState = false
             val msg = t.message ?: t.javaClass.simpleName
             val err = runCatching { e.lastErrorNative() }.getOrNull()?.trim().orEmpty()
             emit(GenEvent.Done(StopReason.ERROR, null, if (err.isNotEmpty()) "$msg（$err）" else msg))
             return@flow
         }
-        emit(GenEvent.Done(reason, GenerationStats(generatedTokens = count, generateMs = (System.currentTimeMillis() - started).coerceAtLeast(1))))
+        val now = System.currentTimeMillis()
+        val wall = (now - started).coerceAtLeast(1)
+        val perf = runCatching { e.readPerformanceStatsNative() }.getOrNull()
+        val pMs = perf?.getOrNull(0)?.roundToLong()?.takeIf { it > 0 }
+        val pTok = perf?.getOrNull(1)?.toInt()?.coerceAtLeast(0) ?: 0
+        val dMs = perf?.getOrNull(2)?.roundToLong()?.takeIf { it > 0 }
+        val dTok = perf?.getOrNull(3)?.toInt()?.coerceAtLeast(0) ?: 0
+        val effTok = if (dTok > 0) dTok else count
+        val effDecodeMs = dMs ?: if (firstPieceAt > 0) (now - firstPieceAt).coerceAtLeast(1) else wall
+        val effPrefillMs = pMs ?: if (firstPieceAt > 0) (firstPieceAt - started).coerceAtLeast(1) else 0L
+        val stats = GenerationStats(
+            promptTokens = pTok,
+            reusedTokens = 0,
+            generatedTokens = effTok,
+            prefillMs = effPrefillMs,
+            generateMs = effDecodeMs,
+        )
+        Log.i("IrisMobiInfer", "turn done reason=$reason tok=$effTok promptTok=$pTok prefillMs=$effPrefillMs decodeMs=$effDecodeMs tracked=$hasTrackedState")
+        emit(GenEvent.Done(reason, stats))
     }.flowOn(Dispatchers.IO)
 
     override fun cancel() {
@@ -259,11 +318,15 @@ class MobiEngine(private val context: Context) : InferenceEngine {
     }
 
     override suspend fun resetContext() {
+        hasTrackedState = false
+        trackedTurns = emptyList()
         if (loaded) withContext(Dispatchers.IO) { runCatching { engine?.fullReset() } }
     }
 
     override suspend fun unload() {
         loaded = false
+        hasTrackedState = false
+        trackedTurns = emptyList()
         val e = engine ?: return
         withContext(Dispatchers.IO) {
             runCatching { e.nativeCancelGeneration() }

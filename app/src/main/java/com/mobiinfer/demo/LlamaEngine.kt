@@ -42,6 +42,10 @@ class LlamaEngine {
     external fun nativeGetBackendDescription(): String?
     external fun lastErrorNative(): String?
     external fun nativeMoeStats(): String?
+    external fun resetPerformanceStatsNative()
+    external fun readPerformanceStatsNative(): DoubleArray
+    external fun wasContextTruncatedNative(): Boolean
+    external fun nativeIsLowVmem(): Boolean
 
     companion object {
         const val TAG = "IrisMobiInfer"
