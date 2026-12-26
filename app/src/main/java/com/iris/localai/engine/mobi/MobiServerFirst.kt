@@ -258,10 +258,14 @@ internal object MobiServerFirst {
 
             while (!done) {
                 if (isCancelled()) {
+                    // 3.7.132：取消时如果服务端还没发最终 timings，不能拿字符数冒充 token 数，
+                    // 也不能把没有计时的 decodeMs=0 混进多回合平均；只上报真实 timings。
+                    val timed = predictedN > 0 && predictedMs > 0
                     return Result(ok = false, error = "cancelled", beforeFirstPiece = !emittedAny,
                         reason = StopReason.CANCELLED, promptTokens = promptN, promptMs = promptMs.toLong(),
-                        generatedTokens = predictedN.takeIf { it > 0 } ?: contentBuf.length,
-                        decodeMs = predictedMs.toLong(), cacheN = cacheN, draftN = draftN, draftAccepted = draftAccepted,
+                        generatedTokens = if (timed) predictedN else 0,
+                        decodeMs = if (timed) predictedMs.toLong() else 0L,
+                        cacheN = cacheN, draftN = draftN, draftAccepted = draftAccepted,
                         answer = contentBuf.toString())
                 }
                 val line = reader.readLine() ?: break
@@ -299,9 +303,12 @@ internal object MobiServerFirst {
                 emit("\n</think>\n\n")
             }
             if (isCancelled()) {
+                val timed = predictedN > 0 && predictedMs > 0
                 return Result(ok = false, error = "cancelled", beforeFirstPiece = !emittedAny,
                     reason = StopReason.CANCELLED, promptTokens = pTok, promptMs = pMs,
-                    generatedTokens = gTok, decodeMs = dMs, cacheN = cacheN, draftN = draftN,
+                    generatedTokens = if (timed) predictedN else 0,
+                    decodeMs = if (timed) predictedMs.toLong() else 0L,
+                    cacheN = cacheN, draftN = draftN,
                     draftAccepted = draftAccepted, answer = contentBuf.toString())
             }
             if (!emittedAny) {

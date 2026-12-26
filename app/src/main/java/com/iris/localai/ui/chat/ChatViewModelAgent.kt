@@ -28,6 +28,7 @@ import com.iris.localai.agent.tools.GenerateImageTool
 import com.iris.localai.agent.tools.ImageSearchTool
 import com.iris.localai.data.AttachmentKind
 import com.iris.localai.data.GenerationStats
+import com.iris.localai.data.plusPass
 import com.iris.localai.data.ModelFormat
 import com.iris.localai.data.TurnRefKind
 import com.iris.localai.service.GenerationMonitor
@@ -173,6 +174,9 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     var fixStageNow = 0
     var outcome: AgentOutcome? = null
     var lastStats: GenerationStats? = null
+    // 3.7.132：消息底部显示的 tok/s 覆盖整个智能体任务的所有生成回合，口径和 ReplyTimer 的
+    // 字数/用时一致；lastStats 仍保留最后一次生成，用于 usage 记账。
+    var runStats: GenerationStats? = null
     var cancelled = false
     var failure: String? = null
     val background = s.backgroundGeneration
@@ -240,6 +244,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     if (!cut) sb.append(stopFilter.flush())
                     done = ev
                     lastStats = ev.stats
+                    runStats = runStats.plusPass(ev.stats)
                 }
             }
         }
@@ -317,7 +322,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     if (filter.stopped) { stopped = true; c.engine.cancel(engineOwner) }
                     if (clean.isNotEmpty()) { timer.onText(clean); sb.append(clean) }
                 }
-                is GenEvent.Done -> { if (!stopped) sb.append(filter.flush()); lastStats = ev.stats }
+                is GenEvent.Done -> { if (!stopped) sb.append(filter.flush()); lastStats = ev.stats; runStats = runStats.plusPass(ev.stats) }
             }
         }
         sb.toString()
@@ -632,7 +637,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 else it.copy(
                     content = finalText,
                     agentSteps = finalSteps,
-                    stats = lastStats,
+                    stats = runStats ?: lastStats,
                     outputChars = timer.chars,
                     outputMs = timer.outputMs(),
                     totalMs = timer.totalMs(),

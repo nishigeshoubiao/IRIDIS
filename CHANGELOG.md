@@ -2,6 +2,10 @@
 
 发布版本记录见 [GitHub Releases](https://github.com/WWRJ3321/IRIDIS/releases)。本文件从开源首个版本开始记录。
 
+## 3.7.132
+
+- `ChatViewModelAgent` 新增 `runStats` 累计整个智能体任务的所有生成回合（`runStats.plusPass(ev.stats)`），消息底部 `stats` 改用 `runStats ?: lastStats`，使 `tok/s` 与 `ReplyTimer` 的 `outputChars/outputMs` 同口径；`lastStats` 继续用于 usage 记账。
+- `MobiServerFirst` 在取消生成时只上报服务端真实 `timings`（`predictedN/predictedMs` 都有效才计入），不再用 `contentBuf.length` 当 token 数，避免截断的工具调用回合污染平均速度。
 ## 3.7.131
 
 - `ChatViewModelAgent.fixProgressHook`：若步骤列表末尾存在正在生成/执行的 `edit` / `edit_file`（包括 `AgentLoop.liveWriteStep` 生成的流式「正在写入…」临时卡），把当前阶段压回 1（计划显示「修改原文件」、第 2 步进行中），不再在模型正写文件时显示「当前制作：验证页面」；edit 完成后仍按原来逻辑进入 2/4 验证页面，只有最后一次 edit 之后 browser 验证干净才到 3/4。

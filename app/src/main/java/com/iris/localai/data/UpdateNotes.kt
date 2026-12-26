@@ -21,6 +21,11 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.132：智能体 tok/s 改为整轮累计，与字数/用时口径一致。
+        Release("3.7.132", listOf(
+            b("修复智能体消息底部 tok/s 与 21 字/秒、用时口径不一致：之前 stats 只取最后一个生成回合的 lastStats，整个 40 分钟任务只显示最后一段（可能是工具调用截断/降频回合的 5.8 tok/s）而不是整轮平均。现在累计本轮所有生成回合的 generatedTokens 与 generateMs（含工具调用回合，只计服务端真实 timings，取消时不再用字符数冒充 token），消息显示的 tok/s 和整轮字数/用时口径一致。"),
+            b("顺带修正取消/停止生成时的统计回退：MobiServerFirst 取消时若没收到最终 timings，不再把 contentBuf.length 当 token 数，避免把假数据混进平均速度。"),
+        )),
         // 3.7.131：正在写入下一段 edit 时，计划卡不再显示「验证页面」，回到「修改原文件」。
         Release("3.7.131", listOf(
             b("修复修网页时计划卡与实际动作不一致：模型已经改过一次文件、正在流式写入下一段 edit（工具卡显示「正在写入…」）时，计划卡仍显示「计划 2/4 · 当前制作：验证页面」，让人以为它在验证其实在写入。现在只要有正在生成/执行的 edit（含「正在写入」临时卡），计划卡就回到「修改原文件」并让第 2 步转圈；edit 完成后再进入「验证页面」。"),
