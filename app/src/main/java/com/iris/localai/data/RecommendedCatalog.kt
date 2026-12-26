@@ -3,6 +3,7 @@ package com.iris.localai.data
 import com.iris.localai.I18n
 import com.iris.localai.R
 import com.iris.localai.engine.edge0.Edge0Assets
+import com.iris.localai.engine.mobi.MobiBundle
 import com.iris.localai.knowledge.KbEmbedModels
 import com.iris.localai.translate.TranslatePack
 import com.iris.localai.voice.VoiceKind
@@ -15,8 +16,8 @@ import com.iris.localai.voice.VoicePack
  * Chat repo ids checked on the HF API 2026-11-01; ccore/Qwen3.5-4B-3D-Coder files/sizes/licence on 2026-11-03.
  */
 object RecommendedCatalog {
-    enum class Section(val title: String) { CHAT(I18n.s(R.string.chat_859362)), FEATURED(I18n.s(R.string.data_6284d9)), IMAGE(I18n.s(R.string.chat_19a9bc)), SPEECH(I18n.s(R.string.settings_48df35)), TRANSLATE(I18n.s(R.string.chat_8b3607)), EMBED(I18n.s(R.string.kb251_embed_section)) }
-    enum class Engine(val label: String) { GGUF("GGUF"), MNN("MNN"), LITERT("LiteRT"), NPU("NPU"), ONNX("ONNX"), BERGAMOT("Bergamot"), EDGE0("Edge0") }
+    enum class Section(val title: String) { CHAT(I18n.s(R.string.chat_859362)), MOBI("MobiInfer 专区"), FEATURED(I18n.s(R.string.data_6284d9)), IMAGE(I18n.s(R.string.chat_19a9bc)), SPEECH(I18n.s(R.string.settings_48df35)), TRANSLATE(I18n.s(R.string.chat_8b3607)), EMBED(I18n.s(R.string.kb251_embed_section)) }
+    enum class Engine(val label: String) { GGUF("GGUF"), MNN("MNN"), LITERT("LiteRT"), NPU("NPU"), ONNX("ONNX"), BERGAMOT("Bergamot"), EDGE0("Edge0"), MOBI("MobiInfer 专区") }
 
     sealed interface Kind {
         /** Whole-repo download through MnnHub.start (MNN folder / LiteRT file / Q4 GGUF picked automatically); 2.4.4: [file] = that one file instead. */
@@ -60,6 +61,8 @@ object RecommendedCatalog {
         val demoPrompt: String? = null,
         /** 3.3.3：同一张卡里的切换标签（null = 用引擎名）。 */
         val variant: String? = null,
+        /** 3.7.89：带视觉能力（mmproj / 多模态），卡片上显示「视觉」标签。 */
+        val vision: Boolean = false,
     ) {
         /** Repo the MnnHub state names while this downloads (null for 生图 / 语音). */
         val repoId: String? get() = when (kind) { is Kind.Hub -> kind.repoId; is Kind.Gguf -> kind.repoId; else -> null }
@@ -81,7 +84,7 @@ object RecommendedCatalog {
         name: String, repo: String, stem: String, q40: Long, q4km: Long, purpose: String,
         mmproj: String? = null, mmprojSize: Long = 0, licence: String? = APACHE, top: Boolean = false,
     ): Array<Item> = arrayOf("Q4_0" to q40, "Q4_K_M" to q4km).map { (q, b) ->
-        Item("$repo#$q", Section.CHAT, name, purpose, b, Engine.GGUF, Kind.Gguf(repo, "$stem-$q.gguf", b, mmproj, mmprojSize), top, quant = q, licence = licence, variant = q)
+        Item("$repo#$q", Section.CHAT, name, purpose, b, Engine.GGUF, Kind.Gguf(repo, "$stem-$q.gguf", b, mmproj, mmprojSize), top, quant = q, licence = licence, variant = q, vision = mmproj != null)
     }.toTypedArray()
     private fun qwen35(size: String, q40: Long, q4km: Long, proj: Long, purpose: String) =
         pair("Qwen3.5 $size", "unsloth/Qwen3.5-$size-GGUF", "Qwen3.5-$size", q40, q4km, purpose, "mmproj-BF16.gguf", proj, top = size != "9B")
@@ -95,11 +98,11 @@ object RecommendedCatalog {
     }
 
     /** 3.3.3：卡片排序（切换标签的顺序）。 */
-    private val VARIANT_ORDER = listOf("Q4_0", "Q4_K_M", "APEX", "LCO", "MNN", "LiteRT")
+    private val VARIANT_ORDER = listOf("Q4_0", "Q4_K_M", "APEX", "LCO", "MNN", "LiteRT", "MobiInfer")
     fun variantRank(i: Item): Int = VARIANT_ORDER.indexOf(i.variant).let { if (it < 0) VARIANT_ORDER.size else it }
 
     /** 3.3.3：下载页显示的分区（特色模型栏关闭；条目仍在 [ITEMS] 里，按 id 打开详情不受影响）。 */
-    val SHOWN: List<Section> = Section.entries.filter { it != Section.FEATURED }
+    val SHOWN: List<Section> = listOf(Section.MOBI) + Section.entries.filter { it != Section.FEATURED && it != Section.MOBI }
 
     /**
      * 3.3.3：同仓库两个量化（Q4_0 / Q4_K_M）共用一个下载状态（MnnHub 按仓库记）。[lastStarted] = 最近一次从推荐卡开始下载的条目 id；
@@ -145,11 +148,11 @@ object RecommendedCatalog {
     val ITEMS: List<Item> = listOf(
         // ---- 对话（3.3.3 RJ 12-06 清单）：每张卡可切 Q4_0 / Q4_K_M / MNN / LiteRT；文件大小 HF tree API + 魔搭同名同 sha256 已核 2026-12-06 ----
         *gemma4("E2B", 3_041_378_400L, 3_106_738_272L, 986_833_728L, I18n.s(R.string.data_73508c)),
-        litert("Gemma 4 E2B", "gemma-4-E2B-it-litert-lm", I18n.s(R.string.data_73508c), 2.6, top = true).v("LiteRT"),
+        litert("Gemma 4 E2B", "gemma-4-E2B-it-litert-lm", I18n.s(R.string.data_73508c), 2.6, top = true).v("LiteRT").copy(vision = true),
         *gemma4("E4B", 4_836_002_944L, 4_977_171_584L, 991_552_320L, I18n.s(R.string.data_5fd1a5)),
-        litert("Gemma 4 E4B", "gemma-4-E4B-it-litert-lm", I18n.s(R.string.data_5fd1a5), 3.7, top = true).v("LiteRT"),
+        litert("Gemma 4 E4B", "gemma-4-E4B-it-litert-lm", I18n.s(R.string.data_5fd1a5), 3.7, top = true).v("LiteRT").copy(vision = true),
         *gemma4("12B", 6_738_475_840L, 7_121_861_440L, 175_115_840L, I18n.s(R.string.data_e0fccf)),
-        litert("Gemma 4 12B", "gemma-4-12B-it-litert-lm", I18n.s(R.string.data_e0fccf), 6.9).v("LiteRT"),
+        litert("Gemma 4 12B", "gemma-4-12B-it-litert-lm", I18n.s(R.string.data_e0fccf), 6.9).v("LiteRT").copy(vision = true),
         *qwen35("0.8B", 507_154_688L, 532_517_120L, 207_346_528L, I18n.s(R.string.data_2b93b4)),
         mnn("Qwen3.5 0.8B", "Qwen3.5-0.8B-MNN", I18n.s(R.string.data_2b93b4), 0.55, top = true).v("MNN"),
         *qwen35("2B", 1_214_873_856L, 1_280_835_840L, 671_372_992L, I18n.s(R.string.data_63239b)),
@@ -163,11 +166,11 @@ object RecommendedCatalog {
         *qwen3("1.7B", 1_056_782_912L, 1_107_409_472L, I18n.s(R.string.data_9b89f0)),
         mnn("Qwen3 1.7B", "Qwen3-1.7B-MNN", I18n.s(R.string.data_9b89f0), 1.2).v("MNN"),
         *qwenVl("2B", 1_056_784_544L, 1_107_411_104L, 822_540_960L),
-        mnn("Qwen3-VL 2B Thinking", "Qwen3-VL-2B-Thinking-MNN", I18n.s(R.string.v333_vl_purpose), 1.475).v("MNN"),
+        mnn("Qwen3-VL 2B Thinking", "Qwen3-VL-2B-Thinking-MNN", I18n.s(R.string.v333_vl_purpose), 1.475).v("MNN").copy(vision = true),
         *qwenVl("4B", 2_375_774_976L, 2_497_282_816L, 839_326_368L),
-        mnn("Qwen3-VL 4B Thinking", "Qwen3-VL-4B-Thinking-MNN", I18n.s(R.string.v333_vl_purpose), 2.958).v("MNN"),
+        mnn("Qwen3-VL 4B Thinking", "Qwen3-VL-4B-Thinking-MNN", I18n.s(R.string.v333_vl_purpose), 2.958).v("MNN").copy(vision = true),
         *qwenVl("8B", 4_787_334_432L, 5_027_786_016L, 1_162_569_280L),
-        mnn("Qwen3-VL 8B Thinking", "Qwen3-VL-8B-Thinking-MNN", I18n.s(R.string.v333_vl_purpose), 5.454).v("MNN"),
+        mnn("Qwen3-VL 8B Thinking", "Qwen3-VL-8B-Thinking-MNN", I18n.s(R.string.v333_vl_purpose), 5.454).v("MNN").copy(vision = true),
         *pair("Spark X2.6 1.7B", "bartowski/Spark-X2.6-1.7B-GGUF", "Spark-X2.6-1.7B", 1_038_105_504L, 1_088_465_824L, I18n.s(R.string.data_7c8f8e)),
         *pair("Spark X2.6 4B", "bartowski/Spark-X2.6-4B-GGUF", "Spark-X2.6-4B", 2_412_137_088L, 2_621_104_768L, I18n.s(R.string.data_aca2d5), top = true),
         // 3.5.3：南北阁 Nanbeige4.3 3B 官方 GGUF（同 nanbeige 架构，b12939 可读；Q4_K_M 为官方量化感知训练档，2026-12-12 HF / 魔搭同大小同 sha256 13e6af49…）
@@ -193,6 +196,8 @@ object RecommendedCatalog {
             MINICPM5_LCO_BYTES, Engine.GGUF, Kind.Gguf(MINICPM5_LCO_REPO, MINICPM5_LCO_FILE, MINICPM5_LCO_BYTES, sha256 = MINICPM5_LCO_SHA256),
             quant = "Q3_gud LCO", licence = APACHE, variant = "LCO",
         ),
+        // 3.7.96: MobiInfer 官方目录全部 13 个 Hexagon NPU 分块包（ModelScope 国内直连）。
+        // 3.7.89: Qwen4-35B-A3B Q2_K 排第一。
         // 实验: Edge0-35B（Qwen3.6-35B-A3B 底座 + LoRA + prerouter，SSD 流式专家，仅 CPU / i8mm）。
         Item(
             Edge0Assets.REPO, Section.CHAT, "Edge0-35B（实验）", I18n.s(R.string.e265_purpose),
@@ -201,7 +206,18 @@ object RecommendedCatalog {
         // ---- 特色模型：3.4.6 起没有条目（分区保留，以后要放可直接加） ----
         // ---- 生图 ----
         Item("sd15-qnn", Section.IMAGE, "Stable Diffusion 1.5", I18n.s(R.string.data_9026cb), 709_785_222L, Engine.NPU, Kind.Image("sd15-qnn"), top = true),
-    ) + voiceItems() + translateItems() + KbEmbedModels.catalogItems() // 知识库嵌入模型
+        // 3.7.97: MOSS-Image（MobiInfer 官方打包，Qwen3.5-9B 文本编码器 + FLUX.2 VAE + 外部 tokenizer；ModelScope 国内直连）。
+        Item("moss-image-q4", Section.IMAGE, "MOSS-Image Q4", "MobiInfer 官方 · 写实/中文文字 · 8 步 · GPU（Vulkan）", 9_637_392_649L, Engine.GGUF, Kind.Image("moss-image-q4"), top = true, quant = "Q4_K_M", licence = APACHE, variant = "Q4"),
+        Item("moss-image-fp16", Section.IMAGE, "MOSS-Image FP16", "画质上限 · 4 步 · GPU（Vulkan），需大内存", 16_201_363_721L, Engine.GGUF, Kind.Image("moss-image-fp16"), top = true, quant = "FP16", licence = APACHE, variant = "FP16"),
+    ) + mobiItems() + voiceItems() + translateItems() + KbEmbedModels.catalogItems() // 知识库嵌入模型
+
+    private fun mobiItems(): List<Item> = MobiBundle.SPECS.map { s ->
+        Item(
+            s.repo, Section.MOBI, s.displayName, MobiBundle.purpose(s),
+            s.downloadBytes, Engine.MOBI, Kind.Hub(s.repo), top = true,
+            quant = s.quant, licence = APACHE, variant = "MobiInfer", vision = s.hasVision,
+        )
+    }
 
     /** 语音: every downloadable voice pack (识别 / 朗读), same order as the 语音 page. */
     private fun voiceItems(): List<Item> = VoicePack.entries.map { p ->
@@ -311,7 +327,7 @@ sealed interface RecStatus {
             is Paused -> I18n.s(R.string.models_27ca56)
             is Failed -> I18n.s(R.string.models_3b7da7)
             is Installed -> when (section) {
-                RecommendedCatalog.Section.CHAT, RecommendedCatalog.Section.FEATURED -> if (s.loaded) I18n.s(R.string.data_4d419c) else I18n.s(R.string.models_4793ea)
+                RecommendedCatalog.Section.CHAT, RecommendedCatalog.Section.MOBI, RecommendedCatalog.Section.FEATURED -> if (s.loaded) I18n.s(R.string.data_4d419c) else I18n.s(R.string.models_4793ea)
                 RecommendedCatalog.Section.SPEECH -> if (s.loaded) I18n.s(R.string.data_4d419c) else I18n.s(R.string.data_ecff77)
                 RecommendedCatalog.Section.IMAGE, RecommendedCatalog.Section.TRANSLATE, RecommendedCatalog.Section.EMBED -> I18n.s(R.string.imagegen_9719fe)
             }

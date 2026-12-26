@@ -233,6 +233,57 @@ fun ImageGenScreen(onBack: () -> Unit, onSendToChat: (String) -> Unit, vm: Image
             full { SectionTitle(I18n.s(R.string.imagegen_47b7af)) }
             full {
                 SettingsGroup {
+                    // 3.7.114: explicit 文生图 / 以图生图 selector at the top (no longer hidden in 高级 as an unlabeled 选择 button).
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = IrisDimens.rowPadding, vertical = IrisDimens.space12),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(IrisDimens.space6),
+                    ) {
+                        Text(I18n.s(R.string.ig311_mode), style = IrisType.row, color = Iris.colors.text)
+                        Spacer(Modifier.width(IrisDimens.space4))
+                        Pill(I18n.s(R.string.ig311_t2i), selected = !s.img2imgReady) { vm.edit { it.copy(img2imgMode = false) } }
+                        if (s.img2imgSupported) {
+                            Pill(I18n.s(R.string.ig311_i2i), selected = s.img2imgReady) {
+                                vm.edit { it.copy(img2imgMode = true) }
+                                if (s.initImage == null) pickRef.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                        } else {
+                            Pill(I18n.s(R.string.ig311_i2i), selected = false) { toast(I18n.s(R.string.ig311_i2i_unsupported)) }
+                        }
+                    }
+                    if (!s.img2imgSupported) {
+                        Text(I18n.s(R.string.ig311_i2i_unsupported), style = IrisType.caption, color = Iris.colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = IrisDimens.rowPadding).padding(bottom = IrisDimens.space6))
+                    }
+                    if (s.img2imgReady) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = IrisDimens.rowPadding, vertical = IrisDimens.space6),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val ref = s.initImage
+                            if (ref != null) Thumb(ref, Modifier.size(56.dp))
+                            else Box(Modifier.size(56.dp).clip(IrisRadius.mediumShape).background(Iris.colors.surfaceVariant), contentAlignment = Alignment.Center) {
+                                Icon(IrisIcons.Image, null, tint = Iris.colors.textTertiary)
+                            }
+                            Spacer(Modifier.width(IrisDimens.space12))
+                            IrisButton(I18n.s(if (ref == null) R.string.ig311_pick_ref else R.string.ig311_change_ref),
+                                onClick = { pickRef.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                style = IrisButtonStyle.Tonal, compact = true, enabled = !s.running)
+                            if (ref != null) {
+                                Spacer(Modifier.width(IrisDimens.space8))
+                                IrisButton(I18n.s(R.string.imagegen_86048b), onClick = { vm.edit { it.copy(initImage = null) } },
+                                    style = IrisButtonStyle.Text, compact = true, enabled = !s.running)
+                            }
+                        }
+                        if (s.initImage == null) {
+                            Text(I18n.s(R.string.ig311_i2i_need), style = IrisType.caption, color = Iris.colors.textSecondary,
+                                modifier = Modifier.padding(horizontal = IrisDimens.rowPadding).padding(bottom = IrisDimens.space6))
+                        } else {
+                            Text(I18n.s(R.string.ig311_i2i_hint), style = IrisType.caption, color = Iris.colors.textSecondary,
+                                modifier = Modifier.padding(horizontal = IrisDimens.rowPadding).padding(bottom = IrisDimens.space6))
+                            SliderRow(ImageGenText.STRENGTH, s.strength, 0f..1f, "%.2f".format(s.strength)) { v -> vm.edit { it.copy(strength = v) } }
+                        }
+                    }
                     Field(s.prompt, ImageGenText.PROMPT, minLines = 3) { v -> vm.edit { it.copy(prompt = v) } }
                     // r5：提示词辅助——整理顺序（标签模型）、补画质词、填负面词
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = IrisDimens.rowPadding),
@@ -272,26 +323,6 @@ fun ImageGenScreen(onBack: () -> Unit, onSendToChat: (String) -> Unit, vm: Image
                             onTrailing = if (ImageSeed.isRandom(s.seed)) null else ({ vm.edit { it.copy(seed = "") } }),
                         ) { v -> vm.edit { it.copy(seed = ImageSeed.sanitize(v)) } }
                         if (fixed == null) SwitchRow(I18n.s(R.string.ig268_lowmem), s.lowMemMode) { on -> vm.setLowMem(on) }
-                        // 参考图（图生图）：只在模型支持时出现
-                        if (s.img2imgSupported) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = IrisDimens.rowPadding, vertical = IrisDimens.space12), verticalAlignment = Alignment.CenterVertically) {
-                        val ref = s.initImage
-                        if (ref != null && s.img2imgSupported) Thumb(ref, Modifier.size(56.dp))
-                        else Box(Modifier.size(56.dp).clip(IrisRadius.mediumShape).background(Iris.colors.surfaceVariant), contentAlignment = Alignment.Center) {
-                            Icon(IrisIcons.Image, null, tint = Iris.colors.textTertiary)
-                        }
-                        Spacer(Modifier.width(IrisDimens.space12))
-                        IrisButton(I18n.s(R.string.imagegen_153fa6), onClick = { pickRef.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                            style = IrisButtonStyle.Tonal, compact = true, enabled = s.img2imgSupported)
-                        if (ref != null && s.img2imgSupported) {
-                            Spacer(Modifier.width(IrisDimens.space8))
-                            IrisButton(I18n.s(R.string.imagegen_86048b), onClick = { vm.edit { it.copy(initImage = null) } }, style = IrisButtonStyle.Text, compact = true)
-                        }
-                    }
-                    if (s.img2imgSupported) {
-                        if (s.initImage != null) SliderRow(ImageGenText.STRENGTH, s.strength, 0f..1f, "%.2f".format(s.strength)) { v -> vm.edit { it.copy(strength = v) } }
-                    }
-                        }
                     }
                 }
             }
@@ -306,7 +337,7 @@ fun ImageGenScreen(onBack: () -> Unit, onSendToChat: (String) -> Unit, vm: Image
                     Text(
                         (if (s.running) I18n.s(R.string.imagegen_b8656e) else I18n.s(R.string.imagegen_62227c)) + s.model.name + " · " + when (s.model.backend) {
                             Backend.QNN -> "NPU"
-                            Backend.SDCPP -> if (s.model.sdq) "NPU" else if (s.sdOnCpu) "CPU" else "GPU"
+                            Backend.SDCPP -> if (s.npuActive) "NPU" else if (s.sdOnCpu) "CPU" else "GPU"
                         } +
                             (if (s.modelId in s.downloaded) "" else I18n.s(R.string.imagegen_28f942)),
                         style = IrisType.caption, color = Iris.colors.accent,
@@ -322,13 +353,13 @@ fun ImageGenScreen(onBack: () -> Unit, onSendToChat: (String) -> Unit, vm: Image
                     }
                     // sd.cpp models — GPU or CPU for the next image, 「重试 GPU」 after a crash, 「改用 CPU」.
                     // NPU models — only 「重试 NPU」 after the app died during an NPU run.
-                    if (s.model.sdq && s.sdHtpCrashed && !s.running) {
+                    if (s.npuActive && s.sdHtpCrashed && !s.running) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = IrisDimens.space6)) {
                             Text(SdCppEngine.SDQ_CRASHED, style = IrisType.caption, color = Iris.colors.textSecondary, modifier = Modifier.weight(1f))
                             IrisButton(I18n.s(R.string.b4r2_retry_npu), onClick = vm::retryGpu, style = IrisButtonStyle.Text, compact = true)
                         }
                     }
-                    if (s.model.backend == Backend.SDCPP && !s.model.sdq && !s.running) {
+                    if (s.model.backend == Backend.SDCPP && !s.npuActive && !s.running) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = IrisDimens.space6)) {
                             Text(
                                 if (s.sdGpuCrashed) ImageGenText.SD_GPU_CRASHED else if (s.sdOnCpu) ImageGenText.SD_ON_CPU else ImageGenText.SD_ON_GPU,
@@ -349,7 +380,7 @@ fun ImageGenScreen(onBack: () -> Unit, onSendToChat: (String) -> Unit, vm: Image
                         if (sd) {
                             IrisProgressBar(SdProgress.fraction(s.progress, s.steps))
                             Spacer(Modifier.height(IrisDimens.space6))
-                            Text(SdProgress.label(s.progress, s.steps, elapsed, !s.model.sdq && !s.sdOnCpu), style = IrisType.caption, color = Iris.colors.textSecondary)
+                            Text(SdProgress.label(s.progress, s.steps, elapsed, !s.npuActive && !s.sdOnCpu), style = IrisType.caption, color = Iris.colors.textSecondary)
                             if (elapsed >= SdProgress.LOG_HINT_SEC) {
                                 IrisButton(I18n.s(R.string.v30_copy_sd_log), onClick = { copySdLog() }, style = IrisButtonStyle.Text, compact = true)
                             }

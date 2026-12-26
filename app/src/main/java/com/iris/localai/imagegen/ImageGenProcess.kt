@@ -2,6 +2,9 @@ package com.iris.localai.imagegen
 
 import com.iris.localai.I18n
 import com.iris.localai.R
+import com.iris.localai.videogen.H3VideoEngine
+import com.iris.localai.videogen.SdVideoEngine
+import com.iris.localai.videogen.VideoCatalog
 import android.app.Service
 import android.content.ComponentName
 import android.content.Context
@@ -41,10 +44,18 @@ object ImageGenIpc {
     const val CANCEL = 2
     const val RELEASE = 3
     const val RELEASE_WHEN_IDLE = 4
+    /** 3.7.101: synchronous release (ack after nativeFree) before reloading the chat model. */
+    const val RELEASE_SYNC = 5
+    const val RELEASED = 6
     const val PROGRESS = 10
     const val RESULT = 11
     /** 2.7.1：预览帧（arg1 = 宽，arg2 = 高，data["px"] = ARGB）。 */
     const val PREVIEW = 12
+    /** 3.7.120：AI 视频直接生成（Wan 2.2 Turbo 5B / 14B I2V），在本进程跑 libstable-diffusion.so 的视频 C API。 */
+    const val VIDEO_GENERATE = 20
+    const val VIDEO_CANCEL = 21
+    /** 视频阶段状态文案（data["status"]）。 */
+    const val VIDEO_STATUS = 22
 
     const val ERR_GENERIC = 0
     const val ERR_LOW_MEMORY = 1
@@ -78,6 +89,7 @@ class ImageGenService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val thread = HandlerThread("iris-imagegen-ipc").apply { start() }
     private var job: Job? = null
+    private var videoJob: Job? = null
     private val engines by lazy { ImageGenEngines.get(this) }
 
     private val messenger by lazy { Messenger(Handler(thread.looper) { msg -> handle(msg); true }) }
@@ -94,7 +106,87 @@ class ImageGenService : Service() {
             ImageGenIpc.CANCEL -> engines.cancel()
             ImageGenIpc.RELEASE -> scope.launch { runCatching { engines.release() } }
             ImageGenIpc.RELEASE_WHEN_IDLE -> runCatching { engines.releaseWhenIdle() }
+            ImageGenIpc.RELEASE_SYNC -> {
+                val reply = msg.replyTo
+                scope.launch {
+                    runCatching { engines.release() }
+                    reply?.let { runCatching { it.send(Message.obtain(null, ImageGenIpc.RELEASED)) } }
+                }
+            }
+            ImageGenIpc.VIDEO_GENERATE -> {
+                val reply = msg.replyTo ?: return
+                val b = msg.data
+                if (job?.isActive == true || videoJob?.isActive == true) {
+                    val out = Message.obtain(null, ImageGenIpc.RESULT)
+                    out.data = Bundle().apply { putString("error", "已有一个生成任务在进行，请等它结束或先取消") }
+                    runCatching { reply.send(out) }
+                    return
+                }
+                videoJob = scope.launch { runVideo(b, reply) }
+            }
+            ImageGenIpc.VIDEO_CANCEL -> {
+                SdVideoEngine.cancel()
+                H3VideoEngine.cancel()
+            }
         }
+    }
+
+    /** 3.7.120：Wan 视频生成（libstable-diffusion.so 视频 C API），结果直接写 MP4 文件路径返回。 */
+    private suspend fun runVideo(b: Bundle, reply: Messenger) {
+        val replyProgress: (Int, Int) -> Unit = { step, total ->
+            runCatching { reply.send(Message.obtain(null, ImageGenIpc.PROGRESS, step, total)) }
+        }
+        val replyStatus: (String) -> Unit = { text ->
+            runCatching {
+                reply.send(Message.obtain(null, ImageGenIpc.VIDEO_STATUS).apply {
+                    data = Bundle().apply { putString("status", text) }
+                })
+            }
+        }
+        val modelId = b.getString("model").orEmpty()
+        val result: Result<File> = runCatching {
+            if (modelId == VideoCatalog.MINIMAX_H3_FAST.id) {
+                H3VideoEngine.generate(
+                    context = this@ImageGenService,
+                    modelId = modelId,
+                    prompt = b.getString("prompt").orEmpty(),
+                    negative = b.getString("negative").orEmpty(),
+                    width = b.getInt("width"),
+                    height = b.getInt("height"),
+                    frames = b.getInt("frames"),
+                    fps = b.getInt("fps"),
+                    seed = b.getLong("seed"),
+                    sampler = b.getString("sampler").orEmpty(),
+                    initImagePath = b.getString("init"),
+                    useCpu = b.getBoolean("useCpu", false),
+                    onProgress = replyProgress,
+                    onStatus = replyStatus,
+                )
+            } else {
+                SdVideoEngine.generate(
+                    context = this@ImageGenService,
+                    modelId = modelId,
+                    prompt = b.getString("prompt").orEmpty(),
+                    negative = b.getString("negative").orEmpty(),
+                    width = b.getInt("width"),
+                    height = b.getInt("height"),
+                    frames = b.getInt("frames"),
+                    fps = b.getInt("fps"),
+                    seed = b.getLong("seed"),
+                    sampler = b.getString("sampler").orEmpty(),
+                    initImagePath = b.getString("init"),
+                    useCpu = b.getBoolean("useCpu", false),
+                    onProgress = replyProgress,
+                    onStatus = replyStatus,
+                )
+            }
+        }
+        val out = Message.obtain(null, ImageGenIpc.RESULT)
+        out.data = Bundle().apply {
+            result.onSuccess { f -> putString("path", f.absolutePath) }
+                .onFailure { e -> putString("error", e.message ?: e.javaClass.simpleName) }
+        }
+        runCatching { reply.send(out) }
     }
 
     private suspend fun run(b: Bundle, reply: Messenger) {
@@ -128,6 +220,8 @@ class ImageGenService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { SdVideoEngine.release() }
+        runCatching { H3VideoEngine.release() }
         runCatching { engines.release() }
         thread.quitSafely()
         super.onDestroy()
@@ -177,8 +271,17 @@ class RemoteImageGen(private val context: Context) {
                          onPreview: (PreviewFrame) -> Unit = {}): Result<ByteArray> = lock.withLock {
         val svc = connect() ?: return@withLock Result.failure(ProcessDied(I18n.s(R.string.imagegen_proc_start_failed)))
         busy = true
+        val startedAt = System.currentTimeMillis()
         try {
-            suspendCancellableCoroutine { cont ->
+            suspendCancellableCoroutine<Result<ByteArray>> { cont ->
+                // 3.7.124：与视频一样，子进程死亡时 linkToDeath / onServiceDisconnected / RESULT 可能并发到达，只结算一次。
+                val done = java.util.concurrent.atomic.AtomicBoolean(false)
+                val finish: (Result<ByteArray>) -> Unit = { r ->
+                    if (done.compareAndSet(false, true)) {
+                        onDeath = null
+                        if (cont.isActive) cont.resume(r)
+                    }
+                }
                 val handler = Handler(replies.looper) { msg ->
                     when (msg.what) {
                         ImageGenIpc.PROGRESS -> onProgress(msg.arg1, msg.arg2)
@@ -194,17 +297,21 @@ class RemoteImageGen(private val context: Context) {
                                 val err = d.getString("error") ?: "?"
                                 Result.failure(if (d.getInt("kind") == ImageGenIpc.ERR_LOW_MEMORY) SdRules.LowMemory(err) else IllegalStateException(err))
                             }
-                            onDeath = null
-                            if (cont.isActive) cont.resume(r)
+                            finish(r)
                         }
                     }
                     true
                 }
                 onDeath = {
-                    onDeath = null
-                    if (cont.isActive) cont.resume(Result.failure(ProcessDied(I18n.s(R.string.imagegen_proc_died))))
+                    val why = ImageGenExit.describe(context, startedAt)
+                    finish(Result.failure(ProcessDied(
+                        if (why != null) "${I18n.s(R.string.imagegen_proc_died)}（$why）" else I18n.s(R.string.imagegen_proc_died)
+                    )))
                 }
-                cont.invokeOnCancellation { cancel() }
+                cont.invokeOnCancellation {
+                    if (done.compareAndSet(false, true)) onDeath = null
+                    cancel()
+                }
                 val m = Message.obtain(null, ImageGenIpc.GENERATE).apply {
                     data = ImageGenIpc.toBundle(req, model.id, forceOnce); replyTo = Messenger(handler)
                 }
@@ -217,6 +324,29 @@ class RemoteImageGen(private val context: Context) {
     fun cancel() = post(ImageGenIpc.CANCEL)
     fun release() = post(ImageGenIpc.RELEASE)
     fun releaseWhenIdle() = post(ImageGenIpc.RELEASE_WHEN_IDLE)
+
+    /**
+     * 3.7.101: wait until `:imagegen` has actually freed the image model (nativeFree) before the
+     * 20+ GB chat model is loaded back. Previously release was fire-and-forget + 800ms sleep:
+     * the chat model reloaded while MOSS still held memory.
+     */
+    suspend fun releaseBlocking(timeoutMs: Long = 15_000L): Boolean {
+        val svc = service ?: return true
+        val ok = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                val handler = Handler(replies.looper) { msg ->
+                    if (msg.what == ImageGenIpc.RELEASED) {
+                        if (cont.isActive) cont.resume(true)
+                        true
+                    } else false
+                }
+                val m = Message.obtain(null, ImageGenIpc.RELEASE_SYNC).apply { replyTo = Messenger(handler) }
+                runCatching { svc.send(m) }.onFailure { if (cont.isActive) cont.resume(false) }
+            }
+        } ?: false
+        // 3.7.102：不再 unbindService 销毁重建生图服务，保持原连接（只等 nativeFree 完成），避免服务重建时状态异常。
+        return ok
+    }
 
     companion object {
         @Volatile private var instance: RemoteImageGen? = null

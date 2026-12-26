@@ -153,6 +153,7 @@ object DownloadText {
             RecommendedCatalog.Engine.MNN -> I18n.s(R.string.models_ddd4f5)
             RecommendedCatalog.Engine.LITERT -> I18n.s(R.string.models_b351da)
             RecommendedCatalog.Engine.EDGE0 -> I18n.s(R.string.e265_files)
+            RecommendedCatalog.Engine.MOBI -> I18n.s(R.string.b389_mobi_files)
             else -> I18n.s(R.string.models_89d8e3)
         }
         is RecommendedCatalog.Kind.Image -> I18n.s(R.string.models_aa40ac)
@@ -262,7 +263,7 @@ fun DownloadModelsScreen(onBack: () -> Unit, onTryPrompt: (String) -> Unit, vm: 
     fun suits(item: RecommendedCatalog.Item): Boolean =
         (item.section == Section.CHAT || item.section == Section.FEATURED) && DeviceRecommend.suits(RecommendedCatalog.runBytes(item), total, chip)
     fun ramHint(item: RecommendedCatalog.Item): String? =
-        if (ram > 0 && item.section != Section.SPEECH && item.section != Section.TRANSLATE && item.sizeBytes > 0) GgufSearch.fitHint(RecommendedCatalog.runBytes(item), ram) else null // Edge0 按运行内存
+        if (ram > 0 && item.engine != RecommendedCatalog.Engine.MOBI && item.section != Section.SPEECH && item.section != Section.TRANSLATE && item.sizeBytes > 0) GgufSearch.fitHint(RecommendedCatalog.runBytes(item), ram) else null // Edge0 按运行内存；MobiInfer 分块专家从存储读取，不按整包大小判断
     val actions = object : RecActions {
         override fun primary(item: RecommendedCatalog.Item, s: RecStatus, withVision: Boolean) {
             when (s) {
@@ -537,6 +538,7 @@ private fun Badges(item: RecommendedCatalog.Item, size: Long, ramHint: String?, 
         // 3.4.2：按本机内存与芯片标出「适合你的手机」
         if (suits) Badge(I18n.s(R.string.v342_suits), Iris.colors.success)
         if (size > 0) Badge(I18n.s(R.string.chat_768d35) + Format.bytes(size))
+        if (item.vision) Badge(I18n.s(R.string.mm235_badge), Iris.colors.accent)
         if (alts.size > 1) Row(Modifier.clip(IrisRadius.pillShape).background(Iris.colors.surfaceVariant)) {
             alts.forEach { a ->
                 val on = a.id == item.id

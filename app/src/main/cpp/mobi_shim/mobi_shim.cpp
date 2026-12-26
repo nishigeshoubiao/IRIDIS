@@ -58,6 +58,13 @@ Java_com_mobiinfer_demo_LlamaEngine_nativeSetCacheDir(JNIEnv *env, jobject thiz,
     if (fn) fn(env, thiz, dir);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_nativeConfigureKvSnapshots(JNIEnv *env, jobject thiz, jstring snapshotDir, jboolean enabled, jlong maxBytes) {
+    using Fn = void (*)(JNIEnv *, jobject, jstring, jboolean, jlong);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_nativeConfigureKvSnapshots"));
+    if (fn) fn(env, thiz, snapshotDir, enabled, maxBytes);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_mobiinfer_demo_LlamaEngine_load(JNIEnv *env, jobject thiz, jstring modelPath, jstring expertsPath, jint budgetMb, jint ctxSize) {
     using Fn = jint (*)(JNIEnv *, jobject, jstring, jstring, jint, jint);
@@ -70,6 +77,20 @@ Java_com_mobiinfer_demo_LlamaEngine_setElasticResizeEnabledNative(JNIEnv *env, j
     using Fn = void (*)(JNIEnv *, jobject, jboolean);
     auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_setElasticResizeEnabledNative"));
     if (fn) fn(env, thiz, enabled);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_loadMmproj(JNIEnv *env, jobject thiz, jstring mmprojPath, jint imageMaxSliceNums) {
+    using Fn = jint (*)(JNIEnv *, jobject, jstring, jint);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_loadMmproj"));
+    return fn ? fn(env, thiz, mmprojPath, imageMaxSliceNums) : 1;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_setMinicpmvVersionNative(JNIEnv *env, jobject thiz, jint version) {
+    using Fn = void (*)(JNIEnv *, jobject, jint);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_setMinicpmvVersionNative"));
+    if (fn) fn(env, thiz, version);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -112,6 +133,13 @@ Java_com_mobiinfer_demo_LlamaEngine_restoreHistory(JNIEnv *env, jobject thiz, jo
     using Fn = jint (*)(JNIEnv *, jobject, jobjectArray, jobjectArray, jintArray, jobjectArray);
     auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_restoreHistory"));
     return fn ? fn(env, thiz, roles, texts, counts, images) : 1;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_processSystemPrompt(JNIEnv *env, jobject thiz, jstring prompt) {
+    using Fn = jint (*)(JNIEnv *, jobject, jstring);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_processSystemPrompt"));
+    return fn ? fn(env, thiz, prompt) : 1;
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -209,4 +237,33 @@ Java_com_mobiinfer_demo_LlamaEngine_nativeIsLowVmem(JNIEnv *env, jobject thiz) {
     using Fn = jboolean (*)(JNIEnv *, jobject);
     auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_nativeIsLowVmem"));
     return fn ? fn(env, thiz) : JNI_FALSE;
+}
+
+// ---- Official server-first path (loopback /v1/chat/completions) ----
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_localApiInternalTokenNative(JNIEnv *env, jobject thiz) {
+    using Fn = jstring (*)(JNIEnv *, jobject);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_localApiInternalTokenNative"));
+    return fn ? fn(env, thiz) : nullptr;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_rebindLocalApiNative(JNIEnv *env, jobject thiz, jstring host, jint port, jstring key) {
+    using Fn = jint (*)(JNIEnv *, jobject, jstring, jint, jstring);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_rebindLocalApiNative"));
+    return fn ? fn(env, thiz, host, port, key) : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_localApiPortNative(JNIEnv *env, jobject thiz) {
+    using Fn = jint (*)(JNIEnv *, jobject);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_localApiPortNative"));
+    return fn ? fn(env, thiz) : 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_stopLocalApiNative(JNIEnv *env, jobject thiz) {
+    using Fn = void (*)(JNIEnv *, jobject);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_stopLocalApiNative"));
+    if (fn) fn(env, thiz);
 }

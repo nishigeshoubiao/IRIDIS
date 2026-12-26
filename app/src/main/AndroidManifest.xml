@@ -168,12 +168,26 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="On-device image generation the user requested is running; runs only until that image finishes or the user taps Stop." />
         </service>
+        <!-- 3.7.120: keeps the app alive while a Wan 2.2 AI video is generating; runs only for that video. -->
+        <service
+            android:name=".service.VideoJobService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="On-device AI video generation the user requested is running; runs only until that video finishes or the user cancels." />
+        </service>
         <!-- 2.4.4: keeps IRIDIS alive while a model the user chose downloads; runs only during that download. -->
         <!-- 2.4.6: 生图 runs in its own process; a native crash there leaves the app running. -->
         <service
             android:name=".imagegen.ImageGenService"
             android:exported="false"
             android:process=":imagegen" />
+        <!-- 3.7.73：MobiInfer 在独立进程运行，避免自带 libggml/libllama 与 GenieX 的 NPU 运行库冲突。 -->
+        <service
+            android:name=".engine.mobi.MobiInferService"
+            android:exported="false"
+            android:process=":mobiinfer" />
         <service
             android:name=".service.DownloadService"
             android:exported="false"

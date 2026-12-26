@@ -404,21 +404,29 @@ internal fun MarkdownImage(block: MdBlock.Image) {
 
 /** a small square thumbnail of a workspace picture (agent step cards); tap opens the full-screen viewer. */
 @Composable
-internal fun ImageThumbnail(path: String, size: Dp = 72.dp) {
+internal fun ImageThumbnail(path: String, size: Dp = 72.dp, height: Dp = size, aspect: Boolean = false) {
     val c = Iris.colors
     val ctx = LocalContext.current
     val src = remember(path) { ImageRefs.classify(path, allowNetwork = false) }
     if (src is ImageSource.Blocked) { ImageNote("", src.reason); return }
-    val px = with(LocalDensity.current) { size.roundToPx() * 2 }
+    val px = with(LocalDensity.current) { maxOf(size, height).roundToPx() * 2 }
     val bitmap by produceState<Bitmap?>(null, src, px) { value = ChatImageLoader.load(ctx, src, px) }
     var viewer by remember { mutableStateOf(false) }
+    // 3.7.102：生图卡片按真实宽高比显示（3:4 就是竖图），不再一律裁成正方形。
+    val ratio = bitmap?.takeIf { it.height > 0 }?.let { it.width.toFloat() / it.height }
+    val (w, h) = if (aspect && ratio != null && ratio > 0f) {
+        var ww = size
+        var hh = size / ratio
+        if (hh > height) { hh = height; ww = height * ratio }
+        ww.coerceAtLeast(1.dp) to hh.coerceAtLeast(1.dp)
+    } else size to height
     Box(
-        Modifier.size(size).clip(IrisRadius.smallShape).background(c.surface).clickable(onClickLabel = RichText.OPEN_IMAGE) { viewer = true },
+        Modifier.size(w, h).clip(IrisRadius.smallShape).background(c.surface).clickable(onClickLabel = RichText.OPEN_IMAGE) { viewer = true },
         contentAlignment = Alignment.Center,
     ) {
         bitmap?.let { b ->
             val img = remember(b) { b.asImageBitmap() }
-            Image(img, path.substringAfterLast('/'), contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            Image(img, path.substringAfterLast('/'), contentScale = if (aspect) ContentScale.Fit else ContentScale.Crop, modifier = Modifier.fillMaxSize())
         } ?: Icon(IrisIcons.Image, null, tint = c.textTertiary, modifier = Modifier.size(IrisDimens.space20))
     }
     if (viewer) ImageViewer(src, path.substringAfterLast('/')) { viewer = false }

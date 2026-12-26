@@ -13,6 +13,7 @@ import com.iris.localai.engine.ModelDetails
 import com.iris.localai.engine.PromptMessage
 import com.iris.localai.engine.SamplingConfig
 import com.iris.localai.engine.StopReason
+import com.iris.localai.engine.resources.ThermalGovernor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +38,7 @@ import kotlinx.serialization.json.longOrNull
 class Edge0Engine : InferenceEngine {
     private val lock = Mutex()
     @Volatile private var loaded = false
+    @Volatile private var thermalCancelled = false
 
     override suspend fun load(model: LocalModel, config: LoadConfig, onProgress: (Float) -> Unit): ModelDetails = withContext(Dispatchers.IO) {
         if (!Edge0Support.deviceOk()) throw EngineException(I18n.s(R.string.e265_unsupported))
@@ -71,6 +73,7 @@ class Edge0Engine : InferenceEngine {
 
     override fun generate(history: List<PromptMessage>, params: SamplingConfig): Flow<GenEvent> = callbackFlow {
         if (!loaded) { send(GenEvent.Done(StopReason.ERROR, null, I18n.s(R.string.e265_not_loaded))); close(); return@callbackFlow }
+        thermalCancelled = false
         val job = launch(Dispatchers.IO) {
             lock.withLock {
                 val stream = Edge0Prompt.Stream()
@@ -83,6 +86,8 @@ class Edge0Engine : InferenceEngine {
                         // a real class (not a lambda) so R8 keeps onEvent, which native code calls by name
                         object : Edge0Native.Events {
                             override fun onEvent(kind: Int, index: Int, text: ByteArray) {
+                                ThermalGovernor.awaitResume { thermalCancelled }
+                                if (thermalCancelled) return
                                 val piece = stream.map(kind, String(text, Charsets.UTF_8))
                                 if (piece.isNotEmpty()) {
                                     if (first == 0L) first = System.currentTimeMillis()
@@ -115,7 +120,7 @@ class Edge0Engine : InferenceEngine {
         awaitClose { if (!job.isCompleted) this@Edge0Engine.cancel() }
     }
 
-    override fun cancel() { native?.let { Edge0Native.nativeCancel(it) } }
+    override fun cancel() { thermalCancelled = true; native?.let { Edge0Native.nativeCancel(it) } }
 
     override suspend fun resetContext() = withContext(Dispatchers.IO) {
         lock.withLock { if (loaded) runCatching { Edge0Native.nativeReset(handle()) } }

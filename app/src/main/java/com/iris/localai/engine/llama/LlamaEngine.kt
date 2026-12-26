@@ -246,6 +246,9 @@ class LlamaEngine(private val context: android.content.Context? = null) : Infere
                             "Java priority -> ${android.os.Process.getThreadPriority(android.os.Process.myTid())}" +
                             if (ok) "" else " (setThreadPriority failed)")
                     }
+                    // 3.7.77 暂停温度：热了就在两个 token 之间原地等降温，不取消原生解码，KV 保持不变。
+                    ThermalGovernor.awaitResume { req.cancelled }
+                    if (req.cancelled) return@PieceSink false
                     ThermalGovernor.pace { req.cancelled }
                     // Unlimited buffer: trySend only fails once the collector is gone → stop generating.
                     !req.cancelled && channel.push(String(bytes, Charsets.UTF_8)).let { t -> t.isEmpty() || trySend(GenEvent.Piece(t)).isSuccess }

@@ -901,10 +901,11 @@ private fun ModelRow(m: LocalModel, tag: String? = null, state: EngineState, bus
                         runCatching {
                             when (m.format) {
                                 ModelFormat.GGUF -> ctr.engine.mmprojFor(m, pick) != null
+                                ModelFormat.MOBI -> ctr.engine.mmprojFor(m, pick) != null
                                 ModelFormat.LITERT -> VisionModels.litertMayHaveVision(m.fileName)
                                 ModelFormat.MNN -> java.io.File(m.path, "visual.mnn").isFile
                                 ModelFormat.QAIRT -> QairtBundle.isVision(java.io.File(m.path).list().orEmpty().toSet())
-                                ModelFormat.EDGE0, ModelFormat.MOBI, ModelFormat.REMOTE -> false
+                                ModelFormat.EDGE0, ModelFormat.REMOTE -> false
                             }
                         }.getOrDefault(false)
                     }

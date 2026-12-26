@@ -700,6 +700,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
     fun setDeepThinking(on: Boolean) {
         // r5：总写全局；目标模型（就绪 / 加载中 / 上次用的）有自己的思考设置时也写它——不再被模型设置盖回「开」。
         val id = thinkTargetId()
+        // MobiInfer 默认关闭思考（对齐官方），开关只写该模型自己的覆盖值，不污染其他模型的全局思考默认。
+        val isMobi = (c.engine.state.value as? EngineState.Ready)?.model?.format == ModelFormat.MOBI ||
+            (c.engine.state.value as? EngineState.Loading)?.model?.format == ModelFormat.MOBI
+        if (id != null && isMobi) {
+            c.modelConfigs.update(id) { it.copy(thinking = on) }
+            return
+        }
         val w = ThinkToggle.write(on, id?.let { c.modelConfigs.get(it).thinking })
         c.settings.update { it.copy(deepThinking = w.global) }
         if (id != null && w.model != null) c.modelConfigs.update(id) { it.copy(thinking = w.model) }
@@ -859,8 +866,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         // r4：手电筒/亮度/音量交给模型调用 phone 工具。r5：只在这一轮带 phone 工具走一次智能体，不再永久打开智能体模式。
         run {
             val ag = c.agent.settings.current
-            turnTools = TurnAgent.oneShotTools(ag.agentMode, com.iris.localai.agent.tools.PhoneQuick.parse(trimmed) != null,
-                ag.isEnabled(PhoneTool) && ag.permission(PhoneTool) != Permission.DENY, attachments.isNotEmpty() || refs.isNotEmpty())
+            val phoneCmd = com.iris.localai.agent.tools.PhoneQuick.parse(trimmed) != null
+            val imageCmd = com.iris.localai.agent.core.PromptIntent.isImageRequest(trimmed)
+            val imageOn = imageCmd && ag.isEnabled(com.iris.localai.agent.tools.GenerateImageTool) && c.agent.imageGenOnCached(fresh = imageCmd)
+            if (imageCmd && !imageOn && notice.value == null) notice.value = com.iris.localai.agent.tools.GenerateImageTool.NO_MODEL
+            // 3.7.123：和生图一样——对话模式里直接说「生成一段 3 秒的…视频」时，这一轮临时带上 generate_video。
+            val videoCmd = com.iris.localai.agent.core.PromptIntent.isVideoRequest(trimmed)
+            val videoOn = videoCmd && ag.isEnabled(com.iris.localai.agent.tools.GenerateVideoTool) && c.agent.videoGenOnCached(fresh = videoCmd)
+            if (videoCmd && !videoOn && notice.value == null) notice.value = com.iris.localai.agent.tools.GenerateVideoTool.NO_MODEL
+            turnTools = TurnAgent.oneShotTools(ag.agentMode, phoneCmd,
+                ag.isEnabled(PhoneTool) && ag.permission(PhoneTool) != Permission.DENY,
+                imageCmd, imageOn, attachments.isNotEmpty() || refs.isNotEmpty(),
+                videoCommand = videoCmd, videoEnabled = videoOn)
         }
         val ready = c.engine.state.value as? EngineState.Ready
         if (attachments.any { it.kind == AttachmentKind.IMAGE } && ready != null && ready.details.supportsVision != true &&
@@ -1297,11 +1314,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
     internal fun agentSystem(tools: List<AgentTool>, userSystem: String, modelFile: String?, memory: String = "", hasCharacter: Boolean = false): String {
         val ag = c.agent.settings.current
         // no plan here any more (it rides on the newest user turn, see AgentPrompt.withPlanNote).
-        val timeSense = if (com.iris.localai.agent.core.TimeSense.enabled(ag.timeSense, hasCharacter)) "\n" + com.iris.localai.agent.core.TimeSense.line() else ""
+        val mobi = (c.engine.state.value as? EngineState.Ready)?.model?.format == ModelFormat.MOBI ||
+            c.engine.readyModel?.format == ModelFormat.MOBI
+        // MobiInfer：系统提示去掉随分钟变化的时间行，时间/GenUI 由 MobiCore 追加到本轮用户消息，保住 KV 前缀。
+        val timeSense = if (!mobi && com.iris.localai.agent.core.TimeSense.enabled(ag.timeSense, hasCharacter)) "\n" + com.iris.localai.agent.core.TimeSense.line() else ""
+        val nowTime = if (mobi) "" else "\n\n" + com.iris.localai.agent.core.NowTime.line()
         return AgentPrompt.build(
             tools, withLang(userSystem), AgentPrompt.styleFor(modelFile), skillsFor(tools),
             lazy = ag.lazyTools, planFirst = ag.planFirst, memory = memory, askFirst = ag.askFirst,
-        ) + "\n\n" + com.iris.localai.agent.core.NowTime.line() + timeSense + "\n" +
+        ) + nowTime + timeSense + "\n" +
             com.iris.localai.agent.core.ModelIdentity.line(c.engine.readyModel?.displayName ?: modelFile)
     }
 
@@ -1515,7 +1536,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         if (t != null && t.convId == conv.id && conv.messages.lastOrNull()?.id == t.anchorId) return t.messages
         val ag = c.agent.settings.current
         val memoryOn = c.agent.memorySettings.current.enabled
-        val tools = AgentTools.enabled(ag, c.agent.history != null, memoryOn, c.agent.knowledge.nonEmptyCached(), c.agent.imageGenOnCached())
+        val tools = AgentTools.enabled(ag, c.agent.history != null, memoryOn, c.agent.knowledge.nonEmptyCached(), c.agent.imageGenOnCached(), c.agent.videoGenOnCached())
         val eff = c.engine.effective()
         val maxNew = AgentOutput.maxNew(eff.maxNewTokens, ready?.details?.contextLength?.takeIf { it > 0 } ?: eff.contextLength)
         freezeMemory(agentMode = true, ready = ready)

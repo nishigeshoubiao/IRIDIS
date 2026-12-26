@@ -38,6 +38,8 @@ data class AgentStep(
     val plan: Plan? = null,
     /** workspace-relative pictures the step made (generate_image), drawn as thumbnails. */
     val images: List<String> = emptyList(),
+    /** 3.7.123: workspace-relative videos the step made (generate_video), played in the step card. */
+    val videos: List<String> = emptyList(),
 )
 
 /**
@@ -116,6 +118,7 @@ object AgentPrompt {
         append("- No tool needed: just answer, e.g. 你好 → 你好！有什么可以帮你？\n")
         append("- 正文里写「我将调用/请稍等/正在搜索/正在定位/接下来我将…」不算调用：需要工具时必须直接输出上面的 tool 代码块并停止；不能只写一句「请稍等」就结束。\n")
         append("- 绝不编造工具结果或链接（如 example.com）；只有 <tool_response> 里的内容才是真实结果。\n")
+        append("- 工具调用功能始终可用：绝不要输出「模型无法生成工具调用 / 原因：api」这类错误说明或道歉；需要工具时直接按上面的格式输出一个 tool 调用，然后停止。\n")
         append("- 工具失败时不要连续重试同一个工具（尤其 rate limit、配额限制、Invalid arguments、路径/参数错误）：立即换另一个可用工具，或直接按已有信息回答；例外：browser 找不到元素、点空了、没点中输入框只是页面没到位，不算真失败——先 browser(action=read) 看最新元素编号、换文字或按截图 x,y 坐标多试几次，不要就此放弃。MCP 限流/报错时优先改用内置 web / image_search。\n\n")
 
         if (tools.isNotEmpty()) {
@@ -167,6 +170,16 @@ object AgentPrompt {
             }
             if (tools.any { it.name == "generate_image" }) {
                 append("- 只有用户明确要求「生成/画/修改一张图片」时才调用 generate_image。用户只是让你写/改写/优化/翻译提示词（尤其视频提示词），或要求生成视频时：禁止调用 generate_image，也不要反复思考要不要画图，直接用文字输出提示词/回答。\n")
+                append("- 调用 generate_image 时，prompt 要写成完整具体的画面描述：主体+动作+场景+构图+光线/色调+风格+画质，优先英文；用户说得简短时先补齐细节再调用，不要只把用户原话原样塞进 prompt。App 会在生图前自动短暂卸载聊天模型、生图完成后切回。\n")
+                append("- 用户发来图片并要求修改/重绘/换背景/以图生图时，必须把本轮图片作为参考图传给 generate_image：image=\"@attachment_path:1\"（素材 N 就填对应编号）；即使漏传，App 也会自动使用本轮第一张图片附件，禁止只凭文字提示词从零生成。\n")
+            }
+            if (tools.any { it.name == "generate_video" }) {
+                append("- 用户明确要求生成/做/拍一段视频（包括「生成一段 3 秒的…跳舞视频」这类带时长的请求）时：必须第一步直接调用 generate_video 真正生成 MP4，禁止回答「我无法生成视频」，也不要只给提示词/关键词或调用 generate_image。\n")
+                append("- 调用 generate_video 时，prompt 要写成完整具体的视频描述：主体+动作+场景+镜头运动+光线/色调+风格；用户说得简短时先补齐细节，但必须保留用户指定的主体和时长，用户说 3 秒就传 duration=3（默认 3 秒）。App 会自动短暂卸载聊天模型、生成带声音的视频保存到工作区 videos/，完成后切回聊天模型。\n")
+            }
+            if (tools.any { it.name == WriteTool.name || it.name == WriteFileTool.name }) {
+                append("- 用户让你做网页/HTML 或代码文件时：必须用 write 把内容写进工作区 .html/.js/.css 文件（大文件分轮写，下一轮用 write(append=true) 接着写），禁止把整页代码贴在聊天正文里；没写完就继续写，禁止写到一半停下来问「要继续推进吗 / 要不要继续」，直到生成完整、可直接打开的 .html 文件并确认路径后再简短汇报。\n")
+                append("- 修已有 HTML/JS/CSS 的脚本报错时：只能用 browser 拿报错行号 → read(path, offset=报错行-15, limit=30) 读报错附近 → edit(path, old, new) 改原文件那几行；如果只是要在某行前补一段代码（例如补一个缺失的 const 定义），直接用 edit(path, line=行号, new=\"要插入的完整代码\") 插入，不需要 old；line 和 new 必须在同一次 edit 调用里，代码放进 new 字符串，不能只传 line 或把代码写在工具调用之后。edit 报「找不到 old」时先 read 原文并原样复制，再用 edit 重试；绝对禁止改用 write 重建、另存 xxx_fixed.html / xxx_new.html / xxx_complete.html 或整页重写。\n")
             }
             if (folded.isNotEmpty()) {
                 append("## More (call activate(group) first)\n")
@@ -302,6 +315,42 @@ fun retryHint(error: String): String =
             "不要编造结果、链接或「已完成」。现在立刻只输出一个 tool 代码块，${pick}${if (browserHint.isNotEmpty()) "（$browserHint）" else ""}，然后停止。如果确实做完了，就直接给最终结果；没有合适工具就如实说明。\n</tool_response>"
     }
 
+    /** 3.7.128: 模型没有发出工具调用，却输出「模型无法生成工具调用 / 原因：api」之类伪错误说明时的重试提示。 */
+    fun toolCallUnavailableHint(available: List<String>, userTask: String = ""): String {
+        val file = Regex("([\\w./-]+\\.html?)", RegexOption.IGNORE_CASE).find(userTask)?.groupValues?.getOrNull(1) ?: "rainy_convenience_store.html"
+        val ex = when {
+            "read" in available && "edit" in available ->
+                "<tool_call>\n{\"name\": \"read\", \"arguments\": {\"path\": \"$file\", \"offset\": 1, \"limit\": 40}}\n</tool_call>"
+            "browser" in available ->
+                "<tool_call>\n{\"name\": \"browser\", \"arguments\": {\"action\": \"read\"}}\n</tool_call>"
+            available.isNotEmpty() ->
+                "<tool_call>\n{\"name\": \"${available.first()}\", \"arguments\": {}}\n</tool_call>"
+            else -> ""
+        }
+        return "<tool_response>\nError: 工具调用功能正常，当前工具都可用；你上一轮没有发出任何工具调用，只输出了一句无效的「模型无法生成工具调用 / 原因：api」之类错误说明，所以什么也没有执行。" +
+            "不要解释、不要道歉、不要再输出这种错误说明；现在立刻只输出一个真正的工具调用（修网页时先 browser 或 read，拿到原文再用 edit 改原文件）。正确格式示例：\n$ex\n</tool_response>"
+    }
+
+    /** 3.7.130: 修复已有网页任务中途停下来问「要继续修复吗」时的续轮提示（直接给按行删除等具体做法）。 */
+    fun fixContinueHint(): String =
+        "<tool_response>\n继续，不要停下来征求同意，也不要只写下一步计划或问「要继续修复吗」。这是修复已有网页任务，直接调用工具做：" +
+            "如果源码里有重复粘贴的整段 HTML/script（<!DOCTYPE html> 或重复 <script>/import 出现在脚本内部），先 read(offset=起始行-5, limit=30) 看重复段起止边界，" +
+            "再用 edit(path=\"目标文件.html\", fromLine=起始行, toLine=结束行, new=\"\") 按行号删除重复整段（不需要抄 old）；" +
+            "补缺失代码用 read 定向看附近原文 + edit(old,new)，或 edit(path, line=N, new=\"...\") 行号插入；" +
+            "每次 edit 后必须用 browser(action=open, url=\"目标文件.html\") 重开验证，直到输出里不再有 [页面脚本错误] / [脚本错误] 才可收尾。\n</tool_response>"
+
+    /** 3.7.104: `/goal` 长期任务：模型提前写总结/交付时推它继续，直到它明确 [GOAL_DONE]。 */
+    fun goalContinue(): String =
+        "goal 还没有结束：不要写总结、状态汇报或最终交付，也不要停下来。请继续执行 task.md / 用户要求里尚未完成的部分，" +
+            "查看当前工作区和上一步工具结果，下一步立刻只输出一个需要的工具调用（写文件、改文件、浏览器验证等）。" +
+            "只有在全部要求都完成并且经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]；未完成前禁止写 [GOAL_DONE]。"
+
+    /** 3.7.123：模型停在“还要继续补充…要继续推进吗？”时，自动催它做完，不再让用户点继续。 */
+    fun continueTaskHint(): String =
+        "<tool_response>\n继续，不要停下来征求同意，也不要只写下一步计划或询问「要不要继续」。直接继续完成用户的任务：" +
+            "如果目标是网页/HTML，立刻调用 write/edit 把未写完的部分写进工作区文件（大文件用 write(path=\"…\", content=\"…\", append=true) 分轮续写），" +
+            "不要在聊天里贴整页代码；一直写到独立完整的 .html 文件生成并核对路径后，再用一两句话汇报完成结果。\n</tool_response>"
+
     const val ANSWER_NOW = "(Your last reply was empty. Answer the user now in Chinese with what the tool results above show: key facts, dates, sources. No tool call; keep thinking short.)"
     const val ELIDED = "<tool_response>\n(earlier tool output removed to save context)\n</tool_response>"
 }
@@ -381,6 +430,10 @@ class AgentLoop(
     private val imageSearchFirst: Boolean = false,
     /** 3.7.12: 用户只要识别/翻译图片上的文字 → 禁止误调 image_search / 搜索 / 抓网页，直接读图回答。 */
     private val ocrDirect: Boolean = false,
+    /** 3.7.104: `/goal` 任务模式：没有 [GOAL_DONE] 的总结不当成最终交付，自动继续下一轮。 */
+    private val goalMode: Boolean = false,
+    /** 3.7.130: 这是修复已有网页的任务（App 已放 4 阶段计划）；短用户输入「继续」也算文件任务，中途问「要继续修复吗」必须自动续轮。 */
+    private val fixTask: Boolean = false,
 ) {
     private val steps = ArrayList<AgentStep>()
     /**
@@ -405,6 +458,11 @@ class AgentLoop(
         var toolPushed = false
         var promiseRetried = 0
         var plainRetry = 0
+        var goalNudges = 0
+        /** 3.7.123：模型停在“要继续推进吗/下一步计划”时自动续轮，最多 8 次。 */
+        var taskContinues = 0
+        /** 3.7.128：模型输出「无法生成工具调用/原因：api」却没有真的发工具调用时，自动纠正重试最多 2 次。 */
+        var toolErrorNudged = 0
         // 3.7.39: 本轮临时停用反复失败/限流的工具，避免小模型被同一个 MCP 错误卡十几步、烧光上下文。
         val failedToolCount = HashMap<String, Int>()
         val disabledTools = HashSet<String>()
@@ -420,7 +478,26 @@ class AgentLoop(
             pendingNotes()?.takeIf { it.isNotBlank() }?.let { injectNote(msgs, it) }
             fixed = fit(msgs, fixed)
             val tLlm0 = System.currentTimeMillis()
-            val turn = model.complete(msgs.toList()) { callbacks.onText(AgentCarry.join(carry, ToolCallParser.visibleText(it))) }
+            // 3.7.109：流式写代码时，call 还没闭合、正式工具卡还没出现；实时把当前已收到的部分 write/edit
+            // 内容放进一张临时「正在写入」卡片，模型一边吐代码就能一边看到，不用等 519 行全部写完。
+            var liveStep: AgentStep? = null
+            var lastLiveAt = 0L
+            val turn = model.complete(msgs.toList()) { raw ->
+                callbacks.onText(AgentCarry.join(carry, ToolCallParser.visibleText(raw)))
+                val now = System.currentTimeMillis()
+                if (now - lastLiveAt >= 300L) {
+                    lastLiveAt = now
+                    val live = liveWriteStep(raw, steps.size)
+                    if (live != null) {
+                        liveStep = live
+                        callbacks.onSteps(steps + live)
+                    } else if (liveStep != null) {
+                        liveStep = null
+                        callbacks.onSteps(steps.toList())
+                    }
+                }
+            }
+            if (liveStep != null) { liveStep = null; callbacks.onSteps(steps.toList()) }
             android.util.Log.i(AGENT_TAG, "step $calls: llm=${System.currentTimeMillis() - tLlm0}ms msgs=${msgs.size} prompt~${msgs.sumOf { it.content.length / 4 }}tok raw=\"${turn.text.take(500).replace('\n', ' ')}\"")
             if (turn.error != null) return AgentOutcome(turn.text, steps.toList(), AgentStop.ERROR, turn.error)
             // a call written inside unfinished thinking (the stream is cut right after it, so
@@ -428,6 +505,13 @@ class AgentLoop(
             // a call that only appears inside thinking is not run (was callInOpenThink).
             val answer = answerOf(turn.text)
             var parsed = ToolCallParser.fillMainArg(ToolCallParser.parse(answer), userTask)
+            // 3.7.123：被单轮长度上限截断的裸 Python 风格 write(...)（没等到收尾的 `)`）以前会被
+            // 当成最终正文，整篇代码白生成。这里先按 partialCall 读出来，下面的 cut 逻辑会保存完整行并让下一轮 append。
+            if (turn.truncated && parsed !is ParsedReply.Call) {
+                ToolCallParser.partialCall(answer)?.takeIf { it.call.name in AgentOutput.WRITE_TOOLS }?.let { pc ->
+                    parsed = ParsedReply.Call(pc.call, pc.before)
+                }
+            }
             retryStep?.let { if (parsed !is ParsedReply.Malformed) { update(it.copy(result = "已重试")); retryStep = null } }
             // the user picked a tool (@screen) but the reply skips it — small local models
             // often refuse. Push once; if it still refuses, run `screen` with the user's own words.
@@ -453,6 +537,20 @@ class AgentLoop(
                         msgs += PromptMessage(PromptMessage.USER, AgentPrompt.FAKE_LOG_HINT)
                         continue
                     }
+                    // 3.7.128：模型没有发工具调用，却输出「模型无法生成长工具调用，原因：api。请重试…」这类伪错误说明。
+                    // 这是无效回答，不是真的 API 故障；推它立刻按正确格式发一个 tool 调用，最多 2 次，仍不调就报错，不再当正常完成。
+                    if (tools.isNotEmpty() && !goalMode && looksLikeToolUnavailable(answer)) {
+                        if (toolErrorNudged < 2 && calls < maxSteps) {
+                            toolErrorNudged++
+                            android.util.Log.w(AGENT_TAG, "fake 'cannot generate tool call' answer without any call (nudge $toolErrorNudged)")
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                            msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolCallUnavailableHint(tools.map { it.name }, userTask))
+                            continue
+                        }
+                        carry = ""
+                        return AgentOutcome("（模型这轮没有真正调用工具，只输出了一段无效的错误说明，文件没有被修改。请回复「继续」再试一次。）",
+                            steps.toList(), AgentStop.ERROR, "模型没有发出工具调用，只输出了「无法生成工具调用 / 原因：api」之类的错误说明")
+                    }
                     // 小模型经常只在正文里写「我将调用 image_search()/请稍等」却不真的发调用，下一轮就编造结果（example.com）。
                     // 识别这种「只承诺不调用」：推它真的发出调用，最多两次；仍不调用就如实报错，不展示编造内容。
                     val promiseTool = promisedTool(answer, tools.map { it.name })
@@ -468,6 +566,13 @@ class AgentLoop(
                             android.util.Log.w(AGENT_TAG, "promised a tool call without calling (nudge $promiseRetried): suggest=$promiseTool")
                             msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim())
                             msgs += PromptMessage(PromptMessage.USER, AgentPrompt.promisedCallHint(promiseTool, tools.map { it.name }))
+                            continue
+                        }
+                        if (goalMode && calls < maxSteps && goalNudges < 10) {
+                            goalNudges++
+                            android.util.Log.w(AGENT_TAG, "goal: stop-promise without call (goal nudge $goalNudges, calls=$calls)")
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                            msgs += PromptMessage(PromptMessage.USER, AgentPrompt.goalContinue())
                             continue
                         }
                         if (hadRealStep) {
@@ -488,15 +593,50 @@ class AgentLoop(
                             nudge(msgs, AgentPrompt.ANSWER_NOW)
                             continue
                         }
+                        if (goalMode && calls < maxSteps && goalNudges < 10) {
+                            goalNudges++
+                            android.util.Log.w(AGENT_TAG, "goal: empty answer (goal nudge $goalNudges, calls=$calls)")
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                            msgs += PromptMessage(PromptMessage.USER, AgentPrompt.goalContinue())
+                            continue
+                        }
                         if (steps.any { it.tool != FORMAT_ERROR }) {
                             val text = closeThink(turn.text) + fallbackAnswer(steps)
                             return AgentOutcome(text, steps.toList(), AgentStop.DONE,
                                 transcript = msgs + PromptMessage(PromptMessage.ASSISTANT, answerOf(text).trim()))
                         }
                     }
+                    // 3.7.123：本地小模型写完一段就停下来问「要继续推进吗？」/贴出“下一步计划”，
+                    // 或者整页 HTML/Three.js 代码被单轮 8192 token 截断在正文里。用户已经在等成品，
+                    // 这里自动催它继续用 write/edit 落盘并接着写，不把中途汇报当最终回答。
+                    val writeToolsOn = tools.any { it.name in AgentOutput.WRITE_TOOLS }
+                    val fileTask = (fixTask && writeToolsOn) || (writeToolsOn && (
+                        steps.any { it.tool in AgentOutput.WRITE_TOOLS || it.tool == "edit" || it.tool == "edit_file" } ||
+                            listOf("html", "网页", "网站", "页面", "css", "javascript", "three", "前端", "游戏").any { userTask.contains(it, true) }
+                        ))
+                    val continueAsk = fileTask && AgentOutput.looksLikeContinueAsk(answer)
+                    val truncatedHtml = fileTask && turn.truncated && AgentOutput.looksLikeHtmlOrSceneCode(answer)
+                    if ((continueAsk || truncatedHtml) && calls < maxSteps && taskContinues < 8) {
+                        taskContinues++
+                        android.util.Log.w(AGENT_TAG, "unfinished final (auto-continue $taskContinues, html=$truncatedHtml)")
+                        msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                        msgs += PromptMessage(PromptMessage.USER, if (fixTask) AgentPrompt.fixContinueHint() else AgentPrompt.continueTaskHint())
+                        carry = ""
+                        continue
+                    }
                     val kept = carry.trim(); carry = ""
-                    return AgentOutcome(AgentCarry.join(kept, ToolCallParser.stripCalls(ToolRollup.stripEcho(turn.text))), steps.toList(), AgentStop.DONE,
-                        transcript = msgs + PromptMessage(PromptMessage.ASSISTANT, AgentCarry.join(kept, clean)))
+                    val goalDone = goalMode && GoalIntent.hasDone(answer) && (steps.isNotEmpty() || calls > 0)
+                    if (goalMode && !goalDone && calls < maxSteps && goalNudges < 10) {
+                        goalNudges++
+                        android.util.Log.w(AGENT_TAG, "goal: premature final without [GOAL_DONE] (nudge $goalNudges, calls=$calls)")
+                        msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                        msgs += PromptMessage(PromptMessage.USER, AgentPrompt.goalContinue())
+                        continue
+                    }
+                    val finalClean = if (goalDone) GoalIntent.stripDone(clean) else clean
+                    val finalKept = if (goalDone) GoalIntent.stripDone(kept) else kept
+                    return AgentOutcome(AgentCarry.join(finalKept, ToolCallParser.stripCalls(ToolRollup.stripEcho(turn.text))).let { if (goalDone) GoalIntent.stripDone(it) else it }, steps.toList(), AgentStop.DONE,
+                        transcript = msgs + PromptMessage(PromptMessage.ASSISTANT, AgentCarry.join(finalKept, finalClean)))
                 }
                 is ParsedReply.Malformed -> {
                     failedRaw += turn.text
@@ -539,6 +679,7 @@ class AgentLoop(
                     }
                     retried = false
                     failedRaw.clear()
+                    goalNudges = 0
                     if (calls >= maxSteps) return finishAtLimit(msgs, fixed, p)
                     val sig = p.call.name + "|" + p.call.args.toString()
                     repeats = if (sig == lastSig) repeats + 1 else 1; lastSig = sig
@@ -643,13 +784,14 @@ class AgentLoop(
                     var cut: AgentOutput.Cut? = null
                     var cutNothing = false
                     if (tool != null && turn.truncated && call.name in AgentOutput.WRITE_TOOLS && AgentOutput.callUnclosed(answer)) {
-                        val content = Args.str(call.args, "content", "text", "data")
+                        val content = Args.str(call.args, "content", "text", "data")?.let { AgentOutput.repairEscapedText(it) }
                         cut = content?.let { AgentOutput.cutWrite(it) }
                         if (cut == null) cutNothing = true
                         else call = call.copy(args = kotlinx.serialization.json.JsonObject(call.args.filterKeys { it != "text" && it != "data" } +
                             ("content" to kotlinx.serialization.json.JsonPrimitive(cut.kept))))
                         android.util.Log.w(AGENT_TAG, "${call.name} cut by the length limit: kept ${cut?.lines ?: 0} line(s)")
                     }
+                    codePreview(call)?.let { step = step.copy(detail = it) }
                     publish(step)
                     var result: ToolResult
                     val status: StepStatus
@@ -726,7 +868,9 @@ class AgentLoop(
                         // 3.7.49/3.7.52: browser 的「找不到元素/点空了/页面还没加载好」是可恢复的软失败——页面动态变化、
                         // 需要先 read 拿新编号或换截图坐标；不要几次没点中就停用，让它多找几遍（只有限流/参数等硬失败立即停用）。
                         val browserSoft = call.name == "browser" && !hardFail
-                        val limit = if (browserSoft) 30 else 2
+                        // 3.7.121: edit 缺参数/old 没匹配上是可恢复问题，不能两次就停用 edit 把模型逼去 write 整页覆盖。
+                        val editSoft = call.name == "edit" && !hardFail
+                        val limit = when { browserSoft -> 30; editSoft -> 5; else -> 2 }
                         if (hardFail || n >= limit) {
                             disabledTools += call.name
                             val note = if (call.name == "browser")
@@ -737,6 +881,8 @@ class AgentLoop(
                             android.util.Log.w(AGENT_TAG, "tool disabled for this run: ${call.name} (fail #$n, hard=$hardFail)")
                         } else if (browserSoft) {
                             result = result.copy(output = result.output + "\n（提示：这次只是没成功，不算失败，可以继续多试几次：先 browser(action=read) 看最新元素编号，或看截图用 x,y 坐标点击；页面加载慢就稍等再试。没成功前不要对用户说已完成。若截图/页面显示需要登录，才告诉用户扫码登录。）")
+                        } else if (editSoft) {
+                            result = result.copy(output = result.output + "\n（提示：这是 edit 的参数或原文匹配问题，不是文件不能用；按上面的正确写法修正参数后继续用 edit 只改报错的那几行，不要改用 write 整页覆盖已有 HTML/JS/CSS 文件。）")
                         }
                     }
                     // 3.7.52: 明确的登录/扫码页面——本次运行不再让模型碰浏览器，迫使它停下请用户扫码。
@@ -745,7 +891,8 @@ class AgentLoop(
                         loginBlocked += "browser"
                         android.util.Log.i(AGENT_TAG, "browser paused: login page, asking user to scan")
                     }
-                    update(step.copy(result = result.summary, status = status, detail = result.output, plan = result.plan, images = result.images))
+                    update(step.copy(result = result.summary, status = status,
+                        detail = (if (result.ok) codePreview(call) else null) ?: result.output, plan = result.plan, images = result.images, videos = result.videos))
                     // the model's own text (cut at the end of its call), not a rewritten
                     // canonical block: it matches what the engine decoded, so the KV cache is kept.
                     msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, call))
@@ -771,7 +918,10 @@ class AgentLoop(
     }
 
     /** optional reference-file args per tool (inputs only — never output paths). */
-    private val OPTIONAL_INPUTS = mapOf(GenerateImageTool.name to listOf("image", "init_image", "image_path", "path"))
+    private val OPTIONAL_INPUTS = mapOf(
+        GenerateImageTool.name to listOf("image", "init_image", "image_path", "path"),
+        "generate_video" to listOf("image", "first_frame", "init_image", "image_path", "path"),
+    )
 
     private fun dropMissingInputs(tool: String, args: kotlinx.serialization.json.JsonObject, env: ToolEnv): kotlinx.serialization.json.JsonObject {
         val keys = OPTIONAL_INPUTS[tool] ?: return args
@@ -808,6 +958,15 @@ class AgentLoop(
      * [note] added to the newest user message (a tool response or the request) rather than as
      * a new message, so roles still alternate (Gemma-style templates reject two user turns).
      */
+    /** 3.7.128：模型把「无法生成工具调用 / 原因：api」当成最终回答，而不是真的发出一次工具调用。 */
+    private fun looksLikeToolUnavailable(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty() || t.length > 500) return false
+        if (t.contains("```tool") || t.contains("<tool_call>") || t.contains("<|tool_call>")) return false
+        if (Regex("(?i)(模型)?无法生成长?工具调用|无法(生成|发起|发出|调用).{0,8}工具调用|工具调用.{0,8}(失败|异常|错误|不可用)").containsMatchIn(t)) return true
+        return t.contains("工具调用") && Regex("(?i)原因\\s*[:：]\\s*(api|接口)").containsMatchIn(t)
+    }
+
     /** 「只承诺不调用」：正文里出现调用意向词。 */
     private fun looksLikePromise(text: String): Boolean {
         if (text.contains("```tool") || text.contains("<tool_call>") || text.contains("<|tool_call>")) return false
@@ -985,4 +1144,47 @@ object AgentCarry {
         }
         return k + "\n\n" + shown
     }
+}
+
+
+/** 3.7.105: 写/改代码的工具卡片展开后直接显示写入的代码（而不是只显示 OK: created ...），最多保留 6000 字预览。 */
+/** 3.7.109：流式写文件时只展示一张临时 RUNNING 卡；正式步骤解析出来后会被替换。 */
+private fun liveWriteStep(raw: String, stepIndex: Int): AgentStep? {
+    val parsed = runCatching { ToolCallParser.parse(raw) }.getOrNull() as? ParsedReply.Call
+    // 3.7.123：裸 Python 风格 `write(path="…", content="…` 还没闭合时 parse 会当正文，
+    // 这里改用 partialCall 提前显示「正在写入」卡（也顺便把字面 \n 解码成换行）。
+    val partial = if (parsed == null) ToolCallParser.partialCall(raw) else null
+    val call = parsed?.call ?: partial?.call ?: return null
+    val before = parsed?.before ?: partial?.before.orEmpty()
+    val name = call.name
+    if (name !in AgentOutput.WRITE_TOOLS && name != "edit" && name != "edit_file") return null
+    val detail = codePreview(call) ?: return null
+    return AgentStep(
+        id = "live-write-$stepIndex",
+        tool = name,
+        args = Args.summary(call.args),
+        result = "正在写入…",
+        status = StepStatus.RUNNING,
+        detail = detail,
+        lead = before.trim(),
+        title = StepTitle.of(name, call.args),
+    )
+}
+
+private fun codePreview(call: ToolCall): String? {
+    val name = call.name
+    if (name != "write_file" && name != "write" && name != "edit_file" && name != "edit") return null
+    val path = Args.str(call.args, "path", "file", "file_path", "filename").orEmpty()
+    val body = if (name == "edit_file" || name == "edit") {
+        val old = AgentOutput.repairEscapedText(Args.str(call.args, "old", "old_string", "old_text", "search", "find").orEmpty())
+        val new = AgentOutput.repairEscapedText(Args.str(call.args, "new", "new_string", "new_text", "replace", "replacement").orEmpty())
+        if (old.isNotEmpty()) "--- 原文\n$old\n\n+++ 改为\n$new" else new
+    } else {
+        AgentOutput.repairEscapedText(Args.str(call.args, "content", "text", "data").orEmpty())
+    }
+    if (body.isBlank()) return null
+    val lines = body.count { it == '\n' } + 1
+    val cap = 6000
+    val shown = if (body.length > cap) body.take(cap) + "\n…（预览已截断，完整内容共 $lines 行 / ${body.length} 字，已写入 $path）" else body
+    return "文件：$path（$lines 行）\n$shown"
 }

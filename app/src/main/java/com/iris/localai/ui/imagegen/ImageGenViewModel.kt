@@ -36,6 +36,7 @@ import androidx.lifecycle.viewModelScope
 import com.iris.localai.imagegen.Backend
 import com.iris.localai.imagegen.DeviceProbe
 import com.iris.localai.imagegen.ImageCatalog
+import com.iris.localai.imagegen.MossNpuNative
 import com.iris.localai.imagegen.ImageDl
 import com.iris.localai.imagegen.ImageGenEngine
 import com.iris.localai.imagegen.ImageGenRepository
@@ -107,6 +108,8 @@ data class ImageGenUi(
     val prompt: String = "",
     val negative: String = "",
     val initImage: String? = null,
+    /** 3.7.114: explicit 文生图 / 以图生图 mode (UI toggle); only effective when [img2imgSupported]. */
+    val img2imgMode: Boolean = false,
     val strength: Float = 0.75f,
     val width: Int = 512,
     val height: Int = 512,
@@ -183,19 +186,23 @@ data class ImageGenUi(
         val d = ImageSizes.default(o)
         return copy(width = d.width, height = d.height)
     }
+    /** Whether the selected model will run on the Hexagon NPU (sdq or MOSS libimagegen on 8 Elite+). */
+    val npuActive: Boolean get() = model.sdq || (model.mossNpu && MossNpuNative.supported && !MossNpuNative.initFailed)
     /** 当前模型走 sd.cpp（GPU/CPU）才能挂 LoRA；NPU 模型权重编在上下文里。 */
-    val loraSupported: Boolean get() = model.backend == Backend.SDCPP && !model.sdq
+    val loraSupported: Boolean get() = model.backend == Backend.SDCPP && !npuActive
     val lorasHere: List<LoraEntry> get() = loras.filter { it.archOrUnknown.fits(loraBase) }
     val model: ImageModel get() = ImageCatalog.byId(modelId) ?: ImageCatalog.SD15_QNN
-    /** Reference image + 重绘强度 work everywhere except the fixed-size QNN context binary (txt2img only). */
-    val img2imgSupported: Boolean get() = model.backend != Backend.QNN
-    val canGenerate: Boolean get() = !running && prompt.isNotBlank()
+    /** 3.7.110: reference image + 重绘强度 are wired through the MOSS-Image Hexagon NPU engine. */
+    val img2imgSupported: Boolean get() = model.mossNpu && npuActive
+    /** 3.7.114: 以图生图 mode is active only on a supported model with the toggle on. */
+    val img2imgReady: Boolean get() = img2imgSupported && img2imgMode
+    val canGenerate: Boolean get() = !running && prompt.isNotBlank() && (!img2imgReady || initImage != null)
 
     fun request(): ImageRequest = ImageRequest(
         prompt = prompt, negative = negative, width = width, height = height, steps = steps, cfg = cfg,
         // empty field = a new random seed on every call (one call per generation); a typed seed stays fixed.
         seed = ImageSeed.pick(seed),
-        initImagePath = initImage?.takeIf { img2imgSupported }, strength = strength, lowMem = lowMemMode,
+        initImagePath = initImage?.takeIf { img2imgReady }, strength = strength, lowMem = lowMemMode,
     ).normalize(model)
 }
 
@@ -223,6 +230,10 @@ class ImageGenViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // 恢复上次选的模型；若还没下载，refresh() 会自动切到已下载的优先模型（Z-Image Turbo NPU 优先）
         prefs.getString("selected_model", null)?.let { id -> if (ImageCatalog.byId(id) != null) _ui.update { it.copy(modelId = id) } }
+        // 3.7.101：恢复上次选的尺寸（3:4 等），不再每次重进生图页都重置成 1:1 512×512。
+        val savedW = prefs.getInt("size_w", 0)
+        val savedH = prefs.getInt("size_h", 0)
+        if (savedW > 0 && savedH > 0) _ui.update { it.copy(width = savedW, height = savedH) }
         refresh()
         loadLoras()
         viewModelScope.launch {
@@ -281,6 +292,7 @@ class ImageGenViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { repo.downloaded() }.getOrDefault(emptySet()) to runCatching { repo.history() }.getOrDefault(emptyList())
             }
             val sd = engines.sdEngine()
+            hist.maxOfOrNull { it.lastModified() }?.let { sd.clearStaleHtpCrash(it) }
             _ui.update { it.copy(downloaded = dl, history = hist.map { f -> f.path }, historyBytes = hist.sumOf { f -> f.length() }, sdGpuCrashed = sd.gpuCrashedBefore, sdOnCpu = sd.usesCpu, sdHtpCrashed = sd.htpCrashedBefore) }
             val curId = _ui.value.modelId
             if (curId !in dl && dl.isNotEmpty()) {
@@ -288,6 +300,7 @@ class ImageGenViewModel(app: Application) : AndroidViewModel(app) {
                 if (best != null) selectModel(best)
             }
             updateLoraBase()
+            _ui.update { it.withValidSize() }
         }
     }
 
@@ -305,7 +318,15 @@ class ImageGenViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
-    fun edit(f: (ImageGenUi) -> ImageGenUi) = _ui.update(f)
+    fun edit(f: (ImageGenUi) -> ImageGenUi) {
+        var size: Pair<Int, Int>? = null
+        _ui.update { old ->
+            val next = f(old)
+            if (next.width != old.width || next.height != old.height) size = next.width to next.height
+            next
+        }
+        size?.let { (w, h) -> prefs.edit().putInt("size_w", w).putInt("size_h", h).apply() }
+    }
 
     /** 许可确认（同意后开始下载，之后不再问）。 */
     fun acceptLicense(accept: Boolean) {
@@ -410,7 +431,7 @@ class ImageGenViewModel(app: Application) : AndroidViewModel(app) {
     /** 当前模型（sd.cpp）主文件的结构，读文件头判断，按模型缓存。 */
     private fun updateLoraBase() {
         val m = _ui.value.model
-        if (m.backend != Backend.SDCPP || m.sdq) { _ui.update { it.copy(loraBase = LoraArch.UNKNOWN) }; return }
+        if (m.backend != Backend.SDCPP || m.sdq || m.mossNpu) { _ui.update { it.copy(loraBase = LoraArch.UNKNOWN) }; return }
         baseArchCache[m.id]?.let { a -> _ui.update { it.withArch(a) }; return }
         viewModelScope.launch {
             val a = withContext(Dispatchers.IO) {
@@ -739,12 +760,20 @@ class ImageGenViewModel(app: Application) : AndroidViewModel(app) {
                     out.path
                 }.getOrNull()
             }
-            _ui.update { it.copy(initImage = path, error = if (path == null) I18n.s(R.string.imagegen_a7f86a) else null) }
+            _ui.update { it.copy(
+                initImage = path,
+                img2imgMode = if (path != null) true else it.img2imgMode,
+                error = if (path == null) I18n.s(R.string.imagegen_a7f86a) else null,
+            ) }
         }
     }
 
     fun generate() {
         val s = _ui.value
+        if (s.img2imgReady && s.initImage == null) {
+            _ui.update { it.copy(error = I18n.s(R.string.ig311_i2i_need)) }
+            return
+        }
         if (!s.canGenerate || ImageGenMonitor.running) return
         if (s.modelId !in s.downloaded) { _ui.update { it.copy(error = ImageGenText.NOT_DOWNLOADED_ERROR) }; return }
         val model = s.model
@@ -908,7 +937,9 @@ class ImageGenViewModel(app: Application) : AndroidViewModel(app) {
                 steps = p.steps ?: u.steps, cfg = p.cfg ?: u.cfg,
                 seed = p.seed?.toString() ?: u.seed,
                 width = m.fixedSize ?: p.width ?: u.width, height = m.fixedSize ?: p.height ?: u.height,
-                strength = p.strength ?: u.strength, error = null,
+                strength = p.strength ?: u.strength,
+                img2imgMode = u.img2imgMode || (p.strength != null && u.img2imgSupported),
+                error = null,
             )
         }
     }

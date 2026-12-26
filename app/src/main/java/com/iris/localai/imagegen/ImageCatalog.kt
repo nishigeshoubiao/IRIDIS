@@ -59,6 +59,8 @@ data class ImageModel(
     val sdFiles: SdFiles? = null,
     /** runs on the Hexagon NPU through libiris_sdq.so (sd.cpp Qualcomm branch, HTP v79+), FP8 DiT. */
     val sdq: Boolean = false,
+    /** MOSS-Image runs on the Hexagon NPU through MobiInfer's official libimagegen + HTP skels (8 Elite+); GPU fallback otherwise. */
+    val mossNpu: Boolean = false,
     /** Danbooru 标签风格的模型（Anima / Anything）：提示词扩写与标签库用逗号标签写法。 */
     val tagStyle: Boolean = false,
     /** 非 Apache/MIT 许可的模型：卡片上的一行摘要 + 原文链接，首次下载前要用户确认。 */
@@ -140,15 +142,18 @@ object ImageCatalog {
     const val SDQ_V81_SHA = "92939059061c4c51114f649fe2ed5d6388b9e28b6c5ee315ae1a8974cd09576f"
 
     private fun hf(repo: String, rev: String, file: String) = "https://huggingface.co/$repo/resolve/$rev/$file"
+    /** ModelScope 国内直连（MOSS-Image 官方 MobiInfer 打包仓库）。 */
+    private fun ms(repo: String, file: String) = "https://modelscope.cn/models/$repo/resolve/master/$file"
 
     /**
-     * libiris_sd.so (stable-diffusion.cpp 3e92bf9 + JNI; 2.7.0 adds nativeLoadEx, built by scripts/build-sd-native-arm64host.sh) is not in the APK; it is
-     * downloaded with the first sd.cpp model and only loaded after its SHA-256 matches [SD_LIB_SHA256] (SdNative).
+     * libiris_sd.so (stable-diffusion.cpp 3e92bf9 + JNI; ABI 3 adds nativeLoadEx2 with the external tokenizer.json
+     * needed by MOSS-Image, built by scripts/build-sd-native.sh) is not in the APK; it is downloaded with the
+     * first sd.cpp model and only loaded after its SHA-256 matches [SD_LIB_SHA256] (SdNative).
      */
-    const val SD_LIB_SHA256 = "31a97a5b81e9f4f62816ebaa5662a3df6a67b2344624e2b7600913f8b78e777a"
+    const val SD_LIB_SHA256 = "227750ed6334d951bedbf3c32b416088d4f42888ca36552f7ad8ce974fd63a12"
     val SD_LIB = RemoteFile(
-        "https://raw.githubusercontent.com/WWRJ3321/IRIDIS/sdlib-3e92bf9-c/prebuilt-native/arm64-v8a/libiris_sd.so",
-        70_848_104L, "$SHARED_DIR/libiris_sd-3e92bf9-c.so",
+        "https://aka.doubaocdn.com/s/JkhDEKmXmd",
+        30_868_120L, "$SHARED_DIR/libiris_sd-3e92bf9-moss.so",
     )
 
     /**
@@ -270,13 +275,60 @@ object ImageCatalog {
     )
 
     /**
+     * 3.7.97：MOSS-Image（OpenMOSS-Team，Apache-2.0；5B DiT + FLUX.2 VAE + Qwen3.5-9B 文本编码器）。
+     * 官方 MobiInfer 的 Hexagon 打包仓库 fengerhu1/moss-image-hexagon（ModelScope 国内直连）：
+     * DiT 之外共用 Qwen3.5-9B Q4_K_M、flux2-vae、Qwen3.5 外部 tokenizer.json（放 _shared/moss-image）。
+     * 3.7.98：骁龙 8 Elite 及以上走 MobiInfer 官方 libimagegen（Hexagon HTP NPU，DiT + VAE on HTP0，
+     * Qwen3.5-9B TE on CPU）；无 NPU 架构时回退 sd.cpp GPU(Vulkan) / CPU。Q4 整包约 9.6 GB、FP16 约 16.2 GB。
+     */
+    private val MOSS_REPO = "fengerhu1/moss-image-hexagon"
+    private val MOSS_TE = RemoteFile(
+        ms(MOSS_REPO, "qwen3.5-9b-q4km.gguf"), 5_680_522_464L, "$SHARED_DIR/moss-image/qwen3.5-9b-q4km.gguf",
+    )
+    private val MOSS_VAE = RemoteFile(
+        ms(MOSS_REPO, "flux2-vae.safetensors"), 336_211_292L, "$SHARED_DIR/moss-image/flux2-vae.safetensors",
+    )
+    private val MOSS_TOKENIZER = RemoteFile(
+        ms(MOSS_REPO, "tokenizer.json"), 19_989_325L, "$SHARED_DIR/moss-image/tokenizer.json",
+    )
+    private fun mossSdFiles(dit: String) = SdFiles(
+        dit, MOSS_TE.path, MOSS_VAE.path, tokenizer = MOSS_TOKENIZER.path, llmResident = true,
+    )
+
+    val MOSS_IMAGE_Q4 = ImageModel(
+        id = "moss-image-q4", tier = Tier.HIGH, name = "MOSS-Image Q4", backend = Backend.SDCPP,
+        files = listOf(
+            RemoteFile(ms(MOSS_REPO, "moss-turbo8-q4km-f16t.gguf"), 3_600_669_568L, "moss-image-q4/moss-turbo8-q4km-f16t.gguf"),
+            MOSS_TE, MOSS_VAE, MOSS_TOKENIZER, SD_LIB,
+        ),
+        fixedSize = null, defaultSteps = 8, defaultCfg = 1f,
+        hfRepo = MOSS_REPO,
+        note = "MobiInfer 官方 · 写实/中文文字 · 8 步 · NPU（骁龙 8 Elite 及以上），约 9.6 GB",
+        sdFiles = mossSdFiles("moss-image-q4/moss-turbo8-q4km-f16t.gguf"),
+        mossNpu = true,
+    )
+
+    val MOSS_IMAGE_FP16 = ImageModel(
+        id = "moss-image-fp16", tier = Tier.HIGH, name = "MOSS-Image FP16", backend = Backend.SDCPP,
+        files = listOf(
+            RemoteFile(ms(MOSS_REPO, "moss-4step-distill-f16.gguf"), 10_164_640_640L, "moss-image-fp16/moss-4step-distill-f16.gguf"),
+            MOSS_TE, MOSS_VAE, MOSS_TOKENIZER, SD_LIB,
+        ),
+        fixedSize = null, defaultSteps = 4, defaultCfg = 1f,
+        hfRepo = MOSS_REPO,
+        note = "画质上限 · 4 步 · NPU（骁龙 8 Elite 及以上），约 16.2 GB（需大内存）",
+        sdFiles = mossSdFiles("moss-image-fp16/moss-4step-distill-f16.gguf"),
+        mossNpu = true,
+    )
+
+    /**
      * 内置 Anima Turbo 已移除（非商用许可，App 内提供下载会影响收捐助）。Anima 只能用户自己「导入模型」。
      * 旧版下载过的目录 anima-turbo/ 留给存储页删除；导入预设仍可复用其中的文件。
      */
     const val ANIMA_OLD_ID = "anima-turbo"
 
     /** Every model the app knows (downloaded ones are found by id even on another phone). */
-    val builtIn: List<ImageModel> = listOf(SD15_QNN, SD15_GGUF, FLUX2_KLEIN, Z_IMAGE_TURBO, FLUX2_KLEIN_NPU, Z_IMAGE_NPU)
+    val builtIn: List<ImageModel> = listOf(SD15_QNN, SD15_GGUF, FLUX2_KLEIN, Z_IMAGE_TURBO, MOSS_IMAGE_Q4, MOSS_IMAGE_FP16, FLUX2_KLEIN_NPU, Z_IMAGE_NPU)
 
     /** the NPU (sdq) models are listed only on HTP v79+ chips (8 Elite and newer). */
     private val builtInListed: List<ImageModel> by lazy {

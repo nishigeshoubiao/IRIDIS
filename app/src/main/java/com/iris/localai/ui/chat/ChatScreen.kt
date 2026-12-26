@@ -152,6 +152,8 @@ import com.iris.localai.ui.components.floatingSurface
 import com.iris.localai.ui.components.glassSurface
 import com.iris.localai.ui.components.glassBackdrop
 import com.iris.localai.data.ModelFormat
+import com.iris.localai.engine.resources.ThermalGovernor
+import com.iris.localai.util.diagnostics.Activity
 import com.iris.localai.engine.EngineState
 import com.iris.localai.server.ApiService
 import com.iris.localai.ui.components.PressableIcon
@@ -249,6 +251,10 @@ private fun ChatScreenContent(
     val permissionAsk by vm.permissionAsk.collectAsStateWithLifecycle()
     val queued by vm.queued.collectAsStateWithLifecycle()
     val backgroundRunId by vm.backgroundRunId.collectAsStateWithLifecycle()
+    // 3.7.89：任务运行中可在屏幕侧边呼出圆形「息屏」按钮；结束后自动亮屏。
+    var screenOff by rememberSaveable { mutableStateOf(false) }
+    val taskRunning = ui.isGenerating || backgroundRunId != null
+    LaunchedEffect(taskRunning) { if (!taskRunning && screenOff) screenOff = false }
     val apiStatus by ApiService.status.collectAsState()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -895,7 +901,10 @@ private fun ChatScreenContent(
                 // 3.5.4 第 2 包（RJ 22:37）：状态胶囊与上下文胶囊都放左边、上下叠；右边专门给附件耳朵。
                 // 加载时先只有状态（「加载中…」），加载完上下文胶囊出来，把状态胶囊顶到上面。
                 val showMeter = messages.isNotEmpty() && ui.context.limit > 0
-                val act = if (ui.isGenerating) activity else warming
+                val thermal by ThermalGovernor.status.collectAsStateWithLifecycle()
+                val act = if (ui.isGenerating) {
+                    if (thermal.paused) Activity(label = I18n.s(R.string.b376_paused_overlay), since = activity?.since ?: System.currentTimeMillis()) else activity
+                } else warming
                 val trayStart: @Composable () -> Unit = {
                     // RJ 23:50：两颗不叠——上下文胶囊出现在左边，把状态胶囊挤到它右边
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1132,6 +1141,11 @@ private fun ChatScreenContent(
                 LaunchedEffect(Unit) { hideKeyboard() }
                 SelectTextPage(t, selActions, onClose = { selectTextOf = null })
             }
+            // 3.7.89：任务运行中显示圆形息屏悬浮球（可左右拖动吸附两侧）；点击后进入黑屏保活，点屏恢复。
+            if (taskRunning && !screenOff && !voiceMode) {
+                ScreenOffEdgeButton(onClick = { hideKeyboard(); screenOff = true })
+            }
+            if (screenOff) ScreenOffCurtain(onWake = { screenOff = false })
     }
     }
 

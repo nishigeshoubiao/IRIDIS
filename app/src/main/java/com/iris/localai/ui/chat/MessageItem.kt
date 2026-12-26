@@ -343,7 +343,7 @@ internal fun rememberRevealedText(target: () -> String, animate: Boolean): andro
 
 /** A streamed block shorter than this when it first appears is typed from its first character. */
 private const val FRESH_BLOCK_CHARS = 48
-private const val REVEAL_GAP_MS = 22L
+private const val REVEAL_GAP_MS = 50L
 
 /** labels of the assistant action bar's overflow. */
 internal object ActionRowText {

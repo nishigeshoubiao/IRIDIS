@@ -38,6 +38,16 @@ object NetGuard {
     @Volatile
     var systemResolver: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
 
+    /**
+     * 3.7.103：允许智能体直接访问本机 / 局域网地址（localhost、127.0.0.1、::1、10/8、172.16/12、
+     * 192.168/16 等）。默认 false（纯 JVM 单测仍验证原来的拦截）；IrisApp.onCreate 里设为 true。
+     */
+    @Volatile
+    var allowLocal: Boolean = false
+
+    /** 地址是否允许连接：公网地址，或在 allowLocal 打开时的本机 / 局域网地址。 */
+    fun allowed(a: InetAddress): Boolean = isPublic(a) || allowLocal
+
     fun isPublic(a: InetAddress): Boolean {
         if (a.isLoopbackAddress || a.isSiteLocalAddress || a.isLinkLocalAddress || a.isAnyLocalAddress || a.isMulticastAddress) return false
         return when (a) {
@@ -124,12 +134,12 @@ object NetGuard {
     fun resolvePublic(host: String?, resolve: (String) -> Array<InetAddress> = systemResolver): List<InetAddress> {
         if (host.isNullOrBlank()) throw IllegalArgumentException("无效网址")
         val h = asciiHost(host)
-        if (localName(h)) throw SecurityException(REFUSED)
-        literal(h)?.let { ip -> if (isPublic(ip)) return listOf(ip) else throw SecurityException(REFUSED) }
+        if (localName(h) && !allowLocal) throw SecurityException(REFUSED)
+        literal(h)?.let { ip -> if (allowed(ip)) return listOf(ip) else throw SecurityException(REFUSED) }
         // Anything IPv6-looking that is not a clean literal (zone id, garbage) never reaches DNS.
         if (h.contains(':') || h.contains('%')) throw SecurityException(REFUSED)
         val addrs = resolve(h)
-        if (addrs.isEmpty() || addrs.any { !isPublic(it) }) throw SecurityException(REFUSED)
+        if (addrs.isEmpty() || addrs.any { !allowed(it) }) throw SecurityException(REFUSED)
         return addrs.toList()
     }
 
@@ -145,6 +155,7 @@ object NetGuard {
      * non-public IP literal). Names are judged later, after resolving.
      */
     fun obviouslyLocal(url: String): Boolean {
+        if (allowLocal) return false
         val host = runCatching { java.net.URI(url).host }.getOrNull()
             ?: runCatching { URL(url).host }.getOrNull() ?: return false
         if (localName(host)) return true
@@ -226,7 +237,7 @@ class SafeHttpClient(
             val raw = Socket()
             try {
                 raw.connect(InetSocketAddress(addr, port), connectTimeoutMs)
-                if (!NetGuard.isPublic(raw.inetAddress)) throw SecurityException(NetGuard.REFUSED)
+                if (!NetGuard.allowed(raw.inetAddress)) throw SecurityException(NetGuard.REFUSED)
                 raw.soTimeout = readTimeoutMs
                 val sock: Socket = if (https) tls(raw, host, port) else raw
                 sock.use { s ->
@@ -268,7 +279,7 @@ class SafeHttpClient(
             try {
                 raw.connect(InetSocketAddress(addr, port), connectTimeoutMs)
                 // The peer is exactly the checked address; re-checked anyway (defence in depth).
-                if (!NetGuard.isPublic(raw.inetAddress)) throw SecurityException(NetGuard.REFUSED)
+                if (!NetGuard.allowed(raw.inetAddress)) throw SecurityException(NetGuard.REFUSED)
                 raw.soTimeout = readTimeoutMs
                 val sock: Socket = if (https) tls(raw, host, port) else raw
                 sock.use { s ->

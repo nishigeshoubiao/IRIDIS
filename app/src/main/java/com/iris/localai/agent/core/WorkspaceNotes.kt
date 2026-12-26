@@ -108,8 +108,11 @@ object WorkspaceNotes {
 object ToolImages {
     fun prepare(messages: List<PromptMessage>, vision: Boolean, scale: (String) -> String): List<PromptMessage> {
         val tool = { m: PromptMessage -> m.role == PromptMessage.USER && m.content.startsWith("<tool_response>") }
-        val newest = messages.indexOfLast { tool(it) && it.images.isNotEmpty() }
-        if (newest < 0) return messages
+        // 只保留最新一条工具响应里的图片；最新工具响应若是纯文字（如 browser read），
+        // 旧截图也不该继续占上下文/让模型误当成当前页面。
+        val newestTool = messages.indexOfLast { tool(it) }
+        val newest = if (newestTool >= 0 && messages[newestTool].images.isNotEmpty()) newestTool else -1
+        if (newest < 0) return messages.map { m -> if (tool(m) && m.images.isNotEmpty()) m.copy(images = emptyList()) else m }
         return messages.mapIndexed { i, m ->
             when {
                 !tool(m) || m.images.isEmpty() -> m

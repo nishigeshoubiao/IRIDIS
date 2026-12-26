@@ -28,7 +28,39 @@ object EditPatch {
         }
 
         return trimmedLines(original, old, new, all)
-            ?: Result.Err("在文件中找不到 old 指定的文本。请先用 read_file 读取文件，再原样复制要替换的部分")
+            ?: Result.Err(notFoundMessage(original, old))
+    }
+
+    /** 3.7.125：找不到 old 时给出最接近的 1–2 行（带行号），并把模型引回 read + edit，而不是改用 write 整页重建。 */
+    private fun notFoundMessage(original: String, old: String): String {
+        val hint = closestLines(original, old)
+        return "在文件中找不到 old 指定的文本" + (if (hint.isNotEmpty()) "（最接近的是：$hint）" else "") +
+            "。不要改用 write 重建文件或新建 *_complete.html / *_fixed.html（会被拒绝）。" +
+            "请用 read(path=\"该文件\", offset=报错行-15, limit=30) 看原文后，原样复制要替换的那一整行作为 old 重试 edit；" +
+            "如果只是要在某行前插入代码（例如补一个缺失的 const 定义），用 edit(path=\"该文件\", line=行号, new=\"要插入的代码\") 插入，不需要 old。"
+    }
+
+    private fun closestLines(original: String, old: String): String {
+        val tokens = Regex("[A-Za-z_$][A-Za-z0-9_$]{2,}|[\\u4e00-\\u9fa5]{2,}")
+            .findAll(old.replace("\\n", "\n"))
+            .map { it.value }
+            .distinct()
+            .take(80)
+            .toList()
+        if (tokens.isEmpty()) return ""
+        val lines = original.replace("\r\n", "\n").split("\n")
+        val need = maxOf(1, tokens.size / 4)
+        val hits = ArrayList<Triple<Int, Int, String>>()
+        lines.forEachIndexed { idx, raw ->
+            val t = raw.trim()
+            if (t.isEmpty() || t.length > 500) return@forEachIndexed
+            val score = tokens.count { t.contains(it) }
+            if (score >= need) hits.add(Triple(idx + 1, score, t))
+        }
+        if (hits.isEmpty()) return ""
+        return hits.sortedWith(compareByDescending<Triple<Int, Int, String>> { it.second }.thenBy { it.first })
+            .take(2)
+            .joinToString("；") { (n, _, t) -> "第 $n 行「${t.take(140)}」" }
     }
 
     private fun exact(text: String, old: String, new: String, all: Boolean): Result? {

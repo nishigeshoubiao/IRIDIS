@@ -1,5 +1,22 @@
 <p align="center"><a href="README.md">中文</a> | <b>English</b></p>
 
+> [!IMPORTANT]
+> **Modified fork notice (unofficial · AI-assisted modifications)**
+> This repository is an unofficial modified fork of [WWRJ3321/IRIDIS](https://github.com/WWRJ3321/IRIDIS). Original project: <https://github.com/WWRJ3321/IRIDIS>.
+> All changes in this fork from 3.7.55 onward were generated, edited and debugged by an **AI coding assistant (Doubao Work)** under the maintainer's direction, with real-device testing and feedback from the maintainer. Bugs and regressions are possible; for stability and official support, use the original project. The original authors and IRIDIS Authors are not responsible for this fork. Original code, name and trademarks belong to the original authors (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+> Current fork version: **3.7.131** (fork's own version number, not an official release).
+>
+> **Major changes compared with the original:**
+> - **MobiInfer / Hexagon NPU**: integrated Qwen4-35B-A3B and 13 official MobiInfer v0.5.10 NPU block packages; isolated `:mobiinfer` process, built-in ModelScope download source, vision projector/image understanding, thinking mode, 2K–256K context choices (32K default), DFlash2 draft, thermal pause/resume, 180-second no-output watchdog with automatic restart, automatic reload after process exit, and official-aligned performance/thermal tuning.
+> - **MOSS-Image NPU generation**: MOSS-Image Q4 / FP16 text-to-image and image-to-image on Hexagon NPU; explicit generation-mode selector, image generation from chat with automatic prompt expansion, size memory and aspect-ratio propagation.
+> - **On-device video generation**: Wan 2.2 Turbo 5B / 14B (text-to-video / first-frame image-to-video) and MiniMax H3 (with voice/audio/music) generated in-app, with a dedicated job service, native libraries and output saving.
+> - **Agent and local HTML repair**: local preview server with script-error capture, local Three.js import map and fixed port; write guard for existing HTML; read-segment guard; nearest-line hints on edit failure; line-range `fromLine/toLine/new` deletion/replacement; bare edit JSON parsing; 6-stage HTML build / 4-stage repair progress cards; validation requires a script-error-free page; automatic continuation when the model asks "continue repairing?"; `/goal` long-running tasks.
+> - **Browser, image lookup and search**: Bilibili search/comment/publish/watch fixes; GitHub page and direct APK link downloads; localhost/LAN access; capability questions no longer trigger image lookup; adjusted reverse-image-search engine order.
+> - **Streaming code view and UI/performance**: live "writing" cards and code previews, context-length selector, tok/s excluding thermal pauses, image size memory, and merged upstream 3.7.1 updates.
+>
+> See [CHANGELOG.md](CHANGELOG.md) and the in-app release notes for details; build instructions are in [docs/BUILD.md](docs/BUILD.md).
+
+
 <p align="center">
   <a href="https://wwrj3321.github.io/iridis-site/"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-dark.png">

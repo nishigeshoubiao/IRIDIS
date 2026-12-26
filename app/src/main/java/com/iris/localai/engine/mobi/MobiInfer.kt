@@ -1,7 +1,25 @@
 package com.iris.localai.engine.mobi
 
+import com.iris.localai.I18n
+import com.iris.localai.R
+
 import android.app.ActivityManager
+import android.app.Application
+import android.app.Service
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.ServiceConnection
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
 import android.util.Log
 import com.iris.localai.data.GenerationStats
 import com.iris.localai.data.LocalModel
@@ -11,285 +29,750 @@ import com.iris.localai.engine.GenEvent
 import com.iris.localai.engine.InferenceEngine
 import com.iris.localai.engine.LoadConfig
 import com.iris.localai.engine.ModelDetails
+import com.iris.localai.engine.MobiProcessExit
 import com.iris.localai.engine.PromptMessage
 import com.iris.localai.engine.SamplingConfig
 import com.iris.localai.engine.StopReason
+import com.iris.localai.engine.resources.ThermalGovernor
 import com.mobiinfer.demo.LlamaEngine
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToLong
 
 /** Layout of a MobiInfer Qwen4-35B-A3B NPU bundle (same layout its official Android app uses). */
+data class MobiSpec(
+    val repo: String,
+    val displayName: String,
+    val family: String,
+    val quant: String,
+    val mainPath: String,
+    val expertsDir: String,
+    val draftPath: String? = null,
+    val mmprojPath: String? = null,
+    val mmprojBytes: Long = 0L,
+    val downloadBytes: Long,
+    val totalBytes: Long = downloadBytes,
+    val imageMinTokens: Int = -1,
+    val imageMaxTokens: Int = -1,
+    val minicpmvVersion: Int = 0,
+    val parameterCount: Long = 35_000_000_000L,
+) {
+    val hasVision: Boolean get() = mmprojPath != null
+    val officialMmprojName: String? get() = mmprojPath?.substringAfterLast('/')
+}
+
+/** Layout + metadata of a MobiInfer Hexagon NPU bundle (same catalog and layout as the official Android app v0.5.10). */
 object MobiBundle {
     const val ENGINE_ID = "mobiinfer"
+    // Qwen4-35B-A3B Q2_K（默认/兼容旧字段）
     const val MAIN_NAME = "qwen4-les-hexagon.gguf"
     const val EXPERTS_DIR = "experts-htp-tiled"
     const val DISPLAY_NAME = "Qwen4-35B-A3B (MobiInfer NPU)"
     const val TOTAL_BYTES = 25_504_863_028L
+    const val REPO = "fengerhu1/Qwen4-35B-A3B-gguf-hexagon-q2k"
+    const val MMproj_NAME = "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf"
+    const val MMPROJ_FILE = "mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf"
+    const val MMPROJ_BYTES = 489_748_896L
+    const val DOWNLOAD_BYTES = 24_605_582_304L
 
-    /** Main GGUF: `<bundle>/models/qwen4-les-hexagon.gguf`, or directly in the bundle root. */
-    fun mainFile(dir: File): File? = sequenceOf(File(dir, "models/$MAIN_NAME"), File(dir, MAIN_NAME))
-        .firstOrNull { it.isFile && it.length() > 0L }
+    private fun spec(
+        repo: String, displayName: String, family: String, quant: String,
+        mainPath: String, expertsDir: String,
+        downloadBytes: Long, totalBytes: Long = downloadBytes,
+        draftPath: String? = null, mmprojPath: String? = null, mmprojBytes: Long = 0L,
+        imageMinTokens: Int = -1, imageMaxTokens: Int = -1,
+        minicpmvVersion: Int = 0, parameterCount: Long = 35_000_000_000L,
+    ) = MobiSpec(repo, displayName, family, quant, mainPath, expertsDir, draftPath, mmprojPath, mmprojBytes,
+        downloadBytes, totalBytes, imageMinTokens, imageMaxTokens, minicpmvVersion, parameterCount)
 
-    fun expertsDir(dir: File): File? = File(dir, EXPERTS_DIR).takeIf { it.isDirectory }
+    val QWEN4_Q2K = spec(REPO, DISPLAY_NAME, "Qwen4-35B-A3B", "Q2_K",
+        "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", DOWNLOAD_BYTES, TOTAL_BYTES,
+        "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L,
+        64, 1024)
 
-    fun mmprojFile(dir: File): File? = File(dir, "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf")
-        .takeIf { it.isFile && it.length() > 0L }
+    /** 官方 MobiInfer v0.5.10 的全部 13 个可下载 Hexagon NPU 分块包（4 个 Qwen4、3 个 Qwen3.5、2 个 MiniCPM5、2 个 MiniCPM-V、Sage、Qwen3-30B）。 */
+    val SPECS: List<MobiSpec> = listOf(
+        QWEN4_Q2K,
+        spec("fengerhu1/Qwen4-35B-A3B-gguf-hexagon-q3k-compact", "Qwen4-35B-A3B (Q3_K Compact, NPU)", "Qwen4-35B-A3B", "Q3_K",
+            "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", 28067808478L, 28936224386L,
+            "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024),
+        spec("fengerhu1/Qwen4-35B-A3B-gguf-hexagon-q4_0", "Qwen4-35B-A3B (Q4_0, NPU)", "Qwen4-35B-A3B", "Q4_0",
+            "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", 32345997528L, 33245277855L,
+            "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024),
+        spec("fengerhu1/Qwen4-35B-A3B-gguf-hexagon-gsq-rco-q3k", "Qwen4-35B-A3B (Max IQ · GSQ-RCO, NPU)", "Qwen4-35B-A3B", "Q3_K",
+            "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", 28986896221L, 28986894129L,
+            "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024),
+        spec("fengerhu1/Qwen3.5-35B-A3B-gguf-hexagon-q2k", "Qwen3.5-35B-A3B (Q2_K, NPU)", "Qwen3.5-35B-A3B", "Q2_K",
+            "models/qwen35-les-hexagon.gguf", "experts-htp-tiled", 14865570559L, 14865566116L,
+            "models/dspark-Qwen3.5-35B-A3B-Q4_0.gguf", "models/mmproj-Qwen3.5-35B-A3B-Q8_0.gguf", 614194656L, 1024, 1024),
+        spec("fengerhu1/Qwen3.5-35B-A3B-gguf-hexagon-q3km", "Qwen3.5-35B-A3B (Q3_K_M, NPU)", "Qwen3.5-35B-A3B", "Q3_K_M",
+            "models/qwen35-les-hexagon.gguf", "experts-htp-tiled", 20246762653L, 20246758210L,
+            "models/dspark-Qwen3.5-35B-A3B-Q4_0.gguf", "models/mmproj-Qwen3.5-35B-A3B-Q8_0.gguf", 614194656L, 1024, 1024),
+        spec("fengerhu1/Qwen3.5-35B-A3B-gguf-hexagon", "Qwen3.5-35B-A3B (Q4_K_M, NPU)", "Qwen3.5-35B-A3B", "Q4_K_M",
+            "models/qwen35-les-hexagon.gguf", "experts-htp-tiled", 24873668526L, 24873673131L,
+            "models/dspark-Qwen3.5-35B-A3B-Q4_0.gguf", "models/mmproj-Qwen3.5-35B-A3B-Q8_0.gguf", 614194656L, 1024, 1024),
+        spec("fengerhu1/MiniCPM5-15B-A2.5B-gguf-hexagon-q3k-compact", "MiniCPM5-15B-A2.5B (Q3_K Compact, NPU)", "MiniCPM5-15B-A2.5B", "Q3_K",
+            "models/minicpm5-les-hexagon.gguf", "experts-htp-tiled", 7072321777L, 7072318825L,
+            "models/MiniCPM5-15B-A2.5B-DSpark-Q4_0.gguf", null, 0L, -1, -1, 0, 15_000_000_000L),
+        spec("fengerhu1/MiniCPM5-15B-A2.5B-gguf-hexagon-q40", "MiniCPM5-15B-A2.5B (Q4_0, NPU)", "MiniCPM5-15B-A2.5B", "Q4_0",
+            "models/minicpm5-les-hexagon.gguf", "experts-htp-tiled", 8877183199L, 8877180247L,
+            "models/MiniCPM5-15B-A2.5B-DSpark-Q4_0.gguf", null, 0L, -1, -1, 0, 15_000_000_000L),
+        spec("fengerhu1/MiniCPM-V-4.7-35B-A3B-gguf-hexagon-q2k", "MiniCPM-V-4.7 35B-A3B (Q2_K, NPU)", "MiniCPM-V-4.7 35B-A3B", "Q2_K",
+            "dense/minicpm47-q2kdense-q1exp-30tps.gguf", "experts", 12085735626L, 12085731803L,
+            "dense/dspark-MiniCPM-V-4_7-q2k-q4km.gguf", null, 0L),
+        spec("fengerhu1/MiniCPM-V-4.7-35B-A3B-gguf-hexagon", "MiniCPM-V-4.7 35B-A3B (Q3, NPU)", "MiniCPM-V-4.7 35B-A3B", "Q3",
+            "minicpm47-les-hexagon.gguf", "experts-htp-tiled", 19315177929L, 19315173512L,
+            "dspark-MiniCPM-V-4_7-q8_0.gguf", "mmproj-MiniCPM-V-4_7-real-f16-pad4320.gguf", 1121568224L, -1, -1, 47),
+        spec("fengerhu1/Sage-A1.5-gguf-hexagon", "Sage-A1.5 35B-A3B (Q4_K_M, NPU)", "Sage-A1.5 35B-A3B", "Q4_K_M",
+            "models/sage-a1.5-les-hexagon.gguf", "experts-htp-tiled", 24862413174L, 24862408763L,
+            "models/dspark-Sage-A1.5-Q4_0.gguf", "models/Sage-A1.5-mmproj.gguf", 899282880L, 1024, 1024),
+        spec("fengerhu1/Qwen3-30B-A3B-gguf-hexagon", "Qwen3-30B-A3B (Q4_K_M, NPU)", "Qwen3-30B-A3B", "Q4_K_M",
+            "models/qwen3-30b-a3b-les-hexagon.gguf", "experts-htp-tiled", 20331063446L, 20331058440L,
+            null, null, 0L, -1, -1, 0, 30_000_000_000L),
+    )
 
-    fun draftFile(dir: File): File? = File(dir, "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf")
-        .takeIf { it.isFile && it.length() > 0L }
+    private val BY_REPO = SPECS.associateBy { it.repo.lowercase() }
+    private val BY_NAME = SPECS.associateBy { it.repo.substringAfter('/').lowercase() }
+
+    fun specForRepo(repo: String): MobiSpec? = BY_REPO[repo.trim().lowercase()]
+    fun specForName(name: String): MobiSpec? = BY_NAME[name.lowercase()]
+
+    /** Find the bundle spec for a model folder (folder is named after the repo; otherwise match by payload layout). */
+    fun specForDir(dir: File): MobiSpec? {
+        specForName(dir.name)?.let { return it }
+        return SPECS.firstOrNull { s ->
+            File(dir, s.mainPath).isFile && File(dir, s.expertsDir).isDirectory
+        } ?: QWEN4_Q2K.takeIf {
+            sequenceOf(File(dir, "models/$MAIN_NAME"), File(dir, MAIN_NAME)).any { f -> f.isFile && f.length() > 0 }
+        }
+    }
+
+    /** 卡片上的一行说明。 */
+    fun purpose(s: MobiSpec): String = when {
+        s == QWEN4_Q2K -> I18n.s(R.string.b389_mobi_purpose)
+        else -> buildString {
+            append(s.family); append(" 官方 Hexagon NPU "); append(s.quant); append(" 分块包，")
+            append(if (s.hasVision) "带视觉投影" else "纯文本")
+            if (s.draftPath != null) append(" + 草稿加速")
+        }
+    }
+
+    /** Main GGUF: `<bundle>/<spec.mainPath>`, with root fallback for renamed folders. */
+    fun mainFile(dir: File): File? {
+        val s = specForDir(dir) ?: QWEN4_Q2K
+        return sequenceOf(File(dir, s.mainPath), File(dir, s.mainPath.substringAfterLast('/')))
+            .firstOrNull { it.isFile && it.length() > 0L }
+    }
+
+    fun expertsDir(dir: File): File? = File(dir, (specForDir(dir) ?: QWEN4_Q2K).expertsDir).takeIf { it.isDirectory }
+
+    /** 官方投影名字/字节数按仓库规格校验；用户自选的其它 mmproj 只做最小体积校验，防止半截文件。 */
+    fun validProjector(f: File): Boolean {
+        if (!f.isFile || f.length() <= 0L) return false
+        val official = SPECS.firstOrNull { it.officialMmprojName == f.name }
+        return if (official != null) f.length() == official.mmprojBytes else f.length() >= 1_048_576L
+    }
+
+    fun mmprojInvalid(dir: File): Boolean {
+        val s = specForDir(dir) ?: return false
+        val name = s.officialMmprojName ?: return false
+        val f = File(dir, s.mmprojPath!!)
+        return f.isFile && f.length() != s.mmprojBytes
+    }
+
+    fun mmprojFile(dir: File): File? {
+        val s = specForDir(dir) ?: return null
+        val rel = s.mmprojPath ?: return null
+        return File(dir, rel).takeIf { validProjector(it) }
+    }
+
+    /** 用户挂在 MobiInfer 目录里的视觉投影（models/ 或根目录，名字含 mmproj/projector）。 */
+    fun mmprojChoices(dir: File): List<String> {
+        val out = LinkedHashSet<String>()
+        listOf(File(dir, "models"), dir).forEach { d ->
+            d.listFiles()?.sortedBy { it.name }?.forEach { f ->
+                val n = f.name.lowercase()
+                if (validProjector(f) && n.endsWith(".gguf") && ("mmproj" in n || "projector" in n)) {
+                    out += f.relativeTo(dir).path
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    /** 自动选中的视觉投影（显示用相对路径）；没有则 null。 */
+    fun mmprojAutoRelative(dir: File): String? =
+        mmprojFile(dir)?.let { it.relativeTo(dir).path } ?: mmprojChoices(dir).firstOrNull()
 
     /**
-     * Recognise the bundle by its key payloads rather than by folder name. The experts manifest is
-     * what MobiInfer's MoE runtime probes, so a folder without it is not a runnable NPU bundle.
+     * 解析要加载的视觉投影：null = 自动（优先当前模型官方投影，其次目录里找到的第一个）；
+     * [com.iris.localai.engine.llama.MmprojPairing.OFF] = 明确不挂载；其它 = 用户选的文件（相对 bundle 的路径）。
      */
+    fun resolveMmproj(dir: File, pick: String?): File? {
+        if (pick == com.iris.localai.engine.llama.MmprojPairing.OFF) return null
+        if (pick.isNullOrBlank()) {
+            return mmprojFile(dir)
+                ?: mmprojChoices(dir).firstOrNull()?.let { File(dir, it) }?.takeIf { validProjector(it) }
+        }
+        val t = pick.trim()
+        val direct = File(t)
+        if (direct.isAbsolute) return direct.takeIf { validProjector(it) }
+        return listOf(File(dir, t), File(dir, "models/$t"))
+            .firstOrNull { validProjector(it) }
+    }
+
+    fun draftFile(dir: File): File? {
+        val rel = (specForDir(dir) ?: QWEN4_Q2K).draftPath ?: return null
+        return File(dir, rel).takeIf { it.isFile && it.length() > 0L }
+    }
+
+    // 官方 Q2_K 包里的 DFlash2 草稿（ModelScope 国内直连）。缺少它时解码只能逐 token，速度和发热都会明显变差。
+    const val DRAFT_NAME = "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf"
+    const val DRAFT_URL = "https://modelscope.cn/models/fengerhu1/Qwen4-35B-A3B-gguf-hexagon-q2k/resolve/master/models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf"
+    const val DRAFT_BYTES = 328_298_720L
+    const val DRAFT_SHA256 = "ba43e1c6c960162b23119a2f2d05908bac73a9893eaf15af233469685d2a7fe3"
+
+    /** 旧版 Qwen4-Q2_K 没下草稿时的自动补下（仅 Qwen4 Q2K 使用，328 MB）。 */
+    fun downloadDraft(dir: File, onProgress: (Float) -> Unit = {}): Boolean {
+        val target = File(dir, DRAFT_NAME)
+        val part = File(target.path + ".part")
+        val parent = target.parentFile ?: return false
+        if (!parent.isDirectory && !parent.mkdirs()) return false
+        if (part.exists()) part.delete()
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(DRAFT_URL).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", "IRIDIS/3.7.81")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code")
+            val total = conn.contentLengthLong.takeIf { it > 0 } ?: DRAFT_BYTES
+            var done = 0L
+            var lastReport = 0L
+            conn.inputStream.use { inp ->
+                FileOutputStream(part).use { out ->
+                    val buf = ByteArray(1 shl 20)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        if (done - lastReport >= (8 shl 20)) {
+                            lastReport = done
+                            runCatching { onProgress(0.03f + 0.12f * (done.toFloat() / total).coerceIn(0f, 1f)) }
+                        }
+                    }
+                    out.fd.sync()
+                }
+            }
+            if (part.length() != DRAFT_BYTES) throw IOException("size ${part.length()} != $DRAFT_BYTES")
+            val md = MessageDigest.getInstance("SHA-256")
+            FileInputStream(part).use { inp ->
+                val buf = ByteArray(1 shl 20)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            val sha = md.digest().joinToString("") { "%02x".format(it) }
+            if (!sha.equals(DRAFT_SHA256, true)) throw IOException("sha256 mismatch: $sha")
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) throw IOException("rename failed")
+            Log.i("IrisMobiInfer", "DFlash2 draft downloaded: ${target.absolutePath} (${target.length()} bytes)")
+            return true
+        } catch (t: Throwable) {
+            Log.w("IrisMobiInfer", "DFlash2 draft download failed: ${t.message ?: t.javaClass.simpleName}")
+            runCatching { part.delete() }
+            return false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun isBundle(dir: File): Boolean {
         if (!dir.isDirectory) return false
+        val s = specForDir(dir) ?: return false
         val main = mainFile(dir) ?: return false
-        val experts = expertsDir(dir) ?: return false
+        val experts = File(dir, s.expertsDir).takeIf { it.isDirectory } ?: return false
         return File(experts, "manifest.json").isFile && main.length() > 1L * 1024 * 1024
     }
 
-    fun displayName(folderName: String): String = if (folderName.contains("qwen4", ignoreCase = true) ||
-        folderName.contains("mobi", ignoreCase = true) || folderName.contains("35b", ignoreCase = true)
-    ) DISPLAY_NAME else folderName
+    fun displayName(folderName: String): String = specForName(folderName)?.displayName
+        ?: if (folderName.contains("qwen4", ignoreCase = true) || folderName.contains("mobi", ignoreCase = true))
+            QWEN4_Q2K.displayName else folderName
+
+    /** 仓库文件列表是不是 [spec] 的 Hexagon 分块包（主文件 + 专家 manifest + 至少一层专家）。 */
+    fun isRepoFiles(spec: MobiSpec, paths: Set<String>): Boolean =
+        spec.mainPath in paths &&
+            "${spec.expertsDir}/manifest.json" in paths &&
+            paths.any { it.startsWith("${spec.expertsDir}/layer_") && it.endsWith(".bin") }
+
+    /** 只下载 App 真正会读的文件：主模型、专家 + manifest + conversion、草稿、官方视觉投影和 SHA256SUMS；跳过 Q8_0/f16 投影等。 */
+    fun shouldDownload(spec: MobiSpec, path: String): Boolean {
+        if (path == "SHA256SUMS" || path == spec.mainPath) return true
+        if (spec.draftPath != null && path == spec.draftPath) return true
+        if (spec.mmprojPath != null && path == spec.mmprojPath) return true
+        return path.startsWith("${spec.expertsDir}/") &&
+            (path.endsWith(".bin") || path.endsWith("/manifest.json") || path.endsWith("/conversion.json"))
+    }
 }
 
-/** One process-wide MobiInfer runtime; its native backend registry is process-global. */
+/**
+ * Extract and load the prebuilt MobiInfer runtime. This object is only ever touched inside the
+ * dedicated `:mobiinfer` process: MobiInfer ships its own libggml 与 libllama 运行库 with the same
+ * SONAMEs as GenieX's runtime, so sharing a process with IRIDIS's other engines breaks their NPU
+ * backend resolution. Process isolation keeps the main app's GenieX NPU path completely untouched.
+ */
 internal object MobiNativeHolder {
     private const val TAG = "IrisMobiInfer"
-    private const val ASSET_DIR = "mobiinfer"
-    private val FILES = listOf(
-        "libmobishim.so", "libmobiinfer.so", "libomni.so", "libmtmd.so", "libllama-common.so",
-        "libllama.so", "libggml.so", "libggml-cpu.so", "libggml-base.so", "libggml-hexagon.so",
-        "libomp.so", "libggml-vulkan.so", "libggml-htp-v73.so", "libggml-htp-v75.so",
-        "libggml-htp-v79.so", "libggml-htp-v81.so", "libggml-htp-v85.so",
-    )
     @Volatile private var instance: LlamaEngine? = null
 
-    /**
-     * Extract the prebuilt runtime from assets once per app version and load it from app files.
-     * IRIDIS's packaging excludes third-party libllama/libggml/.so files from jniLibs (they come
-     * from the GenieX AAR); keeping MobiInfer's copies in assets avoids both that filter and any
-     * collision with the app's own libiris_llama.so.
-     */
+    private fun cpuFeatureSet(): Set<String> = runCatching {
+        File("/proc/cpuinfo").readLines().firstOrNull { it.startsWith("Features") }
+            ?.substringAfter(":")?.trim()?.split(Regex("\\s+"))?.toSet().orEmpty()
+    }.getOrDefault(emptySet())
+
     fun ensureInitialized(context: Context): LlamaEngine {
         instance?.let { return it }
         synchronized(this) {
             instance?.let { return it }
-            val ver = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode }
-                .getOrDefault(0L)
-            val root = File(context.filesDir, "mobiinfer")
-            val dir = File(root, "v$ver")
-            val marker = File(dir, ".ok")
-            if (!marker.isFile) {
-                root.listFiles()?.forEach { if (it != dir) it.deleteRecursively() }
-                dir.mkdirs()
-                for (name in FILES) {
-                    val dst = File(dir, name)
-                    val tmp = File(dir, "$name.tmp")
-                    context.assets.open("$ASSET_DIR/$name").use { inp ->
-                        tmp.outputStream().buffered(1 shl 20).use { out -> inp.copyTo(out, 1 shl 20) }
-                    }
-                    if (!tmp.renameTo(dst)) throw java.io.IOException("rename $name")
-                }
-                marker.writeText("ok")
+            // 3.7.82: 与官方 App 一致，直接从 APK 安装出来的 nativeLibraryDir 加载。
+            // 之前解包到 filesDir 再用 ADSP_LIBRARY_PATH 指过去，DSP 的 adsprpcd 进程通常读不到
+            // app 私有目录里的 HTP skel，HTP 会话会悄悄退回 CPU —— 这是 IRIDIS 比官方热得多的根因。
+            val dir = File(context.applicationInfo.nativeLibraryDir)
+            if (!File(dir, "libmobiinfer.so").isFile || !File(dir, "libmobishim.so").isFile) {
+                throw java.io.IOException("MobiInfer native libs missing in ${dir.absolutePath}")
+            }
+            // 官方 init 会把 OpenMP 设为 0ms blocktime / PASSIVE wait；这里在加载 v86 内核之前先设好，
+            // 避免 libomp 初始化时沿用默认 200ms spin。
+            runCatching {
+                android.system.Os.setenv("KMP_BLOCKTIME", "0", true)
+                android.system.Os.setenv("OMP_WAIT_POLICY", "PASSIVE", true)
+            }
+            val feats = cpuFeatureSet()
+            if ("i8mm" in feats && "bf16" in feats) {
+                runCatching { System.load(File(dir, "libggml-cpu-v86.so").absolutePath) }
+                    .onSuccess { Log.i(TAG, "preloaded libggml-cpu-v86.so") }
+                    .onFailure { Log.w(TAG, "preload v86 failed: ${it.message}") }
             }
             System.load(File(dir, "libmobishim.so").absolutePath)
             val e = LlamaEngine()
             e.init(dir.absolutePath, true, null)
             runCatching { e.nativeSetCacheDir(context.cacheDir.absolutePath) }
                 .onFailure { Log.w(TAG, "setCacheDir failed: ${it.message}") }
+            runCatching {
+                val snap = File(context.filesDir, "mobiinfer_kv_snapshots").apply { mkdirs() }
+                e.nativeConfigureKvSnapshots(snap.absolutePath, true, 2560L * 1024L * 1024L)
+            }.onFailure { Log.w(TAG, "configureKvSnapshots failed: ${it.message}") }
             instance = e
             return e
         }
     }
 }
 
+internal data class MobiGenOutcome(
+    val reason: StopReason,
+    val error: String?,
+    val promptTokens: Int,
+    val generatedTokens: Int,
+    val prefillMs: Long,
+    val decodeMs: Long,
+)
+
 /**
- * IRIDIS engine backed by the bundled MobiInfer v0.5.10 Hexagon NPU runtime.
- *
- * Qwen4-35B-A3B runs as a tiled-expert GGUF bundle: the dense backbone stays in Arm memory and
- * the 40 expert layers stream from `experts-htp-tiled` to the Hexagon HTP on demand. The runtime
- * keeps its own chat history and KV cache. Consecutive turns that extend the tracked history are
- * submitted incrementally (keeping prefix/KV reuse); branching/editing falls back to restoreHistory.
+ * Native MobiInfer runtime wrapper. Runs only on the `:mobiinfer` service worker thread (except
+ * [cancel], which just raises the native atomic cancel flag).
  */
-class MobiEngine(private val context: Context) : InferenceEngine {
+internal class MobiCore(private val context: Context) {
     private data class Turn(val role: String, val content: String)
+
+    companion object {
+        private const val ANSWER_MARKER = "<<<IRIS_FINAL>>>"
+        private const val MARKER_RULE = "[必须遵守的输出格式] 思考完成后、开始写最终回答或工具调用之前，必须另起一行只输出标记 <<<IRIS_FINAL>>>（不含引号），然后从下一行开始写最终回答或工具调用。该标记只能出现一次，思考过程中不要提到它。思考尽量简短，不要超过 300 字。"
+    }
 
     @Volatile private var loaded = false
     @Volatile private var cancelled = false
-    @Volatile private var contextSize = 16_384
+    @Volatile private var contextSize = 262_144
     @Volatile private var engine: LlamaEngine? = null
+    @Volatile private var activeHttp: HttpURLConnection? = null
+    @Volatile private var apiPort = 0
+    @Volatile private var apiToken = ""
+    @Volatile private var serverSystemInstalled = false
     private var trackedSystem: String? = null
     private var trackedTurns: List<Turn> = emptyList()
     private var hasTrackedState = false
-
-    override suspend fun load(model: LocalModel, config: LoadConfig, onProgress: (Float) -> Unit): ModelDetails {
-        return withContext(Dispatchers.IO) {
-            onProgress(0.03f)
-            val dir = File(model.path)
-            val main = MobiBundle.mainFile(dir)
-                ?: throw EngineException("MobiInfer 模型缺少主文件：${MobiBundle.MAIN_NAME}")
-            val experts = MobiBundle.expertsDir(dir)
-                ?: throw EngineException("MobiInfer 模型缺少专家目录：${MobiBundle.EXPERTS_DIR}")
-            if (!File(experts, "manifest.json").isFile) {
-                throw EngineException("MobiInfer 专家目录缺少 manifest.json，请重新下载完整的 NPU 分块包")
-            }
-            val ctx = config.contextLength.takeIf { it > 0 }?.coerceIn(1024, 16_384) ?: 16_384
-            val mi = ActivityManager.MemoryInfo()
-            context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(mi)
-            // Mirror MobiInfer's default elastic budget: reserve max(3 GB, 20% RAM), step 100 MB.
-            val totalMb = (mi.totalMem / 1_000_000L).toInt().takeIf { it > 0 } ?: 16_000
-            val reserve = maxOf(3072, totalMb / 5)
-            val usable = ((totalMb - reserve) / 100) * 100
-            val budgetMb = 3800 + (((usable - 3800).coerceAtLeast(0)) / 100) * 100
-
-            val e = try {
-                MobiNativeHolder.ensureInitialized(context)
-            } catch (t: Throwable) {
-                throw EngineException("无法加载 MobiInfer 原生引擎：${t.message ?: t.javaClass.simpleName}", t)
-            }
-            engine = e
-            cancelled = false
-            hasTrackedState = false
-            trackedTurns = emptyList()
-            onProgress(0.15f)
-            e.setElasticResizeEnabledNative(true)
-            runCatching { e.setImageTokenLimitsNative(64, 1024) }
-            e.setEnableThinkingNative(true)
-            e.setSamplingTemperatureNative(0.7f)
-            e.onPrefillProgress = { processed, total, _, _ ->
-                if (total > 0) runCatching { onProgress(0.15f + 0.35f * (processed.toFloat() / total).coerceIn(0f, 1f)) }
-            }
-            try {
-                val rc = e.load(main.absolutePath, experts.absolutePath, budgetMb, ctx)
-                if (rc != 0) throw EngineException("MobiInfer 加载模型失败（$rc）：${e.lastErrorNative().orEmpty().trim()}")
-                onProgress(0.55f)
-                val prep = e.prepare()
-                if (prep != 0) throw EngineException("MobiInfer 启动 NPU 推理失败（$prep）：${e.lastErrorNative().orEmpty().trim()}")
-            } catch (t: Throwable) {
-                withContext(NonCancellable) { runCatching { e.unload() } }
-                engine = null
-                throw if (t is EngineException) t else EngineException("MobiInfer 加载失败：${t.message ?: t.javaClass.simpleName}", t)
-            }
-            loaded = true
-            contextSize = ctx
-            val code = runCatching { e.nativeGetActiveBackend() }.getOrNull().orEmpty().trim()
-            val actualBackend = when (code.uppercase()) {
-                "NPU_HEXAGON" -> Backend.NPU
-                "GPU_VULKAN" -> Backend.GPU
-                else -> Backend.CPU
-            }
-            val desc = runCatching { e.nativeGetBackendDescription() }.getOrNull().orEmpty().trim()
-            val backendText = "MobiInfer v0.5.10" + if (desc.isNotEmpty()) " · $desc" else if (code.isNotEmpty()) " · $code" else ""
-            Log.i("IrisMobiInfer", "loaded ${main.name} ctx=$ctx budget=${budgetMb}MB elastic=true backendCode=$code desc=$desc")
-            onProgress(1f)
-            ModelDetails(
-                description = "Qwen4-35B-A3B · MobiInfer Hexagon NPU",
-                parameterCount = 35_000_000_000L,
-                contextLength = ctx,
-                trainContextLength = ctx,
-                supportsThinking = true,
-                supportsVision = false,
-                supportsAudio = false,
-                hasChatTemplate = true,
-                backend = backendText,
-                activeBackend = actualBackend,
-            )
+    fun load(modelPath: String, requestedCtx: Int, mmprojPath: String? = null, onProgress: (Float) -> Unit): ModelDetails {
+        val dir = File(modelPath)
+        val spec = MobiBundle.specForDir(dir) ?: MobiBundle.QWEN4_Q2K
+        val main = MobiBundle.mainFile(dir)
+            ?: throw EngineException("MobiInfer 模型缺少主文件：${spec.mainPath}")
+        val experts = MobiBundle.expertsDir(dir)
+            ?: throw EngineException("MobiInfer 模型缺少专家目录：${spec.expertsDir}")
+        if (!File(experts, "manifest.json").isFile) {
+            throw EngineException("MobiInfer 专家目录缺少 manifest.json，请重新下载完整的 NPU 分块包")
         }
+        // 3.7.88：恢复用户可选上下文，范围 2K–256K（262,144）；默认由上层给 256K，手动选择后按选择加载。
+        // native 还会按机型 RAM 再封顶（>=11GB 设备上限 262144，低内存设备 131072）。
+        val ctx = requestedCtx.coerceIn(2_048, 262_144)
+        val draftExpected = spec.draftPath != null
+        var draftOk = !draftExpected || MobiBundle.draftFile(dir) != null
+        if (draftExpected && !draftOk && spec.repo == MobiBundle.REPO) {
+            Log.i("IrisMobiInfer", "DFlash2 draft missing; downloading official 328MB draft from ModelScope")
+            draftOk = MobiBundle.downloadDraft(dir, onProgress)
+        }
+        val mi = ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(mi)
+        // 对齐官方 ModelPrefsStore 的弹性预算：按总内存扣掉系统预留（≥3072 MB 或总内存 20%），
+        // 再按 100 MB 对齐；不再额外压到 11.2 GB，让官方弹性专家缓存能用满官方允许的 W。
+        val totalMb = (mi.totalMem / 1_000_000L).toInt().takeIf { it > 0 } ?: 16_000
+        val reserve = maxOf(3072, totalMb / 5)
+        val usable = ((totalMb - reserve) / 100) * 100
+        val budgetMb = maxOf(3800, usable)
+
+        onProgress(0.03f)
+        val e = try {
+            MobiNativeHolder.ensureInitialized(context)
+        } catch (t: Throwable) {
+            throw EngineException("无法加载 MobiInfer 原生引擎：${t.message ?: t.javaClass.simpleName}", t)
+        }
+        engine = e
+        cancelled = false
+        loaded = false
+        hasTrackedState = false
+        trackedTurns = emptyList()
+        onProgress(0.15f)
+        e.setElasticResizeEnabledNative(true)
+        runCatching { e.setImageTokenLimitsNative(spec.imageMinTokens, spec.imageMaxTokens) }
+        // MobiInfer 官方默认关闭思考（getEnableThinking 默认 false）；思考模式仅在用户手动打开时启用，
+        // 启用后由 MobiCore.generate() 用显式分隔标记把思考/正文切开（详见那里的 ANSWER_MARKER）。
+        e.setEnableThinkingNative(false)
+        e.setSamplingTemperatureNative(0.6f)
+        e.onPrefillProgress = { processed, total, _, _ ->
+            if (total > 0) runCatching { onProgress(0.15f + 0.35f * (processed.toFloat() / total).coerceIn(0f, 1f)) }
+        }
+        var visionOk = false
+        var visionFail = ""
+        try {
+            val rc = e.load(main.absolutePath, experts.absolutePath, budgetMb, ctx)
+            if (rc != 0) throw EngineException("MobiInfer 加载模型失败（$rc）：${e.lastErrorNative().orEmpty().trim()}")
+            onProgress(0.50f)
+            // 3.7.89：视觉投影（Qwen4 多模态）。官方流程是 load 之后、prepare 之前 loadMmproj(path, 9)；
+            // 3.7.91：由上层按模型的 mmproj 选择传入；3.7.93：传 null 时兜底自动找 pad4320，传 "off" 表示明确不挂载。
+            val picked = when {
+                mmprojPath == "off" -> null
+                mmprojPath.isNullOrBlank() -> MobiBundle.resolveMmproj(dir, null)?.absolutePath
+                else -> mmprojPath
+            }
+            val mmproj = picked?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { MobiBundle.validProjector(it) }
+            Log.i("IrisMobiInfer", "mmproj pick=${mmprojPath ?: "auto"} resolved=${mmproj?.absolutePath ?: "none"}")
+            if (mmproj != null) {
+                val mrc = runCatching { e.loadMmproj(mmproj.absolutePath, 9) }.getOrDefault(-1)
+                visionOk = mrc == 0
+                if (visionOk) {
+                    // 对齐官方 LlamaEngine：loadMmproj 成功后把视觉家族版本告知 native（MiniCPM-V 4.7 = 47，其它 = 0）。
+                    runCatching { e.setMinicpmvVersionNative(spec.minicpmvVersion) }
+                    Log.i("IrisMobiInfer", "mmproj loaded: ${mmproj.name} (${mmproj.length() / 1_000_000} MB)")
+                } else {
+                    val err = e.lastErrorNative().orEmpty().trim()
+                    visionFail = " · 视觉投影加载失败($mrc)"
+                    Log.w("IrisMobiInfer", "loadMmproj failed rc=$mrc: $err")
+                }
+            } else {
+                if (picked?.isNotBlank() == true) visionFail = " · 视觉投影文件不完整"
+                Log.w("IrisMobiInfer", "mmproj not attached (text-only)")
+            }
+            onProgress(0.55f)
+            val prep = e.prepare()
+            if (prep != 0) throw EngineException("MobiInfer 启动 NPU 推理失败（$prep）：${e.lastErrorNative().orEmpty().trim()}")
+        } catch (t: Throwable) {
+            runCatching { e.unload() }
+            engine = null
+            throw if (t is EngineException) t else EngineException("MobiInfer 加载失败：${t.message ?: t.javaClass.simpleName}", t)
+        }
+        loaded = true
+        contextSize = ctx
+        serverSystemInstalled = false
+        apiPort = 0
+        apiToken = ""
+        // 3.7.82: 官方默认的 server-first 路径 —— 在 :mobiinfer 进程里起一个仅 loopback 的
+        // OpenAI HTTP server（ephemeral port），Qwen4 NPU MoE 聊天走 /v1/chat/completions，
+        // 由 server_context 做 chat template 和最长公共前缀 KV 复用。
+        runCatching {
+            val tok = e.localApiInternalTokenNative().orEmpty()
+            val p = e.rebindLocalApiNative("127.0.0.1", 0, tok)
+            if (p > 0) {
+                apiPort = p
+                apiToken = tok
+                Log.i("IrisMobiInfer", "server-first loopback ready on 127.0.0.1:$p")
+            } else {
+                Log.w("IrisMobiInfer", "server-first loopback unavailable (rc=$p); legacy JNI only")
+            }
+        }.onFailure { Log.w("IrisMobiInfer", "server-first start failed: ${it.message}") }
+        val code = runCatching { e.nativeGetActiveBackend() }.getOrNull().orEmpty().trim()
+        val actualBackend = when (code.uppercase()) {
+            "NPU_HEXAGON" -> Backend.NPU
+            "GPU_VULKAN" -> Backend.GPU
+            else -> Backend.CPU
+        }
+        val desc = runCatching { e.nativeGetBackendDescription() }.getOrNull().orEmpty().trim()
+        val backendText = "MobiInfer v0.5.10" + if (desc.isNotEmpty()) " · $desc" else if (code.isNotEmpty()) " · $code" else ""
+        if (draftExpected && !draftOk) Log.w("IrisMobiInfer", "draft not found: ${spec.draftPath}（decode 会明显变慢）")
+        Log.i("IrisMobiInfer", "loaded ${main.name} ctx=$ctx budget=${budgetMb}MB elastic=true backendCode=$code desc=$desc")
+        onProgress(1f)
+        return ModelDetails(
+            description = "${spec.family} · MobiInfer Hexagon NPU" + (if (!draftExpected || draftOk) "" else " · 未找到草稿") + visionFail,
+            parameterCount = spec.parameterCount,
+            contextLength = ctx,
+            trainContextLength = 262_144,
+            supportsThinking = true,
+            supportsVision = visionOk,
+            supportsAudio = false,
+            hasChatTemplate = true,
+            backend = backendText,
+            activeBackend = actualBackend,
+        )
     }
 
-    override fun generate(history: List<PromptMessage>, params: SamplingConfig): Flow<GenEvent> = flow {
+    fun generate(
+        system: String,
+        priorRoles: List<String>,
+        priorTexts: List<String>,
+        current: String,
+        maxNew: Int,
+        temperature: Float,
+        disableThinking: Boolean,
+        currentImages: List<String> = emptyList(),
+        emit: (String) -> Unit,
+    ): MobiGenOutcome {
         val e = engine
-        if (!loaded || e == null) {
-            emit(GenEvent.Done(StopReason.ERROR, null, "MobiInfer 模型尚未加载"))
-            return@flow
-        }
+        if (!loaded || e == null) return MobiGenOutcome(StopReason.ERROR, "MobiInfer 模型尚未加载", 0, 0, 0, 0)
         cancelled = false
-        val system = history.filter { it.role == PromptMessage.SYSTEM && it.content.isNotBlank() }
-            .joinToString("\n\n") { it.content }
-        val turns = history.filter { it.role != PromptMessage.SYSTEM && it.content.isNotEmpty() }
-        val lastUser = turns.indexOfLast { it.role == PromptMessage.USER }
-        if (lastUser < 0) {
-            emit(GenEvent.Done(StopReason.ERROR, null, "没有可发送的用户消息"))
-            return@flow
-        }
-        val activeTurns = turns.subList(0, lastUser + 1).map {
-            Turn(if (it.role == PromptMessage.ASSISTANT) "assistant" else "user", it.content)
-        }
-        val current = activeTurns.last().content
-        val prior = activeTurns.subList(0, activeTurns.size - 1)
-        val maxNew = if (params.maxNewTokens > 0) params.maxNewTokens.coerceAtMost(32_768) else 2048
+        val thinkingOn = !disableThinking
+        // Qwen4 模板预开 <think>。3.7.84：思考模式也改走官方 server-first——/v1/chat/completions
+        // 会按 enable_thinking 输出 reasoning_content + content 两个通道，并复用 llama-server 的
+        // KV 前缀；之前只有「思考关」走 server-first，思考时退回 legacy JNI + 分隔标记，
+        // 模型一旦不按 <<<IRIS_FINAL>>> 输出，正文就被整段折进思考块，AgentLoop 还会误判空回答再问一轮。
+        val legacySystem = if (thinkingOn) {
+            (if (system.isNotEmpty()) system + "\n\n" else "") + MARKER_RULE
+        } else system
+        val prior = priorRoles.indices.map { Turn(priorRoles[it], priorTexts.getOrElse(it) { "" }) }
+            .filter { it.role == "user" || it.role == "assistant" }
+        val activeTurns = prior + Turn("user", current)
+        // 3.7.82: 不要再往本轮 user 文本里塞 NowTime / GenUI 这类每轮都变的后缀 ——
+        // 聊天历史里存的是原始 user 文本，只要带了易变后缀，下一轮拼出的 prompt 在上一个
+        // user 位置就 prefix miss，server_context / legacy KV 都只能重新 prefill。
+        // 官方 App 的用户消息就是纯文本；时间类工具自己取时间即可。
+        val effectiveCurrent = current
         val started = System.currentTimeMillis()
+        // 当前 user 附带的图片转 base64 data URI（withImages 已缩放为长边 <=1024 的 JPEG）。
+        val imageUris = currentImages.mapNotNull { path ->
+            runCatching {
+                val f = File(path)
+                if (!f.isFile) return@runCatching null
+                val lower = path.lowercase()
+                val mime = when {
+                    lower.endsWith(".png") -> "image/png"
+                    lower.endsWith(".webp") -> "image/webp"
+                    lower.endsWith(".gif") -> "image/gif"
+                    else -> "image/jpeg"
+                }
+                "data:$mime;base64," + android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
+            }.getOrNull()
+        }
+        if (imageUris.isNotEmpty()) Log.i("IrisMobiInfer", "multimodal turn: images=${imageUris.size} chars=${imageUris.sumOf { it.length }}")
+        if (apiPort > 0) {
+            val msgs = ArrayList<MobiServerFirst.Msg>(prior.size + 2)
+            if (system.isNotEmpty()) msgs.add(MobiServerFirst.Msg("system", system))
+            for (t in prior) if (t.content.isNotEmpty()) msgs.add(MobiServerFirst.Msg(t.role, t.content))
+            msgs.add(MobiServerFirst.Msg("user", effectiveCurrent, imageUris))
+            // Native 的 impl->thinking 会被 patch_chat_completions_body 用来覆盖请求里的
+            // enable_thinking；思考开/关都必须同步到 native 标志。
+            runCatching { e.setEnableThinkingNative(thinkingOn) }
+            if (!serverSystemInstalled) {
+                if (system.isNotEmpty()) runCatching { e.processSystemPrompt(system) }
+                serverSystemInstalled = true
+            }
+            Log.i("IrisMobiInfer", "server-first turn: msgs=${msgs.size} images=${imageUris.size} maxNew=$maxNew temp=$temperature thinking=$thinkingOn")
+            val sf = MobiServerFirst.stream(
+                port = apiPort,
+                token = apiToken,
+                modelId = "mobiinfer",
+                messages = msgs,
+                maxNew = maxNew,
+                temperature = temperature,
+                enableThinking = thinkingOn,
+                register = { activeHttp = it },
+                isCancelled = { cancelled },
+                emit = emit,
+            )
+            if (sf.ok) {
+                hasTrackedState = false
+                Log.i("IrisMobiInfer", "server-first done reason=${sf.reason} thinking=$thinkingOn promptTok=${sf.promptTokens} prefillMs=${sf.promptMs} decodeTok=${sf.generatedTokens} decodeMs=${sf.decodeMs} cacheN=${sf.cacheN} draftN=${sf.draftN} accepted=${sf.draftAccepted}")
+                return MobiGenOutcome(sf.reason, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+            }
+            if (sf.reason == StopReason.CANCELLED || cancelled) {
+                hasTrackedState = false
+                return MobiGenOutcome(StopReason.CANCELLED, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+            }
+            if (!sf.beforeFirstPiece) {
+                hasTrackedState = false
+                Log.w("IrisMobiInfer", "server-first failed mid-stream: ${sf.error}")
+                return MobiGenOutcome(StopReason.ERROR, sf.error, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+            }
+            if (imageUris.isNotEmpty()) {
+                hasTrackedState = false
+                Log.w("IrisMobiInfer", "server-first multimodal failed: ${sf.error}")
+                return MobiGenOutcome(StopReason.ERROR, "MobiInfer 识图请求失败：${sf.error}", sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+            }
+            Log.w("IrisMobiInfer", "server-first failed before first piece (${sf.error}); falling back to legacy JNI")
+            runCatching { e.nativeCancelGeneration() }
+        }
+        val effectiveSystem = legacySystem
         var firstPieceAt = 0L
         var count = 0
         var reason = StopReason.END
         val reply = StringBuilder()
-
-        val continuesTracked = hasTrackedState && trackedSystem == system &&
+        val historyAnswer = StringBuilder()
+        var answerStarted = !thinkingOn
+        val closeThink = "</think>"
+        var scanTail = ""
+        val continuesTracked = hasTrackedState && trackedSystem == effectiveSystem &&
             activeTurns.size == trackedTurns.size + 1 &&
             activeTurns.subList(0, trackedTurns.size) == trackedTurns
+        if (!continuesTracked) Log.i("IrisMobiInfer", "prefix miss: sysSame=${trackedSystem == effectiveSystem} tracked=${trackedTurns.size} active=${activeTurns.size}")
         try {
-            e.setEnableThinkingNative(!params.disableThinking)
-            // IRIDIS benchmarks use temperature 0.0 (greedy). Keep it exact: MobiInfer's
-            // greedy/speculative fast path is selected by temp == 0.
-            e.setSamplingTemperatureNative(params.temperature.coerceIn(0f, 1.5f))
+            e.setEnableThinkingNative(thinkingOn)
+            // Keep temperature 0.0 exact: MobiInfer selects its greedy/speculative fast path for temp == 0.
+            e.setSamplingTemperatureNative(temperature.coerceIn(0f, 1.5f))
             runCatching { e.setToolSchemasNative(null) }
             if (!continuesTracked) {
                 e.fullReset()
                 hasTrackedState = false
                 trackedTurns = emptyList()
-                val roles = ArrayList<String>(prior.size + 1)
-                val texts = ArrayList<String>(prior.size + 1)
-                if (system.isNotEmpty()) { roles.add("system"); texts.add(system) }
-                prior.forEach { m -> roles.add(m.role); texts.add(m.content) }
-                if (roles.isNotEmpty()) {
-                    val rc = e.restoreHistory(
-                        roles.toTypedArray(), texts.toTypedArray(), IntArray(roles.size), emptyArray(),
-                    )
+                // Official flow: install the system prompt through processSystemPrompt() (it sets the
+                // chat template), then replay only user/assistant turns through restoreHistory().
+                if (effectiveSystem.isNotEmpty()) {
+                    val rc = e.processSystemPrompt(effectiveSystem)
+                    if (rc != 0) throw IllegalStateException("设置系统提示失败（$rc）")
+                    // legacy 装的是带 MARKER_RULE 的 system，不是 server-first 的纯 system；下次走 server-first 要重装。
+                    serverSystemInstalled = false
+                }
+                if (prior.isNotEmpty()) {
+                    val roles = prior.map { it.role }.toTypedArray()
+                    val texts = prior.map { it.content }.toTypedArray()
+                    val rc = e.restoreHistory(roles, texts, IntArray(prior.size), emptyArray())
                     if (rc != 0) throw IllegalStateException("恢复历史失败（$rc）")
                 }
             }
-            if (cancelled) { emit(GenEvent.Done(StopReason.CANCELLED, null)); return@flow }
+            if (cancelled) return MobiGenOutcome(StopReason.CANCELLED, null, 0, 0, 0, 0)
             runCatching { e.resetPerformanceStatsNative() }
-            val rc = e.processUserPrompt(current, maxNew)
+            val rc = e.processUserPrompt(effectiveCurrent, maxNew)
             if (rc != 0) throw IllegalStateException("提交用户消息失败（$rc）：${e.lastErrorNative().orEmpty().trim()}")
             e.onPrefillProgress = null
+            // Never break early: generateNextToken() must be drained until null, otherwise the native
+            // reader stays active and the next submit fails with "A completion is already active".
             while (!cancelled) {
                 val piece = e.generateNextToken() ?: break
-                if (piece.isNotEmpty()) {
-                    if (firstPieceAt == 0L) firstPieceAt = System.currentTimeMillis()
-                    count++
+                if (piece.isEmpty()) continue
+                if (firstPieceAt == 0L) firstPieceAt = System.currentTimeMillis()
+                count++
+                if (!thinkingOn || answerStarted) {
                     reply.append(piece)
-                    emit(GenEvent.Piece(piece))
-                    if (count >= maxNew) { reason = StopReason.MAX_TOKENS; break }
+                    if (!thinkingOn || answerStarted) historyAnswer.append(piece)
+                    emit(piece)
+                } else {
+                    val buf = scanTail + piece
+                    val mIdx = buf.indexOf(ANSWER_MARKER)
+                    val tIdx = buf.indexOf("<tool_call>")
+                    val cIdx = buf.indexOf(closeThink)
+                    val cutIdx = listOf(mIdx, tIdx, cIdx).filter { it >= 0 }.minOrNull() ?: -1
+                    if (cutIdx >= 0) {
+                        if (cutIdx > 0) {
+                            val before = buf.substring(0, cutIdx)
+                            reply.append(before)
+                            emit(before)
+                        }
+                        val after = when (cutIdx) {
+                            mIdx -> buf.substring(mIdx + ANSWER_MARKER.length).trimStart('\n', '\r', ' ', '\t')
+                            cIdx -> buf.substring(cIdx + closeThink.length).trimStart('\n', '\r', ' ', '\t')
+                            else -> buf.substring(cutIdx)
+                        }
+                        // 模型自己输出了 </think> 时直接沿用；否则补一个关闭标记并切到正文。
+                        val bridge = if (cutIdx == cIdx) closeThink + "\n\n" else "\n</think>\n\n"
+                        reply.append(bridge)
+                        emit(bridge)
+                        answerStarted = true
+                        scanTail = ""
+                        if (after.isNotEmpty()) {
+                            reply.append(after)
+                            historyAnswer.append(after)
+                            emit(after)
+                        }
+                    } else {
+                        val keep = minOf(buf.length, maxOf(ANSWER_MARKER.length, closeThink.length) - 1)
+                        val safeLen = buf.length - keep
+                        if (safeLen > 0) {
+                            val safe = buf.substring(0, safeLen)
+                            reply.append(safe)
+                            emit(safe)
+                        }
+                        scanTail = buf.substring(safeLen)
+                    }
                 }
             }
-            if (cancelled) reason = StopReason.CANCELLED
-            if (reason != StopReason.CANCELLED && reply.isNotEmpty()) {
-                trackedSystem = system
-                trackedTurns = activeTurns + Turn("assistant", reply.toString())
-                hasTrackedState = true
-            } else {
+            if (cancelled) {
+                reason = StopReason.CANCELLED
+            } else if (thinkingOn && !answerStarted) {
+                // 模型没按分隔标记输出：把尾部思考补发出去并闭合思考块，交给 IRIDIS 的 ThinkOnly
+                // / AgentLoop 机制处理（不再让界面永远停在「思考中」）。
+                if (scanTail.isNotEmpty()) {
+                    reply.append(scanTail)
+                    emit(scanTail)
+                    scanTail = ""
+                }
+                reply.append("\n</think>\n\n")
+                emit("\n</think>\n\n")
                 hasTrackedState = false
             }
-        } catch (t: CancellationException) {
-            hasTrackedState = false
-            runCatching { e.nativeCancelGeneration() }
-            reason = StopReason.CANCELLED
         } catch (t: Throwable) {
             hasTrackedState = false
+            runCatching { e.nativeCancelGeneration() }
+            // fullReset() cancels any dangling native reader and clears stale messages, so the next
+            // turn starts from a clean state instead of failing again.
+            runCatching { e.fullReset() }
             val msg = t.message ?: t.javaClass.simpleName
             val err = runCatching { e.lastErrorNative() }.getOrNull()?.trim().orEmpty()
-            emit(GenEvent.Done(StopReason.ERROR, null, if (err.isNotEmpty()) "$msg（$err）" else msg))
-            return@flow
+            val text = if (err.isNotEmpty() && !msg.contains(err)) "$msg（$err）" else msg
+            Log.w("IrisMobiInfer", "generate failed: $text")
+            return MobiGenOutcome(StopReason.ERROR, text, 0, 0, 0, 0)
         }
         val now = System.currentTimeMillis()
         val wall = (now - started).coerceAtLeast(1)
@@ -299,39 +782,674 @@ class MobiEngine(private val context: Context) : InferenceEngine {
         val dMs = perf?.getOrNull(2)?.roundToLong()?.takeIf { it > 0 }
         val dTok = perf?.getOrNull(3)?.toInt()?.coerceAtLeast(0) ?: 0
         val effTok = if (dTok > 0) dTok else count
+        if (reason != StopReason.CANCELLED) {
+            reason = if (effTok >= maxNew) StopReason.MAX_TOKENS else StopReason.END
+            val answerText = historyAnswer.toString().trim()
+            if ((!thinkingOn || answerStarted) && answerText.isNotEmpty()) {
+                trackedSystem = effectiveSystem
+                // IRIDIS 下一轮发回的历史只含正文（ThinkParser.stripForHistory 去掉 <think>），这里也只记正文。
+                trackedTurns = activeTurns + Turn("assistant", answerText)
+                hasTrackedState = true
+            } else {
+                hasTrackedState = false
+            }
+        } else {
+            hasTrackedState = false
+        }
         val effDecodeMs = dMs ?: if (firstPieceAt > 0) (now - firstPieceAt).coerceAtLeast(1) else wall
         val effPrefillMs = pMs ?: if (firstPieceAt > 0) (firstPieceAt - started).coerceAtLeast(1) else 0L
-        val stats = GenerationStats(
-            promptTokens = pTok,
-            reusedTokens = 0,
-            generatedTokens = effTok,
-            prefillMs = effPrefillMs,
-            generateMs = effDecodeMs,
-        )
-        Log.i("IrisMobiInfer", "turn done reason=$reason tok=$effTok promptTok=$pTok prefillMs=$effPrefillMs decodeMs=$effDecodeMs tracked=$hasTrackedState")
-        emit(GenEvent.Done(reason, stats))
-    }.flowOn(Dispatchers.IO)
+        Log.i("IrisMobiInfer", "turn done reason=$reason thinking=$thinkingOn answerStarted=$answerStarted tok=$effTok promptTok=$pTok prefillMs=$effPrefillMs decodeMs=$effDecodeMs tracked=$hasTrackedState")
+        return MobiGenOutcome(reason, null, pTok, effTok, effPrefillMs, effDecodeMs)
+    }
 
-    override fun cancel() {
+    fun cancel() {
         cancelled = true
+        runCatching { activeHttp?.disconnect() }
         runCatching { engine?.nativeCancelGeneration() }
     }
 
-    override suspend fun resetContext() {
+    fun resetContext() {
         hasTrackedState = false
         trackedTurns = emptyList()
-        if (loaded) withContext(Dispatchers.IO) { runCatching { engine?.fullReset() } }
+        serverSystemInstalled = false
+        if (loaded) runCatching { engine?.fullReset() }
     }
 
-    override suspend fun unload() {
+    fun unload() {
         loaded = false
         hasTrackedState = false
         trackedTurns = emptyList()
+        apiPort = 0
+        apiToken = ""
+        runCatching { activeHttp?.disconnect() }
         val e = engine ?: return
-        withContext(Dispatchers.IO) {
-            runCatching { e.nativeCancelGeneration() }
-            runCatching { e.unload() }
-            engine = null
+        runCatching { e.stopLocalApiNative() }
+        runCatching { e.nativeCancelGeneration() }
+        runCatching { e.unload() }
+        engine = null
+    }
+}
+
+/** Messenger protocol for the isolated `:mobiinfer` process. */
+internal object MobiInferIpc {
+    const val LOAD = 1
+    const val GENERATE = 2
+    const val CANCEL = 3
+    const val RESET = 4
+    const val UNLOAD = 5
+    const val PROGRESS = 11
+    const val LOAD_DONE = 12
+    const val PIECE = 13
+    const val GEN_DONE = 14
+
+    /** 3.7.112：流式片段合并（首片立即发，之后按时间或字符数批量发）。 */
+    const val PIECE_FLUSH_MS = 90L
+    const val PIECE_FLUSH_CHARS = 160
+
+    fun isMobiInferProcess(): Boolean =
+        Build.VERSION.SDK_INT >= 28 && Application.getProcessName().endsWith(":mobiinfer")
+}
+
+/** Runs in its own `:mobiinfer` process, isolated from GenieX and every other IRIDIS engine. */
+class MobiInferService : Service() {
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "iris-mobiinfer") }
+    @Volatile private var core: MobiCore? = null
+    @Volatile private var activeGenId = 0
+    private val messenger by lazy { Messenger(Handler(Looper.getMainLooper()) { msg -> handle(msg); true }) }
+
+    override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+    private fun sendTo(m: Messenger?, what: Int, arg1: Int = 0, data: Bundle? = null) {
+        if (m == null) return
+        runCatching {
+            m.send(Message.obtain(null, what, arg1, 0).apply { if (data != null) this.data = data })
         }
+    }
+
+    private fun handle(msg: Message) {
+        when (msg.what) {
+            MobiInferIpc.LOAD -> {
+                val reply = msg.replyTo
+                val path = msg.data?.getString("path") ?: return
+                val ctx = msg.data?.getInt("ctx", 262_144) ?: 262_144
+                val mmproj = msg.data?.getString("mmproj")?.takeIf { it.isNotBlank() }
+                worker.execute {
+                    runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT) }
+                    val c = core ?: MobiCore(applicationContext).also { core = it }
+                    try {
+                        val d = c.load(path, ctx, mmproj) { p -> sendTo(reply, MobiInferIpc.PROGRESS, (p.coerceIn(0f, 1f) * 1000f).toInt()) }
+                        sendTo(reply, MobiInferIpc.LOAD_DONE, data = Bundle().apply {
+                            putBoolean("ok", true)
+                            putString("backend", d.backend)
+                            putString("backendCode", d.activeBackend.name)
+                            putInt("ctx", d.contextLength)
+                            putString("description", d.description)
+                            putLong("parameterCount", d.parameterCount)
+                            putBoolean("supportsThinking", d.supportsThinking)
+                            putBoolean("vision", d.supportsVision)
+                            putInt("pid", android.os.Process.myPid())
+                        })
+                    } catch (t: Throwable) {
+                        sendTo(reply, MobiInferIpc.LOAD_DONE, data = Bundle().apply {
+                            putBoolean("ok", false)
+                            putString("error", t.message ?: t.javaClass.simpleName)
+                        })
+                    }
+                }
+            }
+            MobiInferIpc.GENERATE -> {
+                val reply = msg.replyTo
+                val b = msg.data ?: return
+                val id = b.getLong("id", 0L).toInt()
+                activeGenId = id
+                worker.execute {
+                    runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT) }
+                    val c = core
+                    if (c == null) {
+                        sendTo(reply, MobiInferIpc.GEN_DONE, data = Bundle().apply { putString("error", "MobiInfer 模型尚未加载") })
+                        return@execute
+                    }
+                    // 3.7.112：把子进程逐 token 的跨进程 PIECE 合并成约 90ms 一批再发，
+                    // 减少 Binder 事务 / Bundle 分配和主进程的 StateFlow、Compose 刷新次数。
+                    val pendingPiece = StringBuilder()
+                    var lastPieceAt = 0L
+                    var sentFirst = false
+                    fun flushPiece() {
+                        if (pendingPiece.isEmpty()) return
+                        val text = pendingPiece.toString()
+                        pendingPiece.setLength(0)
+                        lastPieceAt = android.os.SystemClock.uptimeMillis()
+                        sendTo(reply, MobiInferIpc.PIECE, data = Bundle().apply { putString("text", text) })
+                    }
+                    val out = try {
+                        c.generate(
+                            system = b.getString("system").orEmpty(),
+                            priorRoles = (b.getStringArray("roles") ?: emptyArray()).toList(),
+                            priorTexts = (b.getStringArray("texts") ?: emptyArray()).toList(),
+                            current = b.getString("current").orEmpty(),
+                            maxNew = b.getInt("maxNew", 2048),
+                            temperature = b.getFloat("temperature", 0.7f),
+                            disableThinking = b.getBoolean("disableThinking", false),
+                            currentImages = b.getStringArrayList("currentImages") ?: emptyList(),
+                            emit = { piece ->
+                                pendingPiece.append(piece)
+                                val now = android.os.SystemClock.uptimeMillis()
+                                if (!sentFirst || now - lastPieceAt >= MobiInferIpc.PIECE_FLUSH_MS || pendingPiece.length >= MobiInferIpc.PIECE_FLUSH_CHARS) {
+                                    sentFirst = true
+                                    flushPiece()
+                                }
+                            },
+                        )
+                    } finally {
+                        flushPiece()
+                    }
+                    sendTo(reply, MobiInferIpc.GEN_DONE, data = Bundle().apply {
+                        putString("reason", out.reason.name)
+                        out.error?.let { putString("error", it) }
+                        putInt("promptTokens", out.promptTokens)
+                        putInt("generatedTokens", out.generatedTokens)
+                        putLong("prefillMs", out.prefillMs)
+                        putLong("decodeMs", out.decodeMs)
+                    })
+                    if (activeGenId == id) activeGenId = 0
+                }
+            }
+            MobiInferIpc.CANCEL -> {
+                val id = msg.arg1
+                if (id == 0 || id == activeGenId) core?.cancel()
+            }
+            MobiInferIpc.RESET -> worker.execute { core?.resetContext() }
+            MobiInferIpc.UNLOAD -> worker.execute {
+                runCatching { core?.unload() }
+                stopSelf()
+                // 3.7.93：卸载后让 :mobiinfer 进程真正退出，立刻把 ~20GB 内存还给系统，避免切模型时误报内存不足。
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }, 150L)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        runCatching { core?.cancel() }
+        // Let a queued UNLOAD task finish; if the process is killed instead, the OS reclaims it.
+        worker.shutdown()
+        super.onDestroy()
+    }
+}
+
+internal data class MobiGenerateRequest(
+    val system: String,
+    val priorRoles: List<String>,
+    val priorTexts: List<String>,
+    val current: String,
+    val maxNew: Int,
+    val temperature: Float,
+    val disableThinking: Boolean,
+    val currentImages: List<String> = emptyList(),
+)
+
+internal class RemoteMobiInfer private constructor(private val context: Context) {
+    data class LoadResult(val backend: String, val backendCode: String, val ctx: Int, val description: String, val parameterCount: Long, val supportsThinking: Boolean, val supportsVision: Boolean = false, val pid: Int = 0)
+    data class GenDone(val reason: StopReason, val error: String?, val promptTokens: Int, val generatedTokens: Int, val prefillMs: Long, val decodeMs: Long)
+    interface Listener {
+        fun onPiece(text: String)
+        fun onDone(done: GenDone)
+    }
+
+    private val clientThread = HandlerThread("iris-mobiinfer-client").apply { start() }
+    private val clientHandler = Handler(clientThread.looper)
+    private val sessions = ConcurrentHashMap<Long, Listener>()
+    private val seq = AtomicLong(1)
+    @Volatile private var service: Messenger? = null
+    @Volatile private var bound = false
+    @Volatile private var pendingLoadFail: ((String) -> Unit)? = null
+    /** 3.7.113: main-process engine listens for unexpected :mobiinfer process death. */
+    @Volatile var onProcessLost: (() -> Unit)? = null
+    @Volatile private var deathReported = false
+
+    private fun onDied(reason: String) {
+        val fail = pendingLoadFail
+        pendingLoadFail = null
+        fail?.invoke(reason)
+        for (id in sessions.keys.toList()) sessions.remove(id)?.onDone(GenDone(StopReason.ERROR, reason, 0, 0, 0, 0))
+        if (MobiProcessExit.isExit(reason)) {
+            val first = !deathReported
+            deathReported = true
+            if (first) runCatching { onProcessLost?.invoke() }
+        }
+    }
+
+    private val conn = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            deathReported = false
+            val m = binder?.let { Messenger(it) }
+            service = m
+            runCatching { binder?.linkToDeath({ if (service === m) { service = null; bound = false; onDied(MobiProcessExit.MESSAGE) } }, 0) }
+        }
+        override fun onServiceDisconnected(name: ComponentName?) { service = null; bound = false; onDied(MobiProcessExit.MESSAGE) }
+        override fun onBindingDied(name: ComponentName?) { service = null; bound = false; onDied(MobiProcessExit.MESSAGE) }
+        override fun onNullBinding(name: ComponentName?) { service = null; bound = false; onDied("MobiInfer 推理进程启动失败") }
+    }
+
+    private suspend fun connect(): Messenger {
+        service?.let { return it }
+        synchronized(this) {
+            if (!bound) {
+                bound = runCatching {
+                    context.bindService(Intent(context, MobiInferService::class.java), conn, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
+                }.getOrDefault(false)
+            }
+        }
+        if (!bound) throw EngineException("无法启动 MobiInfer 推理进程")
+        val svc = withTimeoutOrNull(12_000) {
+            while (service == null) delay(20)
+            service
+        }
+        return svc ?: throw EngineException("MobiInfer 推理进程启动超时")
+    }
+
+    suspend fun load(modelPath: String, ctx: Int, mmprojPath: String? = null, onProgress: (Float) -> Unit): LoadResult {
+        val svc = connect()
+        return suspendCancellableCoroutine { cont ->
+            val handler = Handler(clientHandler.looper) { msg ->
+                when (msg.what) {
+                    MobiInferIpc.PROGRESS -> { if (cont.isActive) onProgress(msg.arg1 / 1000f); true }
+                    MobiInferIpc.LOAD_DONE -> {
+                        pendingLoadFail = null
+                        val d = msg.data
+                        if (cont.isActive) {
+                            if (d?.getBoolean("ok") == true) {
+                                cont.resume(LoadResult(
+                                    backend = d.getString("backend").orEmpty(),
+                                    backendCode = d.getString("backendCode").orEmpty(),
+                                    ctx = d.getInt("ctx", 262_144),
+                                    description = d.getString("description").orEmpty(),
+                                    parameterCount = d.getLong("parameterCount", 35_000_000_000L),
+                                    supportsThinking = d.getBoolean("supportsThinking", true),
+                                    supportsVision = d.getBoolean("vision", false),
+                                    pid = d.getInt("pid", 0),
+                                ))
+                            } else {
+                                cont.resumeWithException(EngineException(d?.getString("error") ?: "MobiInfer 加载失败"))
+                            }
+                        }
+                        true
+                    }
+                    else -> true
+                }
+            }
+            pendingLoadFail = { err -> if (cont.isActive) cont.resumeWithException(EngineException(err)) }
+            cont.invokeOnCancellation {
+                pendingLoadFail = null
+                runCatching { svc.send(Message.obtain(null, MobiInferIpc.CANCEL, 0, 0)) }
+            }
+            val m = Message.obtain(null, MobiInferIpc.LOAD).apply {
+                replyTo = Messenger(handler)
+                data = Bundle().apply { putString("path", modelPath); putInt("ctx", ctx); putString("mmproj", mmprojPath.orEmpty()) }
+            }
+            runCatching { svc.send(m) }.onFailure {
+                pendingLoadFail = null
+                if (cont.isActive) cont.resumeWithException(EngineException("MobiInfer 进程通信失败：${it.message}"))
+            }
+        }
+    }
+
+    suspend fun startGenerate(req: MobiGenerateRequest, listener: Listener): Long {
+        val svc = connect()
+        val id = seq.getAndIncrement()
+        val reply = Messenger(Handler(clientHandler.looper) { msg ->
+            when (msg.what) {
+                MobiInferIpc.PIECE -> { listener.onPiece(msg.data?.getString("text").orEmpty()); true }
+                MobiInferIpc.GEN_DONE -> {
+                    val l = sessions.remove(id)
+                    if (l != null) {
+                        val d = msg.data
+                        val err = d?.getString("error")
+                        if (err != null) {
+                            l.onDone(GenDone(StopReason.ERROR, err, 0, 0, 0, 0))
+                        } else {
+                            val reason = runCatching { StopReason.valueOf(d?.getString("reason") ?: "END") }.getOrDefault(StopReason.END)
+                            l.onDone(GenDone(
+                                reason = reason,
+                                error = null,
+                                promptTokens = d?.getInt("promptTokens") ?: 0,
+                                generatedTokens = d?.getInt("generatedTokens") ?: 0,
+                                prefillMs = d?.getLong("prefillMs") ?: 0L,
+                                decodeMs = d?.getLong("decodeMs") ?: 0L,
+                            ))
+                        }
+                    }
+                    true
+                }
+                else -> true
+            }
+        })
+        sessions[id] = listener
+        val m = Message.obtain(null, MobiInferIpc.GENERATE).apply {
+            replyTo = reply
+            data = Bundle().apply {
+                putLong("id", id)
+                putString("system", req.system)
+                putStringArray("roles", req.priorRoles.toTypedArray())
+                putStringArray("texts", req.priorTexts.toTypedArray())
+                putString("current", req.current)
+                putInt("maxNew", req.maxNew)
+                putFloat("temperature", req.temperature)
+                putBoolean("disableThinking", req.disableThinking)
+                putStringArrayList("currentImages", ArrayList(req.currentImages))
+            }
+        }
+        runCatching { svc.send(m) }.onFailure {
+            sessions.remove(id)
+            throw EngineException("MobiInfer 进程通信失败：${it.message}")
+        }
+        return id
+    }
+
+    fun cancel(id: Long) {
+        runCatching { service?.send(Message.obtain(null, MobiInferIpc.CANCEL, id.toInt(), 0)) }
+    }
+
+    suspend fun reset() {
+        val svc = service ?: return
+        runCatching { svc.send(Message.obtain(null, MobiInferIpc.RESET)) }
+    }
+
+    /** 3.7.118: drop the connection immediately after a stalled generation; caller kills the process pid. */
+    suspend fun hardRelease() {
+        pendingLoadFail = null
+        for (id in sessions.keys.toList()) sessions.remove(id)?.onDone(GenDone(StopReason.ERROR, "MobiInfer 已重启", 0, 0, 0, 0))
+        runCatching { service?.send(Message.obtain(null, MobiInferIpc.UNLOAD)) }
+        service = null
+        bound = false
+        runCatching { context.unbindService(conn) }
+    }
+
+    suspend fun unloadAndRelease() {
+        val svc = service
+        pendingLoadFail = null
+        for (id in sessions.keys.toList()) sessions.remove(id)?.onDone(GenDone(StopReason.ERROR, "模型已卸载", 0, 0, 0, 0))
+        if (svc != null) {
+            runCatching { svc.send(Message.obtain(null, MobiInferIpc.UNLOAD)) }
+        }
+        service = null
+        bound = false
+        runCatching { context.unbindService(conn) }
+        // 3.7.93：等 :mobiinfer 进程退出（最多约 4 秒）。不等的话，马上加载生图/识图模型会看到可用内存仍很低。
+        val am = context.getSystemService(android.app.ActivityManager::class.java)
+        val selfPid = android.os.Process.myPid()
+        var listWorks = false
+        for (i in 0 until 24) {
+            kotlinx.coroutines.delay(160)
+            val procs = runCatching { am?.runningAppProcesses }.getOrNull().orEmpty()
+            if (i == 0) listWorks = procs.any { it.pid == selfPid }
+            if (listWorks) {
+                val alive = procs.any { it.pid != selfPid && it.processName.endsWith(":mobiinfer") }
+                if (!alive && i >= 1) return
+            } else if (i >= 7) {
+                return // 系统拿不到进程列表时，最少等 ~1.1 秒让系统回收
+            }
+        }
+    }
+
+    companion object {
+        @Volatile private var instance: RemoteMobiInfer? = null
+        fun get(context: Context): RemoteMobiInfer =
+            instance ?: synchronized(this) { instance ?: RemoteMobiInfer(context.applicationContext).also { instance = it } }
+    }
+}
+
+/**
+ * IRIDIS engine backed by the bundled MobiInfer v0.5.10 Hexagon NPU runtime, executed in the
+ * dedicated `:mobiinfer` process (IPC proxy). Keeping the runtime out of the main process prevents
+ * MobiInfer's libggml 与 libllama 运行库 (same SONAMEs as GenieX) from breaking other models' NPU loads.
+ */
+class MobiEngine(private val context: Context) : InferenceEngine {
+    @Volatile private var loaded = false
+    /** 3.7.113: set from RemoteMobiInfer.onProcessLost (linkToDeath / onBindingDied). */
+    @Volatile private var processDead = false
+    override val backendProcessDied: Boolean get() = processDead
+    @Volatile private var contextSize = 262_144
+    @Volatile private var activeGenId = 0L
+    @Volatile private var servicePid = 0
+    @Volatile private var thermalStopped = false
+    private val remote by lazy { RemoteMobiInfer.get(context) }
+
+    /** Battery temp read in the main process; used to freeze/thaw the isolated :mobiinfer process. */
+    private fun readBatteryTempC(): Float {
+        val i = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val t = i?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+        return if (t == Int.MIN_VALUE) Float.NaN else t / 10f
+    }
+
+    /**
+     * 3.7.77 暂停温度：MobiInfer 的 llama.cpp 服务端在后台线程持续解码，只停止拉 token 并不能停算。
+     * 这里用 SIGSTOP 冻结整个独立的 :mobiinfer 进程（线程、原生 decoder、KV 状态全部原地停住），
+     * 温度降到设定值以下 2°C 后用 SIGCONT 解冻，从同一个 token 边界继续。
+     */
+    private fun resumeThermal() {
+        if (!thermalStopped) return
+        thermalStopped = false
+        val pid = servicePid
+        if (pid > 0) runCatching { android.system.Os.kill(pid, 18) }
+        ThermalGovernor.reportPause(false, ThermalGovernor.tempC, ThermalGovernor.pauseC)
+    }
+
+    override suspend fun load(model: LocalModel, config: LoadConfig, onProgress: (Float) -> Unit): ModelDetails {
+        return withContext(Dispatchers.IO) {
+            onProgress(0.03f)
+            val dir = File(model.path)
+            val spec0 = MobiBundle.specForDir(dir) ?: MobiBundle.QWEN4_Q2K
+            MobiBundle.mainFile(dir) ?: throw EngineException("MobiInfer 模型缺少主文件：${spec0.mainPath}")
+            val experts = MobiBundle.expertsDir(dir) ?: throw EngineException("MobiInfer 模型缺少专家目录：${spec0.expertsDir}")
+            if (!File(experts, "manifest.json").isFile) {
+                throw EngineException("MobiInfer 专家目录缺少 manifest.json，请重新下载完整的 NPU 分块包")
+            }
+            // 3.7.88：按用户选择的上下文加载（2K–256K），默认 256K 由 EffectiveModelConfig 给出。
+            val ctx = config.contextLength.coerceIn(2_048, 262_144)
+            processDead = false
+            remote.onProcessLost = {
+                processDead = true
+                loaded = false
+            }
+            val r = try {
+                remote.load(model.path, ctx, config.mmprojPath) { p -> onProgress((0.05f + 0.95f * p.coerceIn(0f, 1f))) }
+            } catch (t: Throwable) {
+                if (t is EngineException) throw t
+                throw EngineException("MobiInfer 加载失败：${t.message ?: t.javaClass.simpleName}", t)
+            }
+            loaded = true
+            processDead = false
+            contextSize = r.ctx
+            servicePid = r.pid
+            val activeBackend = when (r.backendCode.uppercase()) {
+                "NPU" -> Backend.NPU
+                "GPU" -> Backend.GPU
+                else -> Backend.CPU
+            }
+            onProgress(1f)
+            ModelDetails(
+                description = r.description.ifEmpty { "Qwen4-35B-A3B · MobiInfer Hexagon NPU" },
+                parameterCount = r.parameterCount,
+                contextLength = r.ctx,
+                trainContextLength = 262_144,
+                supportsThinking = r.supportsThinking,
+                supportsVision = r.supportsVision,
+                supportsAudio = false,
+                hasChatTemplate = true,
+                backend = r.backend,
+                activeBackend = activeBackend,
+            )
+        }
+    }
+
+    override fun generate(history: List<PromptMessage>, params: SamplingConfig): Flow<GenEvent> = callbackFlow {
+        if (!loaded) {
+            trySend(GenEvent.Done(StopReason.ERROR, null,
+                if (processDead) MobiProcessExit.MESSAGE else "MobiInfer 模型尚未加载"))
+            close()
+            return@callbackFlow
+        }
+        val system = history.filter { it.role == PromptMessage.SYSTEM && it.content.isNotBlank() }
+            .joinToString("\n\n") { it.content }
+        val turns = history.filter { it.role != PromptMessage.SYSTEM && (it.content.isNotEmpty() || it.images.isNotEmpty()) }
+        val lastUser = turns.indexOfLast { it.role == PromptMessage.USER }
+        if (lastUser < 0) {
+            trySend(GenEvent.Done(StopReason.ERROR, null, "没有可发送的用户消息"))
+            close()
+            return@callbackFlow
+        }
+        val active = turns.subList(0, lastUser + 1).map {
+            (if (it.role == PromptMessage.ASSISTANT) "assistant" else "user") to it.content
+        }
+        val current = active.last().second
+        val prior = active.subList(0, active.size - 1)
+        val maxNew = if (params.maxNewTokens > 0) params.maxNewTokens.coerceAtMost(32_768) else 2048
+        val req = MobiGenerateRequest(
+            system = system,
+            priorRoles = prior.map { it.first },
+            priorTexts = prior.map { it.second },
+            current = current,
+            maxNew = maxNew,
+            temperature = params.temperature,
+            disableThinking = params.disableThinking,
+            currentImages = turns[lastUser].images,
+        )
+        // 3.7.106: 温控暂停期间 :mobiinfer 被 SIGSTOP，服务端按墙上时钟算出的 decodeMs 会把暂停时间
+        // 也算进去；这里在主进程按「暂停开始→恢复」累计，按发生阶段（首 token 前=prefill，之后=decode）
+        // 从 stats 里扣掉，界面上的 tok/s 才是真实解码速度（用时仍保留真实等待时间）。
+        val pauseLock = Any()
+        var pauseStartedMs = 0L
+        var decodePauseMs = 0L
+        var prefillPauseMs = 0L
+        var sawFirstPiece = false
+        fun nowMs() = android.os.SystemClock.elapsedRealtime()
+        fun beginPause() { synchronized(pauseLock) { if (pauseStartedMs == 0L) pauseStartedMs = nowMs() } }
+        fun endPause() {
+            synchronized(pauseLock) {
+                if (pauseStartedMs > 0L) {
+                    val d = (nowMs() - pauseStartedMs).coerceAtLeast(0L)
+                    if (sawFirstPiece) decodePauseMs += d else prefillPauseMs += d
+                    pauseStartedMs = 0L
+                }
+            }
+        }
+        fun pauseSnapshot(): Pair<Long, Long> = synchronized(pauseLock) {
+            var d = decodePauseMs
+            var p = prefillPauseMs
+            if (pauseStartedMs > 0L) {
+                val x = (nowMs() - pauseStartedMs).coerceAtLeast(0L)
+                if (sawFirstPiece) d += x else p += x
+            }
+            d to p
+        }
+        // 3.7.77: 冻结/解冻 :mobiinfer 进程，真正停掉后台解码功耗，而不是只停读 token。
+        val thermalJob = launch(Dispatchers.IO) {
+            try {
+                while (isActive) {
+                    val limit = ThermalGovernor.pauseC
+                    val t = readBatteryTempC()
+                    if (!t.isNaN()) ThermalGovernor.onTemperature(t)
+                    if (limit <= 0) {
+                        if (thermalStopped) { endPause(); resumeThermal() }
+                    } else if (!thermalStopped && !t.isNaN() && t >= limit) {
+                        val pid = servicePid
+                        if (pid > 0 && runCatching { android.system.Os.kill(pid, 19) }.isSuccess) {
+                            thermalStopped = true
+                            beginPause()
+                            ThermalGovernor.reportPause(true, t, limit)
+                            Log.i("IrisMobiInfer", "thermal SIGSTOP pid=$pid at $t°C (limit ${limit}°C)")
+                        }
+                    } else if (thermalStopped && (t.isNaN() || t <= limit - ThermalGovernor.PAUSE_HYSTERESIS_C)) {
+                        endPause()
+                        resumeThermal()
+                        Log.i("IrisMobiInfer", "thermal SIGCONT pid=$servicePid at $t°C")
+                    }
+                    delay(250)
+                }
+            } finally {
+                endPause()
+                resumeThermal()
+            }
+        }
+        val listener = object : RemoteMobiInfer.Listener {
+            override fun onPiece(text: String) {
+                if (text.isNotEmpty()) {
+                    synchronized(pauseLock) { if (!sawFirstPiece) sawFirstPiece = true }
+                    trySend(GenEvent.Piece(text))
+                }
+            }
+            override fun onDone(done: RemoteMobiInfer.GenDone) {
+                endPause()
+                if (done.error != null) {
+                    trySend(GenEvent.Done(StopReason.ERROR, null, done.error))
+                } else {
+                    val (dPause, pPause) = pauseSnapshot()
+                    val adjDecodeMs = if (done.decodeMs > 0) (done.decodeMs - dPause).coerceAtLeast(1L) else 0L
+                    val adjPrefillMs = if (done.prefillMs > 0) (done.prefillMs - pPause).coerceAtLeast(1L) else 0L
+                    if (dPause > 0 || pPause > 0) Log.i("IrisMobiInfer", "thermal pause excluded: decodePause=${dPause}ms prefillPause=${pPause}ms rawDecode=${done.decodeMs}ms -> ${adjDecodeMs}ms")
+                    val stats = GenerationStats(
+                        promptTokens = done.promptTokens,
+                        reusedTokens = 0,
+                        generatedTokens = done.generatedTokens,
+                        prefillMs = adjPrefillMs,
+                        generateMs = adjDecodeMs,
+                    )
+                    trySend(GenEvent.Done(done.reason, stats))
+                }
+                close()
+            }
+        }
+        val id = try {
+            remote.startGenerate(req, listener)
+        } catch (t: Throwable) {
+            trySend(GenEvent.Done(StopReason.ERROR, null, t.message ?: t.javaClass.simpleName))
+            close()
+            return@callbackFlow
+        }
+        activeGenId = id
+        awaitClose {
+            thermalJob.cancel()
+            endPause()
+            resumeThermal()
+            remote.cancel(id)
+            if (activeGenId == id) activeGenId = 0L
+        }
+    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+
+    override fun cancel() {
+        resumeThermal()
+        val id = activeGenId
+        remote.cancel(id)
+    }
+
+    override suspend fun recycleAfterStall() {
+        resumeThermal()
+        loaded = false
+        processDead = true
+        activeGenId = 0L
+        val pid = servicePid
+        servicePid = 0
+        // 3.7.118: a stuck llama-server may ignore CANCEL/UNLOAD; unbind and SIGKILL :mobiinfer
+        // so the auto-reload starts a fresh runtime. Same UID, so Os.kill(pid, 9) is allowed.
+        runCatching { remote.hardRelease() }
+        if (pid > 0) runCatching { android.system.Os.kill(pid, 9) }
+    }
+
+    override suspend fun resetContext() {
+        resumeThermal()
+        if (loaded) runCatching { remote.reset() }
+    }
+
+    override suspend fun unload() {
+        resumeThermal()
+        remote.onProcessLost = null
+        processDead = false
+        loaded = false
+        activeGenId = 0L
+        runCatching { remote.unloadAndRelease() }
     }
 }

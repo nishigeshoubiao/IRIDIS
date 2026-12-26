@@ -4,6 +4,7 @@ import com.iris.localai.agent.core.*
 import org.json.JSONObject
 import com.iris.localai.agent.tools.*
 import com.iris.localai.agent.workspace.*
+import com.iris.localai.ui.markdown.ThreeAssets
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -21,6 +22,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.ConsoleMessage
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -66,6 +68,10 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     @Volatile private var clickBlocked: String? = null
     /** 3.7.57: 最近一次提交评论（type submit=true / press Enter）的真实结果说明，只对当次工具调用有效。 */
     @Volatile private var submitNote: String? = null
+    /** 3.7.116: recent JS console errors for the current page (shown in snapshots so the agent can fix them). */
+    private val pageErrors = java.util.Collections.synchronizedList(ArrayList<String>())
+    /** 3.7.117: main-frame load failure (ERR_CONNECTION_REFUSED etc.), surfaced as 「网页无法打开」. */
+    @Volatile private var mainFrameError: String? = null
 
     /**
      * the `browser` tool and 浏览器搜索 share this one WebView, so every call holds this lock
@@ -102,17 +108,31 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         w.webViewClient = object : WebViewClient() {
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 loading = true; navigated = System.currentTimeMillis()
+                synchronized(pageErrors) { pageErrors.clear() }
                 _status.value = Status(url, v.title.orEmpty(), true)
             }
             override fun onPageFinished(v: WebView, url: String) {
                 loading = false
-                _status.value = Status(url, v.title.orEmpty(), false)
+                val err = mainFrameError
+                _status.value = Status(url, if (err != null) "网页无法打开" else v.title.orEmpty(), false)
                 // 3.7.45: 桌面模式兜底——页面没写 viewport（或写死手机宽度）时，补成 1280 宽的桌面视口。
                 runCatching {
                     v.evaluateJavascript(
                         "(function(){try{if(!document.querySelector('meta[name=viewport]')){var m=document.createElement('meta');m.name='viewport';m.content='width=1280';document.head&&document.head.appendChild(m);}else{var w=Math.max(1280,window.screen&&window.screen.width||0);if(window.innerWidth<900&&w>0){document.querySelector('meta[name=viewport]').content='width=1280';}}}catch(e){}})()",
                         null,
                     )
+                }
+            }
+            override fun onReceivedError(v: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
+                if (request?.isForMainFrame == true) {
+                    mainFrameError = listOfNotNull(error?.errorCode?.toString(), error?.description?.toString()).joinToString(" ")
+                    _status.value = _status.value.copy(loading = false, title = "网页无法打开")
+                }
+            }
+            override fun onReceivedHttpError(v: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
+                    mainFrameError = "HTTP ${errorResponse?.statusCode}"
+                    _status.value = _status.value.copy(loading = false, title = "网页无法打开")
                 }
             }
             // navigations (links, redirects, form posts) to a local name / private IP literal
@@ -126,6 +146,16 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
                 val u = request.url ?: return null
                 val scheme = u.scheme?.lowercase()
                 if (scheme != "http" && scheme != "https") return null
+                // 3.7.119: 内置 Three.js（含本地预览页 import map 的 https://iridis.local/three/… 和 CDN 地址）
+                val three = ThreeAssets.assetFor(u.toString())
+                if (three != null) {
+                    return runCatching {
+                        WebResourceResponse(
+                            ThreeAssets.MIME, "utf-8", 200, "OK", ThreeAssets.HEADERS,
+                            ThreeAssets.open(three) { ctx.assets.open(it) },
+                        )
+                    }.getOrNull()
+                }
                 val refuse = BrowserNet.obviouslyLocal(u.toString()) || (request.isForMainFrame && !BrowserNet.resolvesPublic(u.host))
                 return if (refuse) BrowserNet.refusal() else null
             }
@@ -138,6 +168,17 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
             }.start()
         }
         w.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                if (msg != null && msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    val src = msg.sourceId().orEmpty().substringAfterLast('/')
+                    val line = msg.message().orEmpty().trim().take(500) + if (src.isNotEmpty()) " ($src:${msg.lineNumber()})" else ""
+                    if (line.isNotBlank()) synchronized(pageErrors) {
+                        if (pageErrors.size < 12 && pageErrors.none { it == line }) pageErrors.add(line)
+                    }
+                }
+                return false
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 filePathCallback: ValueCallback<Array<Uri>>?,
@@ -208,15 +249,30 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
 
     /** Loads [url] (public hosts only) and waits for it to settle. Caller holds [gate]. */
     private fun navigate(url: String) {
+        // 3.7.111: file:// pages go through the loopback preview server so relative JS/CSS/ES
+        // modules/fetch work (file:// origin blocks them). Preview URL is 127.0.0.1, allowed by NetGuard.allowLocal.
+        // 3.7.117: a stale 127.0.0.1:42349 local HTML URL (browser page reload after app restart)
+        // maps back to the workspace file and reopens on the current preview server.
+        var target = if (url.startsWith("file:", ignoreCase = true)) BrowserText.previewUrl(url) else url
+        if (target.startsWith("http://127.0.0.1:42349/", true) || target.startsWith("http://localhost:42349/", true)) {
+            val u = runCatching { java.net.URI(target) }.getOrNull()
+            val rel = u?.path.orEmpty().trimStart('/')
+            if (rel.endsWith(".html", true) || rel.endsWith(".htm", true)) {
+                val ws = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "IRIDIS/workspace")
+                val f = File(ws, rel)
+                if (f.isFile) runCatching { BrowserText.previewUrl(f.toURI().toString(), ws) }.getOrNull()?.let { target = it }
+            }
+        }
         // resolved here (tool thread) so the agent gets a clear refusal (SecurityException).
-        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        val uri = runCatching { java.net.URI(target) }.getOrNull()
         val scheme = uri?.scheme?.lowercase()
         if (scheme == "http" || scheme == "https") {
-            NetGuard.resolvePublic(uri?.host ?: runCatching { java.net.URL(url).host }.getOrNull())
+            NetGuard.resolvePublic(uri?.host ?: runCatching { java.net.URL(target).host }.getOrNull())
         }
         val t = System.currentTimeMillis()
+        mainFrameError = null
         loading = true
-        onMain<Unit> { w, done -> w.loadUrl(url); done(Unit) }
+        onMain<Unit> { w, done -> w.loadUrl(target); done(Unit) }
         settle(t - 1)
     }
 
@@ -232,7 +288,16 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     private fun readSnapshot(): PageSnapshot {
         waitLazy()
         val raw = js(BrowserScripts.SNAPSHOT) ?: return PageSnapshot("", status.value.url, listOf("(page did not answer)"))
-        return BrowserScripts.parseSnapshot(raw) ?: PageSnapshot("", status.value.url, listOf("(page could not be read)"))
+        val snap = BrowserScripts.parseSnapshot(raw) ?: return PageSnapshot("", status.value.url, listOf("(page could not be read)"))
+        val have = snap.lines.joinToString("\n")
+        val extra = synchronized(pageErrors) { pageErrors.toList() }
+            .filter { e -> val key = e.take(80); key.isNotBlank() && !have.contains(key) }
+            .map { "[脚本错误] $it" }
+        val err = mainFrameError
+        val lines = if (err != null && snap.lines.none { it.startsWith("[网页无法打开]") }) snap.lines + "[网页无法打开] $err" else snap.lines
+        val title = if (err != null || snap.title == "网页无法打开") "网页无法打开" else snap.title
+        val all = lines + extra
+        return if (all == snap.lines && title == snap.title) snap else snap.copy(title = title, lines = all)
     }
 
     /** 3.7.60: GitHub Releases 的 Assets 由 include-fragment 异步加载，页面 onPageFinished 后还要等一会儿才出现 .apk 链接。 */
@@ -923,6 +988,7 @@ function isWrap(e){try{var t=e.tagName;if(/^(DIV|SECTION|MAIN|ARTICLE|ASIDE|HEAD
 function walk(node){for(var c=node.firstChild;c;c=c.nextSibling){
  if(c.nodeType==3){cur+=' '+c.textContent;continue;}
  if(c.nodeType!=1)continue;
+ if(c.id=='__iris_err_box')continue;
  var tag=c.tagName;if(/^(SCRIPT|STYLE|NOSCRIPT|SVG|TEMPLATE|IFRAME|CANVAS|SLOT)$/.test(tag))continue;
  if(!vis(c))continue;
  if(c.matches(SEL)&&!isWrap(c)){var d=desc(c);if(d){flush();n++;c.setAttribute('data-iris',n);out.push('['+n+'] '+d);}if(c.shadowRoot){flush();walk(c.shadowRoot);flush();}continue;}
@@ -930,6 +996,8 @@ function walk(node){for(var c=node.firstChild;c;c=c.nextSibling){
  if(c.shadowRoot){flush();walk(c.shadowRoot);flush();}
  if(b)flush();}}
 if(document.body)walk(document.body);flush();
+var __e=(window.__irisJsErrors||[]);for(var __i=0;__i<__e.length&&__i<6;__i++){var __s='[页面脚本错误] '+String(__e[__i]).slice(0,900);if(out.indexOf(__s)<0)out.push(__s);}
+var __c=document.querySelectorAll('canvas');if(__c.length){var __cs=[];for(var __j=0;__j<__c.length&&__j<4;__j++)__cs.push((__c[__j].width||0)+'x'+(__c[__j].height||0));out.push('[画布] '+__c.length+' 个 canvas（'+__cs.join(', ')+'），页面可能靠脚本绘制');}
 return JSON.stringify({title:document.title||'',url:location.href,lines:out.slice(0,1500)});
 })()
 """.trimIndent()

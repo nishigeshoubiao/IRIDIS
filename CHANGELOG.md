@@ -2,6 +2,86 @@
 
 发布版本记录见 [GitHub Releases](https://github.com/WWRJ3321/IRIDIS/releases)。本文件从开源首个版本开始记录。
 
+## 3.7.131
+
+- `ChatViewModelAgent.fixProgressHook`：若步骤列表末尾存在正在生成/执行的 `edit` / `edit_file`（包括 `AgentLoop.liveWriteStep` 生成的流式「正在写入…」临时卡），把当前阶段压回 1（计划显示「修改原文件」、第 2 步进行中），不再在模型正写文件时显示「当前制作：验证页面」；edit 完成后仍按原来逻辑进入 2/4 验证页面，只有最后一次 edit 之后 browser 验证干净才到 3/4。
+
+## 3.7.130
+
+- `AgentLoop` 新增 `fixTask` 标志：`ChatViewModelAgent` 在 `fixBuild != null` 时传入，修复已有网页任务即使当前用户输入只是「继续」也按文件任务处理；命中 `AgentOutput.looksLikeContinueAsk`（新增「要继续修复吗/修改/删/整理」等匹配）时自动续轮，并使用新的 `AgentPrompt.fixContinueHint`，要求模型直接调用工具，不再停在「要继续修复吗？我可以一次性…」。
+- `EditFileTool` 支持按行号替换/删除：`edit(path, fromLine=A, toLine=B, new="")` 删除第 A–B 行（含首尾；new 省略或空 = 删除），给 new 则替换这几行；也支持 `line + toLine`、`fromLine + delete/delete_count`。无需把大段重复原文抄进 `old`，解决 1494 行重复 HTML 因读取分段限制无法清理的问题。
+- `EditTool` / `EditFileTool` 的 `promptLine`、`Browser.localPageHint`、`WebBuild.fixNote` 与 `fixContinueHint` 都改为指导：重复粘贴结构损坏先用 `read` 找起止边界，再 `edit(fromLine, toLine, new="")` 按行删掉重复整段，最后 `browser` 验证到无 `[页面脚本错误]`。
+
+## 3.7.129
+
+- 修复修复已有网页任务中「验证页面（browser）」阶段只要 browser 调用成功就标绿的问题：`ChatViewModelAgent.fixProgressHook` 现在检查最后一次 `edit` 之后最近一次 `browser` 步骤的 `detail/result`，若仍含 `[页面脚本错误]`、`[脚本错误]`、`网页无法打开`、`(empty page)` 则不算验证通过，停留在 2/4（当前步骤为验证页面）；验证通过后再 `edit` 改坏会退回 2/4。
+- `Browser.kt` 的 `BrowserText.localPageHint` 在本地预览（127.0.0.1）出现脚本错误时追加「验证未通过」提示；遇到 `Unexpected token '<'` 且代码里出现脚本内部又有一个 `<!DOCTYPE html>` 或重复 `<script>`/`import` 时，明确指出是文件被重复粘贴/拼接，要求先 `read` 报错行附近并用 `edit` 删除重复整段，不要再往脚本里加 `const` 常量。
+- 修复已有网页的任务 `maxSteps` 收紧为 `minOf(ag.stepLimit, 24)`，避免一直循环到 40 轮仍未修好；`<fix_task>` 提示补充必须验证到无 `[页面脚本错误]` 才算完成。
+
+## 3.7.128
+
+- 修复修网页任务中模型没有调用任何工具、只输出「模型无法生成长工具调用，原因：api。请重试或调整任务后重新发起。」却把 4 阶段进度条标成「计划已完成 · 4 步」的问题：`ChatViewModelAgent` 只有在 `AgentStop.DONE` 且实际完成定位（browser/read）、修改（edit 成功）和验证（browser 再次成功，`fixStageNow >= 3`）时才把计划置为 4/4；本轮没有任何工具步骤就结束时清除计划卡片，不再假完成。
+- `AgentLoop` 新增伪错误回答识别 `looksLikeToolUnavailable`：模型输出「无法生成工具调用 / 原因：api / 工具调用失败」且没有发出 tool 调用时，不当作最终回答，自动追加 `AgentPrompt.toolCallUnavailableHint`（含正确的 `<tool_call>` 示例）纠正重试，最多 2 次；仍不调用则返回 `AgentStop.ERROR` 并提示回复「继续」，不再显示为已完成，也不会改坏文件。
+- 系统提示与 `<fix_task>` 提示补充：工具调用功能始终可用，禁止输出「模型无法生成工具调用 / 原因：api」之类的错误说明。
+
+## 3.7.127
+
+- `ToolCallParser` 增加裸 `edit` 参数 JSON 识别：当模型只输出 `{"path":"x.html","old":"…","new":"…"}`（或 `path` + `line` + `new`）而没有 `tool`/`args` 外壳时，若 JSON 完整闭合且字段满足 edit 形态（有 `new` 且有 `old` 或 `line`），自动作为 `edit` 调用执行；未闭合的截断 JSON 不执行，避免写坏文件。
+- 新增 `WebBuild.detectFix`：修复已有 `.html` 的任务也显示 4 阶段计划与顶部进度条（定位报错 → 修改原文件 → 验证页面 → 收尾汇报），由 `ChatViewModelAgent.fixProgressHook` 根据 browser/read/edit 步骤实时推进；App 维护计划并过滤 `plan` 工具，避免模型覆盖进度；完成后置为 4/4。
+- 修复已有网页任务附 `<fix_task>` 提示，明确 `browser` 报错行 → `read` 附近 → `edit` 原文件（`line=N` 插入）→ `browser` 验证的流程。
+- 说明：普通非网页任务仍只有在模型主动调用 `plan` 时显示计划卡片；新建网页维持 6 阶段进度条。
+
+## 3.7.126
+
+- `edit(path, line=N)` 缺少 `new` 时的报错改为可操作提示：明确 `line` 只是插入位置、必须在同一次调用里给 `new`，并给出 `{"path":"…","line":N,"new":"const …;"}` 示例，说明代码不能写在正文或工具调用之后。
+- 工具调用解析支持“edit(line=N) 后跟 ``` 代码块”的写法：流式生成遇到 `edit` 且缺 `new` 时不立即截断，等后面的代码块闭合，再自动把代码块内容接成 `new` 执行；无代码块时最多多等 1500 字后照常结束。
+- `edit` 接受 `code/insert/body/snippet/value` 作为 `new` 的参数别名；系统提示强调 `line=N` 与 `new` 必须在同一次调用里。
+
+## 3.7.125
+
+- `edit` 找不到 `old` 时给出文件里最接近的 1–2 行（带行号）作为定位提示，并把提示改回 `read` 工具名；明确要求不要改用 `write` 新建 `*_complete.html` / `*_fixed.html`，而是 `read` 报错附近后原样复制整行重试 `edit`，或直接用 `edit(path, line=行号, new="…")` 在报错行前插入缺失代码。
+- 修复已有 HTML 时，`write` 守卫拦截更多变体文件名（`_complete/_completed/_updated/_patched/_repaired/_v2` 等），并可通过用户消息里点名的文件、同名前缀或工作区唯一/最相近的 HTML 定位原文件；拒绝整页重写并提示按浏览器报错行 `read` + `edit`（或 `line=N` 插入）。
+- `edit` 工具说明和系统提示补充 `edit(path, line=N, new="…")` 插入用法，禁止 `edit` 失败后新建成变体文件。
+
+## 3.7.124
+
+- 修复生成视频/生图时 `:imagegen` 子进程退出引发的主进程崩溃 `IllegalStateException: Already resumed, but proposed with update Failure(...)`：`RemoteVideoGen` / `RemoteImageGen` 的 `RESULT`、`linkToDeath`、`onServiceDisconnected`、`onBindingDied` 与发送失败可能并发到达，改用 `AtomicBoolean` 保证只结算一次并用 `tryResume/completeResume` 安全收尾；退出时通过 `ActivityManager.getHistoricalProcessExitReasons` 给出真实原因（系统内存不足 / 信号 N / 原生崩溃 / ANR）。
+- 修复 MiniMax H3 在 16GB 内存机型上加载到 0% 后被系统杀掉、提示内存不足：`H3VideoEngine.memoryBlockReason` 按模型 17.53 GB + 3GB 余量预检总内存；`RepositoryVideoGenBackend.runnableModels` 在 16GB 机型跳过 H3（聊天自动改用 Wan 2.2 Turbo 5B），AI 视频页点击 H3 生成时直接提示原因；`H3VideoEngine.generate` 同步兜底。
+- 聊天 `generate_video` 失败后切回聊天模型前等待 600ms，让 `:imagegen` 释放内存后再加载，避免误报「内存不足」。
+
+## 3.7.123
+
+- 智能体新建网页/HTML 时固定拆成 6 个阶段（页面骨架 → 主体结构 → 主要物件 → 细节配饰 → 灯光动效 → 自检修复）：计划卡片增加总进度条与「当前制作：阶段名」，每阶段代码真实写入目标 `.html`（文件指纹变化）才推进进度，失败停在失败阶段不虚报；各阶段用 `edit(path, old="// __IRIDIS_NEXT_PART__", new="…")` 增量插入，避免整页覆盖。
+- 修复网页任务把整页源码贴在聊天正文：`repairEscapedText` 还原整篇字面 `\n`；`ToolCallParser.partialCall` 流式识别/隐藏裸 Python 风格 `write(...)` 调用；截断的写入保存完整行并自动 `append` 续写；模型停在「下一步计划 / 要继续推进吗」时自动续轮（最多 8 次）直到完整 `.html` 落盘。
+- 修复 MiniMax H3 生成报 `dlopen failed: library "libc++_shared.so" not found`：`libiris_h3.so` 以 `-static-libstdc++` 重新编译，NEEDED 仅 liblog/libdl/libm/libc，JNI 导出完整。
+- 修复已有 HTML 报脚本错误时因 `read` 5 段限制而另建 `rainy_convenience_store_fixed.html` 整页重写：5 段之后仍允许带 `offset` 且 `limit<=40` 的报错定位读取（最多 12 次）；`read` 拒绝提示、系统提示和 `write` 守卫都明确要求 `browser` 拿报错行 → `read` 附近 30 行 → `edit` 原文件，修复已有页面时禁止新建 `*_fixed.html` / `*_new.html`。
+- 聊天中新增 `generate_video` 工具（与 `generate_image` 同一套流程）：用户明确要求生成视频（如「生成一段 3 秒的小鸟游六花跳舞视频」）时，聊天模型写完整视频描述 → 短暂卸载聊天模型 → 释放生图 NPU → `:imagegen` 进程用已下载的 MiniMax H3（带声音）或 Wan 2.2 生成 MP4 → 保存到工作区 `videos/VID_*.mp4` → 切回聊天模型；步骤卡实时显示「模型名 生成中 x/y」并内嵌循环播放预览，系统提示与能力说明同步加入视频生成，禁止回答「无法生成视频」或只给关键词。
+
+## 3.7.122
+
+- AI 视频页 MiniMax H3（带声音）接入应用内直接生成（骁龙 HTP v75+；832×480 3.0 秒档需 v79+ 的 8 Elite）：内置 Nightmare `libdit_engine.so`（ABI 111）与 6 个 Hexagon 骨骼（v69–v85），`dit.gguf`/`vae.gguf`/`audio_vae.safetensors`/`clipproj.safetensors`（经 `NM_H3_CLIPPROJ`）在骁龙 NPU 上运行、Qwen3-VL-4B 文本编码器在 CPU；4 步蒸馏、CFG 1.0、euler，与 Nightmare H3Node 一致。
+- H3 帧数按 17k+5 网格并受 8,800 token 上限约束：832×480 可选 0.9/1.6/2.3/3.0 秒（22/39/56/73 帧），384×384 可到 5.2 秒（124 帧）；默认 832×480 3.0 秒 73 帧。支持可选首帧图片（I2VA）、自动 H3 六段式提示词包装、进度回调与取消。
+- 视频帧走 `Mp4Writer` 编码，H3 音频 VAE 输出的 NMA1 float PCM 经系统 AAC-LC 编码后由 `AudioMuxPcm` 合入 MP4；音轨合成失败时保留静音视频。
+- 页面更新：H3 卡片与说明改为「可直接生成」，增加许可提示与 384×384 方屏选项，H3 隐藏 CPU 兼容模式；Neodragon 仍为仅下载。
+
+## 3.7.121
+
+- 已有 `.html/.htm/.js/.mjs/.cjs/.css` 文件禁止用 `write` 整页覆盖（`append=true` 追加不受影响）：直接拒绝并提示先 `read` 报错行上下文，再用 `edit(path, old, new)` 只改报错的那一段，避免小模型整页重写截断导致黑屏。
+- `edit` 工具增强参数校验：兼容 `old_string/new_string/old_text/new_text/name` 等别名，缺参数时报错列出收到的参数和正确示例；`edit` 的参数/原文匹配失败可重试 5 次，不再两次就停用 `edit` 把模型逼去整页覆盖。
+- 模型下载提速：大文件（≥256MB）自动选源改为真实下载 256KB 吞吐测速，源返回 5xx 立即换源；≥512MB 文件用 8 路并行分块下载，AI 视频模型下载速度约提升 2 倍。
+
+## 3.7.120
+
+- AI 视频页支持在 IRIDIS 内直接生成 MP4：Wan 2.2 Turbo 5B（文生视频 / 可选首帧）与 Wan 2.2 14B（I2V，必须选首帧图片）下载完整后，通过包内 `libstable-diffusion.so` 视频 C API 生成（4 步蒸馏、骁龙 NPU 优先，失败自动回退 CPU）；支持时长/分辨率、首帧图、反向提示词、种子、CPU 兼容模式、进度与取消，生成在 `:imagegen` 进程隔离运行并以前台服务保活。
+- MiniMax H3 与 Neodragon 仍仅提供模型下载（需要 Nightmare 的专用 dit/QNN 引擎，IRIDIS 未接入），页面已明确标注。
+
+## 3.7.119
+
+- 修复本地智能体预览 Three.js 页面黑屏：本地预览服务注入 three / three/addons/ 的 import map，CDN 地址改写为内置 Three.js r170，WebView 拦截 `https://iridis.local/three/…` 返回内置模块，`import ... from 'three'` 可直接运行。
+- 删除此前的 LTX-Video 2B 视频模型、LtxNpu 推理代码、qnnlibs_ltx 运行库（约 30MB）和模型导入入口。
+- AI 视频页改为直接提供 Nightmare 的 4 个骁龙 NPU 视频模型下载源：Wan 2.2 Turbo 5B（6.71GB）、MiniMax H3 带声音（17.53GB）、Neodragon NPU（8.60GB）、Wan 2.2 14B I2V（20.81GB），支持断点续传、HF 国内镜像换源、删除与公共目录显示；保留本地生图模型的关键帧动画。
+- 四个 Nightmare 模型源在 IRIDIS 中仅供下载，推理需要 Nightmare 的 dit/QNN 引擎，IRIDIS 暂未接入。
+
 ## 3.7.55（合并原作者 3.7.1 更新）
 
 - 同步原作者 3.7.1 的更新内容（3.6.5–3.7.1）：智能体工具拆分成 list / read / write / edit / tidy / web 等并兼容旧工具名、工作区文件清单与先看再答、第三版 config / backup 目录布局、计算器默认关闭、今日新闻按时间过滤并带日期、长网址显示为短链接。

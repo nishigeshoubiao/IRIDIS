@@ -6,10 +6,27 @@ package com.iris.localai.ui.chat
  */
 object TurnAgent {
     const val PHONE = "phone"
+    const val IMAGE = "generate_image"
+    const val VIDEO = "generate_video"
 
     /** 对话模式下这一轮临时用的工具；null = 不临时开（智能体模式已开、不是手机指令、phone 工具被关、带了附件或引用）。 */
     fun oneShotTools(agentOn: Boolean, phoneCommand: Boolean, phoneEnabled: Boolean, hasAttachOrRefs: Boolean): Set<String>? =
-        if (!agentOn && phoneCommand && phoneEnabled && !hasAttachOrRefs) setOf(PHONE) else null
+        oneShotTools(agentOn, phoneCommand, phoneEnabled, imageCommand = false, imageEnabled = false, hasAttachOrRefs = hasAttachOrRefs)
+
+    /** 3.7.90：手机指令和「画一张… / 生成图片…」在对话模式下各自临时只带对应的工具走一轮智能体。 */
+    fun oneShotTools(
+        agentOn: Boolean, phoneCommand: Boolean, phoneEnabled: Boolean,
+        imageCommand: Boolean, imageEnabled: Boolean, hasAttachOrRefs: Boolean,
+        videoCommand: Boolean = false, videoEnabled: Boolean = false,
+    ): Set<String>? {
+        if (agentOn || hasAttachOrRefs) return null
+        val set = buildSet {
+            if (phoneCommand && phoneEnabled) add(PHONE)
+            if (imageCommand && imageEnabled) add(IMAGE)
+            if (videoCommand && videoEnabled) add(VIDEO)
+        }
+        return set.takeIf { it.isNotEmpty() }
+    }
 
     /** 这一轮走智能体：智能体模式开着、操作手机的屏幕任务、或临时工具。 */
     fun viaAgent(agentOn: Boolean, oneShot: Set<String>?): Boolean = agentOn || !oneShot.isNullOrEmpty()

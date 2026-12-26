@@ -123,6 +123,7 @@ fun AppSettings.sanitized(): AppSettings {
         targetTps = targetTps.coerceIn(0, 60),
         thermalLimitC = ThermalGovernor.sanitize(thermalLimitC),
         thermalCutoffC = ThermalCutoff.sanitize(thermalCutoffC),
+        thermalPauseC = ThermalGovernor.sanitizePause(thermalPauseC),
         liteRtBackend = liteRtBackend.coerceIn(0, 2),
         mnnBackend = mnnBackend.coerceIn(0, 1),
         idleUnloadMinutes = idleUnloadMinutes.coerceIn(0, 240),
@@ -207,5 +208,12 @@ fun AppSettings.migrated(): AppSettings {
     }
     // 3.4.6：「液态玻璃」风格已移除，选过它的用户换成柔光。
     if (s.uiStyle == IrisStyle.REMOVED_LIQUID) s = s.copy(uiStyle = IrisStyle.SOFT.id)
+    // 3.7.83：旧默认暂停温度 45°C 在充电/高温时会把整条回复冻住几十分钟；迁移一次到「无限制」。
+    if (!s.thermalPauseOff383) {
+        s = s.copy(
+            thermalPauseC = if (s.thermalPauseC == 45) 0 else s.thermalPauseC,
+            thermalPauseOff383 = true,
+        )
+    }
     return s
 }

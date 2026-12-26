@@ -847,6 +847,8 @@
     <string name="agent_8ef0f6">展开计划</string>
     <string name="agent_bb6f66">计划已完成 · %1$s 步</string>
     <string name="agent_678b16">计划 %1$s/%2$s</string>
+    <string name="agent_current_step">当前制作：%1$s</string>
+    <string name="web_build_stage">网页 %1$s/%2$s · %3$s · </string>
     <string name="agent_ed1da1">清除计划</string>
     <string name="agent_edb1e1">智能体使用的内置浏览器；可在这里查看或手动登录</string>
     <string name="agent_fc83b5">智能体使用这个浏览器，登录信息只存在 IRIDIS 里。需要登录的网站可先在这里登录。</string>
@@ -1800,8 +1802,8 @@
     <string name="mm245_copying">正在复制视觉投影文件…</string>
     <string name="mm245_attach_failed">挂载失败：%1$s</string>
     <string name="mm245_incomplete">%1$s 没有完整复制，请重试</string>
-    <string name="agent245_cut_saved">已写入前 %1$d 行（回复达到长度上限被截断，等待续写）</string>
-    <string name="agent245_cut_nothing">回复达到长度上限，内容不完整，未写入</string>
+    <string name="agent245_cut_saved">已写入前 %1$d 行（智能体单轮 8192 token 上限，剩余自动续写）</string>
+    <string name="agent245_cut_nothing">智能体单轮 8192 token 上限，这次内容不完整未写入（将自动续写）</string>
     <string name="ask245_pill">待确认：%1$s</string>
     <string name="ask245_reopen">展开确认</string>
     <string name="vg245_title">识图（mmproj）</string>
@@ -3038,4 +3040,23 @@
     <string name="v3755_genui_source">源码</string>
     <string name="v3755_genui_copy">复制</string>
     <string name="v3755_genui_copied">已复制</string>
+    <string name="b376_pause_temp">暂停温度</string>
+    <string name="b376_pause_off">%1$s · 到设定温度暂停生成，降温后自动接着生成</string>
+    <string name="b376_pause_on">%1$s · 到 %2$d°C 暂停生成，降 %3$d°C 后自动接着生成</string>
+    <string name="b376_pause_paused">%1$s · 已在 %2$d°C 暂停，降到 %3$d°C 后自动继续</string>
+    <string name="b376_paused_overlay">⏸ 温控暂停中，降温后自动继续</string>
+    <string name="b3781_mobi_heat_hint">MobiInfer 当前开着「智能体」或「思考」，会多次长推理、明显更热；想和官方 App 一样低温，请切回「对话」并关闭「思考」</string>
+    <string name="b389_mobi_purpose">Qwen4-35B-A3B 的 Hexagon NPU 专用 Q2_K 分块包，带 DFlash2 加速和视觉投影</string>
+    <string name="b389_mobi_files">主模型 + 40 层专家分块 + DFlash2 草稿 + 视觉投影</string>
+    <string name="b389_sleep_button">息屏</string>
+    <string name="b389_sleep_running">运行中 · 点击屏幕亮屏</string>
+    <string name="v393_mmproj_invalid">视觉投影文件不完整，请重新下载</string>
+    <string name="ig311_mode">生成方式</string>
+    <string name="ig311_t2i">文生图</string>
+    <string name="ig311_i2i">以图生图</string>
+    <string name="ig311_pick_ref">选择参考图</string>
+    <string name="ig311_change_ref">更换参考图</string>
+    <string name="ig311_i2i_need">请先选择一张参考图</string>
+    <string name="ig311_i2i_unsupported">当前模型暂不支持以图生图（需 MOSS-Image NPU）</string>
+    <string name="ig311_i2i_hint">使用参考图重绘，重绘强度越低越接近原图</string>
 </resources>

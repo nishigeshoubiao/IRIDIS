@@ -14,8 +14,12 @@ data class SdFiles(
     val diffusion: String, val llm: String, val vae: String,
     /** 单文件模型（SD1.x/SDXL 等）与 CLIP / T5 编码器，空串 = 不用。 */
     val model: String = "", val clipL: String = "", val clipG: String = "", val t5: String = "",
+    /** 3.7.97：外部 tokenizer.json（MOSS-Image / Qwen3.5 9B 需要；空串 = 用 sd.cpp 内置词表）。 */
+    val tokenizer: String = "",
+    /** 文本编码器在 CPU 计算时也会完整驻留内存（MOSS-Image 9B ≈ 5.7 GB），计入内存预估。 */
+    val llmResident: Boolean = false,
 ) {
-    fun paths(): List<String> = listOf(diffusion, llm, vae, model, clipL, clipG, t5).filter { it.isNotEmpty() }
+    fun paths(): List<String> = listOf(diffusion, llm, vae, model, clipL, clipG, t5, tokenizer).filter { it.isNotEmpty() }
     val extended: Boolean get() = model.isNotEmpty() || clipL.isNotEmpty() || clipG.isNotEmpty() || t5.isNotEmpty()
 }
 
@@ -40,6 +44,8 @@ object SdRules {
      */
     const val HTP = "diffusion=HTP0,te=HTP0,vae=HTP0"
     const val HTP_LOWMEM = "$HTP|te=disk"
+    /** MOSS-Image on Hexagon HTP via MobiInfer's libimagegen: DiT + VAE on HTP0, Qwen3.5-9B TE on CPU. */
+    const val MOSS_HTP = "diffusion=HTP0,te=cpu,vae=HTP0"
     const val HTP_LOWMEM_BELOW_MB = 15L * 1024
     fun htpBackend(totalMb: Long): String = if (totalMb < HTP_LOWMEM_BELOW_MB) HTP_LOWMEM else HTP
     /** left behind when the app died during an NPU run (the next run asks before trying again). */
@@ -78,6 +84,13 @@ object SdRules {
     /** NPU — every resident weight (the encoder too unless te=disk) plus compute buffers. */
     fun neededMbHtp(diffusionBytes: Long, teBytes: Long, vaeBytes: Long, teOnDisk: Boolean, width: Int, height: Int): Long =
         neededMb(true, diffusionBytes + (if (teOnDisk) 0L else teBytes.coerceAtLeast(0)), vaeBytes, width, height)
+
+    /**
+     * MOSS-Image NPU (libimagegen): the official app checks the sum of the model files plus 512 MB
+     * reserve; the 9B text encoder is released after each prompt, and DiT/VAE live on the DSP, so
+     * the GPU compute-buffer estimate does not apply.
+     */
+    fun mossNpuNeededMb(footprintBytes: Long): Long = footprintBytes.coerceAtLeast(0) / MB + 512L
 
     /** a generation stopped by the memory check (the page offers 「仍然生成」). */
     class LowMemory(message: String) : IllegalStateException(message)
@@ -160,6 +173,11 @@ class SdCppEngine(
     /** User asked to try the GPU again (「重试 GPU」): forget the crash and the CPU choice. */
     fun clearGpuCrash() { marker.delete(); htpMarker.delete(); File(stateDir, SdRules.PREFER_CPU_MARKER).delete() }
 
+    /** 3.7.102: a result image newer than the marker means the last NPU run finished; clear a stale warning. */
+    fun clearStaleHtpCrash(lastResultMs: Long) {
+        if (lastResultMs > 0 && htpMarker.isFile && htpMarker.lastModified() <= lastResultMs) htpMarker.delete()
+    }
+
     /** 「改用 CPU」 / back to the GPU on the 生图 page. */
     fun setPreferCpu(on: Boolean) {
         val f = File(stateDir, SdRules.PREFER_CPU_MARKER)
@@ -173,40 +191,60 @@ class SdCppEngine(
     val usesCpu: Boolean get() = SdRules.backends(gpuCrashedBefore, preferCpu()).first() == SdRules.CPU
 
     override suspend fun generate(req: ImageRequest, model: ImageModel, onProgress: (step: Int, total: Int) -> Unit): Result<ByteArray> {
-        if (!(if (model.sdq) SdqNative.loaded else SdNative.loaded)) return Result.failure(IllegalStateException(I18n.s(R.string.imagegen_sd240_nolib)))
-        if (model.sdq && htpCrashedBefore) return Result.failure(IllegalStateException(SDQ_CRASHED))
-        if (req.initImagePath != null) return Result.failure(IllegalStateException(I18n.s(R.string.imagegen_sd240_noimg2img)))
+        val npu = model.mossNpu && MossNpuNative.ready
+        val ready = when { model.sdq -> SdqNative.loaded; npu -> true; else -> SdNative.loaded }
+        if (!ready) return Result.failure(IllegalStateException(I18n.s(R.string.imagegen_sd240_nolib)))
+        if ((model.sdq || npu) && htpCrashedBefore) return Result.failure(IllegalStateException(SDQ_CRASHED))
+        // 3.7.110: img2img is implemented on the MOSS-Image Hexagon NPU path (init_image + strength
+        // through libimagegen -> sdcpp-hexagon). Other engines still lack an init-image entry.
+        if (req.initImagePath != null && !npu) return Result.failure(IllegalStateException(I18n.s(R.string.imagegen_sd240_noimg2img)))
         val files = model.sdFiles ?: return Result.failure(IllegalStateException("no sd.cpp files for ${model.id}"))
         val root = rootOf(model) ?: return Result.failure(IllegalStateException(I18n.s(R.string.imagegen_28f942)))
         // 低内存模式：VAE 也放 CPU（mmap），生成完立即释放。
-        val order = if (model.sdq) listOf(SdRules.htpBackend(totalMb())) else SdRules.backends(gpuCrashedBefore, preferCpu()).map { ImageLowMem.backend(it, req.lowMem) }
-        // check free RAM before starting (a GPU run that does not fit froze the phone / got killed).
-        run {
-            val first = order.first()
-            val gpu = first == SdRules.GPU || first == ImageLowMem.GPU || model.sdq
-            val size = SdRules.sizeUnder(root)
-            val need = if (model.sdq) SdRules.neededMbHtp(size(files.diffusion) + size(files.model), size(files.llm),
-                size(files.vae), first == SdRules.HTP_LOWMEM, req.width, req.height)
-            else SdRules.neededMb(gpu, SdRules.gpuWeightBytes(files, req.lowMem, size), 0L, req.width, req.height)
-            val loadedHere = handle != 0L && loadedKey?.startsWith("$first|") == true
-            // 「仍然生成」 skips the check once (MemAvailable leaves out apps Android can still kill).
-            val force = forceOnce.also { forceOnce = false }
-            if (!loadedHere && !force) {
-                val problem = if (model.sdq) SdRules.memoryProblemHtp(availMb(), need, model.name,
-                    SdRules.gpuWeightBytes(files, false, size) / (1024L * 1024L))
-                else SdRules.memoryProblem(availMb(), need, gpu, req.width, req.height)
-                problem?.let { return Result.failure(SdRules.LowMemory(it)) }
-            }
+        val order = when {
+            model.sdq -> listOf(SdRules.htpBackend(totalMb()))
+            npu -> listOf(SdRules.MOSS_HTP)
+            else -> SdRules.backends(gpuCrashedBefore, preferCpu()).map { ImageLowMem.backend(it, req.lowMem) }
         }
+        // check free RAM before starting (a GPU run that does not fit froze the phone / got killed).
+        val first = order.first()
+        val gpu = first == SdRules.GPU || first == ImageLowMem.GPU || model.sdq
+        val size = SdRules.sizeUnder(root)
+        val need = when {
+            model.sdq -> SdRules.neededMbHtp(size(files.diffusion) + size(files.model), size(files.llm),
+                size(files.vae), first == SdRules.HTP_LOWMEM, req.width, req.height)
+            npu -> SdRules.mossNpuNeededMb(files.paths().sumOf { size(it).coerceAtLeast(0) })
+            else -> SdRules.neededMb(gpu, SdRules.gpuWeightBytes(files, req.lowMem, size) +
+                (if (files.llmResident) size(files.llm) else 0L), 0L, req.width, req.height)
+        }
+        val targetKey = "$first|${files.paths().joinToString("|")}"
         return try {
             synchronized(lock) {
                 cancelled = false // 3.3.4：取到锁后才复位，避免排队中的新请求把正在跑的上一次的取消冲掉。
-                val want = if (model.sdq) SdApi.Qualcomm else SdApi.Upstream
+                val want = when {
+                    model.sdq -> SdApi.Qualcomm
+                    npu -> MossNpuApi
+                    else -> SdApi.Upstream
+                }
                 if (want !== api) { freeLocked(); api = want }
+                // 3.7.99：换生图模型（如 MOSS → Z-Image）时先释放上一个模型，再测可用内存；
+                // 以前旧模型还占着内存就做预检，会误报「内存不够」。
+                if (handle != 0L && loadedKey != targetKey) freeLocked()
+                val loadedHere = handle != 0L && loadedKey == targetKey
+                // 「仍然生成」 skips the check once (MemAvailable leaves out apps Android can still kill).
+                val force = forceOnce.also { forceOnce = false }
+                if (!loadedHere && !force) {
+                    val problem = if (model.sdq || npu) SdRules.memoryProblemHtp(availMb(), need, model.name,
+                        SdRules.gpuWeightBytes(files, false, size) / (1024L * 1024L))
+                    else SdRules.memoryProblem(availMb(), need, gpu, req.width, req.height)
+                    if (problem != null) return Result.failure(SdRules.LowMemory(problem))
+                }
+                if (model.sdq) SdqNative.restoreAdspPath()
+                if (npu) MossNpuNative.restoreAdspPath()
                 var lastErr: String? = null
                 for (backend in order) {
                     val gpu = backend == SdRules.GPU || backend == ImageLowMem.GPU
-                    val htp = model.sdq
+                    val htp = model.sdq || npu
                     val mark = if (htp) htpMarker else marker
                     if (gpu || htp) runCatching { stateDir.mkdirs(); mark.writeText(System.currentTimeMillis().toString()) }
                     try {
@@ -218,23 +256,31 @@ class SdCppEngine(
                         if (cancelled) throw CancellationException()
                         running = h
                         val preview = PreviewHub.wanted && api.supportsLoraPreview
-                        val rgb = if (api.supportsLoraPreview && (preview || req.loras.isNotEmpty())) {
-                            api.generate2(h, req.prompt, req.effectiveNegative, req.width, req.height, req.steps, req.cfg, req.seed,
-                                req.loras.filter { File(it.path).isFile }, preview,
-                                SdNative.Listener2({ s, n -> onProgress(s, n) }, { w, hh, b -> PreviewHub.emit(LatentPreview.fromRgb(b, w, hh)) }))
-                        } else api.generate(h, req.prompt, req.effectiveNegative, req.width, req.height, req.steps, req.cfg, req.seed, SdNative.Progress { s, n ->
-                            onProgress(s, n)
-                        })
+                        val outPng: ByteArray? = if (npu) {
+                            // libimagegen already returns a PNG file; avoid RGB conversion + PNG re-encode.
+                            MossNpuNative.generatePng(req.prompt, req.effectiveNegative, req.width, req.height, req.steps, req.cfg, req.seed,
+                                SdNative.Progress { s, n -> onProgress(s, n) },
+                                initImagePath = req.initImagePath, strength = req.strength)
+                        } else {
+                            val rgb = if (api.supportsLoraPreview && (preview || req.loras.isNotEmpty())) {
+                                api.generate2(h, req.prompt, req.effectiveNegative, req.width, req.height, req.steps, req.cfg, req.seed,
+                                    req.loras.filter { File(it.path).isFile }, preview,
+                                    SdNative.Listener2({ s, n -> onProgress(s, n) }, { w, hh, b -> PreviewHub.emit(LatentPreview.fromRgb(b, w, hh)) }))
+                            } else api.generate(h, req.prompt, req.effectiveNegative, req.width, req.height, req.steps, req.cfg, req.seed, SdNative.Progress { s, n ->
+                                onProgress(s, n)
+                            })
+                            rgb?.let { png(it, req.width, req.height) }
+                        }
                         running = 0L
                         if (cancelled) throw CancellationException()
-                        if (rgb == null) {
+                        if (outPng == null) {
                             lastErr = api.lastError().ifBlank { "generate failed ($backend)" }
                             Log.w(TAG, "generate on $backend failed: $lastErr")
                             freeLocked()
                             continue
                         }
                         if (req.lowMem) freeLocked()
-                        return Result.success(png(rgb, req.width, req.height))
+                        return Result.success(outPng)
                     } finally {
                         running = 0L
                         if (gpu || htp) mark.delete()
@@ -254,7 +300,9 @@ class SdCppEngine(
         if (handle != 0L && loadedKey == key) return handle
         freeLocked()
         fun p(rel: String) = if (rel.isEmpty()) "" else File(root, rel).path
-        val h = if (f.extended) api.loadEx(p(f.model), p(f.clipL), p(f.clipG), p(f.t5), p(f.diffusion), p(f.llm), p(f.vae), backend, sdThreads, true)
+        val h = if (f.tokenizer.isNotEmpty() && api.supportsTokenizer)
+            api.loadEx2(p(f.model), p(f.clipL), p(f.clipG), p(f.t5), p(f.diffusion), p(f.llm), p(f.vae), p(f.tokenizer), backend, sdThreads, true)
+            else if (f.extended) api.loadEx(p(f.model), p(f.clipL), p(f.clipG), p(f.t5), p(f.diffusion), p(f.llm), p(f.vae), backend, sdThreads, true)
             else api.load(p(f.diffusion), p(f.llm), p(f.vae), backend, sdThreads, true)
         if (h == 0L) return null
         handle = h; loadedKey = key

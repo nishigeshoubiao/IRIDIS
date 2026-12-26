@@ -3037,4 +3037,23 @@
     <string name="v3755_genui_source">Source</string>
     <string name="v3755_genui_copy">Copy</string>
     <string name="v3755_genui_copied">Copied</string>
+    <string name="b376_pause_temp">Pause temp</string>
+    <string name="b376_pause_off">%1$s · pauses generation at the set temperature, resumes after cooling</string>
+    <string name="b376_pause_on">%1$s · pauses at %2$d°C, resumes after cooling to %3$d°C</string>
+    <string name="b376_pause_paused">%1$s · paused at %2$d°C, resumes at %3$d°C</string>
+    <string name="b376_paused_overlay">⏸ Paused for cooling, resumes automatically</string>
+    <string name="b3781_mobi_heat_hint">MobiInfer is in Agent mode or has thinking on: repeated long reasoning runs much hotter. For official-app-like low temperatures, switch to Chat and turn thinking off.</string>
+    <string name="b389_mobi_purpose">Hexagon NPU Q2_K bundle for Qwen4-35B-A3B with DFlash2 and a vision projector</string>
+    <string name="b389_mobi_files">Main model + 40 expert layers + DFlash2 draft + vision projector</string>
+    <string name="b389_sleep_button">Sleep</string>
+    <string name="b389_sleep_running">Running · tap screen to wake</string>
+    <string name="v393_mmproj_invalid">Vision projector file is incomplete — download again</string>
+    <string name="ig311_mode">Mode</string>
+    <string name="ig311_t2i">Text to image</string>
+    <string name="ig311_i2i">Image to image</string>
+    <string name="ig311_pick_ref">Choose reference</string>
+    <string name="ig311_change_ref">Change reference</string>
+    <string name="ig311_i2i_need">Choose a reference image first</string>
+    <string name="ig311_i2i_unsupported">This model does not support image-to-image (MOSS-Image NPU required)</string>
+    <string name="ig311_i2i_hint">Repaints the reference image; lower strength stays closer to the original</string>
 </resources>

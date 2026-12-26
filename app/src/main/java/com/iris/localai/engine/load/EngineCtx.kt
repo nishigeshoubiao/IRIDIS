@@ -29,7 +29,7 @@ object EngineCtx {
         format == ModelFormat.MNN -> requested.coerceIn(MNN_MIN, MNN_MAX)
         format == ModelFormat.GGUF && backend == Backend.NPU -> requested.coerceIn(GENIEX_GGUF_MIN, GENIEX_GGUF_MAX)
         format == ModelFormat.EDGE0 -> maxOf(requested, EDGE0_MIN)
-        format == ModelFormat.MOBI -> requested.coerceIn(1024, 16_384)
+        format == ModelFormat.MOBI -> requested.coerceIn(2_048, 262_144)
         else -> requested
     }
 

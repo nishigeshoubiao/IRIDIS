@@ -213,9 +213,17 @@ object ContextChoices {
         val cap = if (train > 0) train else ALL.last()
         val list = (ALL.filter { it <= cap } + current).filter { it > 0 }.distinct().sorted()
         if (list.size <= 5) return list
-        val i = list.indexOf(current)
-        val start = (i - 2).coerceIn(0, list.size - 5)
-        return list.subList(start, start + 5)
+        // 3.7.88：固定保留最低档（2k）和最高档（cap），中间显示当前值附近 3 档。
+        // 这样从 256k 切到 32k 后还能一眼点回 256k，不会困在某个区间里来回挪。
+        val i = list.indexOf(current).coerceAtLeast(0)
+        val picked = sortedSetOf(list.first(), list.last(), list[i])
+        var d = 1
+        while (picked.size < 5 && d < list.size) {
+            if (i - d >= 0) picked += list[i - d]
+            if (picked.size < 5 && i + d < list.size) picked += list[i + d]
+            d++
+        }
+        return picked.toList()
     }
 }
 

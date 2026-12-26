@@ -126,6 +126,13 @@ sealed interface GenEvent {
 
 class EngineException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/** 3.7.113：MobiInfer 独立进程死亡时的统一标记（用于主进程自动重载模型）。 */
+object MobiProcessExit {
+    const val PREFIX = "MobiInfer 进程已退出"
+    const val MESSAGE = "$PREFIX，正在自动重新加载模型…"
+    fun isExit(error: String?): Boolean = error?.contains(PREFIX) == true
+}
+
 /** One loaded model. Implementations serialise their own native work. */
 interface InferenceEngine {
     /** Throws [EngineException] with a user-facing message on failure. */
@@ -134,8 +141,14 @@ interface InferenceEngine {
     /** Streams text deltas, always terminated by exactly one [GenEvent.Done]. Cancelling collection stops generation. */
     fun generate(history: List<PromptMessage>, params: SamplingConfig): Flow<GenEvent>
 
+    /** true if this engine's separate backend process died and needs a reload (MobiInfer). */
+    val backendProcessDied: Boolean get() = false
+
     /** Thread-safe, non-blocking request to stop the running generation. */
     fun cancel()
+
+    /** 3.7.118: after a generation stall (no token for too long), aggressively reset the backend so the next load starts clean. */
+    suspend fun recycleAfterStall() { cancel() }
 
     /** how a tier change made while this engine generates reaches it. */
     fun liveApplyMode(): LiveApply = LiveApply.RELOAD

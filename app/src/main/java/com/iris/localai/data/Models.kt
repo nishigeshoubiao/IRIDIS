@@ -199,7 +199,7 @@ data class LocalModel(
         ModelFormat.MNN -> ModelNames.displayMnn(fileName)
         ModelFormat.QAIRT -> QairtBundle.displayName(fileName)
         ModelFormat.EDGE0 -> if (fileName.startsWith("Edge0-35B", ignoreCase = true)) "Edge0-35B" else fileName
-        ModelFormat.MOBI -> "Qwen4-35B-A3B (MobiInfer NPU)"
+        ModelFormat.MOBI -> com.iris.localai.engine.mobi.MobiBundle.displayName(fileName)
         ModelFormat.REMOTE -> fileName.substringAfter('/')
         else -> ModelNames.display(fileName)
     }
@@ -433,6 +433,14 @@ data class AppSettings(
     val ttsEngine: String = "local",
     /** 性能 ›「终止温度」°C (0 = off, 40–60): stop everything and unload all models. */
     val thermalCutoffC: Int = 0,
+    /**
+     * 3.7.77 性能 ›「暂停温度」°C (0 = off, 35–55): at/above this battery temperature generation pauses
+     * between tokens (KV/context kept), and continues from where it stopped once cooled by 2°C.
+     * 3.7.83: 默认改为 0（关闭）。45°C 在充电时几乎一直触发，会把一次 4 分钟的回复冻成 47 分钟。
+     */
+    val thermalPauseC: Int = 0,
+    /** 3.7.83：旧默认暂停温度 45°C 一次性迁到 0（用户之后仍可在设置里手动开启）。 */
+    val thermalPauseOff383: Boolean = false,
 
     // ---- 2.1.7 ----
     /** 「默认模型」: file name loaded by tapping the chat logo (and by auto-load); "" = 上次使用的模型. */

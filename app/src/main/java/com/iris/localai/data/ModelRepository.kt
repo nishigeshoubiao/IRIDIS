@@ -388,11 +388,14 @@ class ModelRepository(private val context: Context) {
         }
         val picked = sanitizeFileName(raw ?: uri.lastPathSegment?.substringAfterLast('/') ?: "mmproj.gguf")
         if (!GgufFolder.isGguf(picked)) throw IOException("请选择 .gguf 格式的 mmproj 文件")
-        val dir = File(model.path).parentFile ?: modelsDir
-        val flat = location().listDirs.any { runCatching { it.canonicalPath == dir.canonicalPath }.getOrDefault(false) }
-        val name = mmprojTargetName(File(model.path).name, picked, flat)
+        val isMobi = model.format == ModelFormat.MOBI
+        val bundleDir = File(model.path)
+        val dir = if (isMobi) (MobiBundle.mainFile(bundleDir)?.parentFile ?: bundleDir) else File(model.path).parentFile ?: modelsDir
+        val flat = if (isMobi) false else location().listDirs.any { runCatching { it.canonicalPath == dir.canonicalPath }.getOrDefault(false) }
+        val name = if (isMobi) picked else mmprojTargetName(File(model.path).name, picked, flat)
+        val stored = if (isMobi && runCatching { dir.canonicalPath != bundleDir.canonicalPath }.getOrDefault(false)) "${dir.name}/$name" else name
         val target = File(dir, name)
-        if (target.isFile && (srcSize < 0 || target.length() == srcSize)) return@withContext name
+        if (target.isFile && (srcSize < 0 || target.length() == srcSize)) return@withContext stored
         val part = File(dir, name + PART_SUFFIX)
         if (!activeParts.add(part.name)) throw IOException(I18n.s(R.string.data_0ba8e0, name))
         try {
@@ -404,7 +407,7 @@ class ModelRepository(private val context: Context) {
             if (target.exists()) target.delete()
             if (!part.renameTo(target)) throw IOException(I18n.s(R.string.data_04dd9d))
         } catch (t: Throwable) { part.delete(); throw t } finally { activeParts.remove(part.name) }
-        name
+        stored
     }
 
     /**

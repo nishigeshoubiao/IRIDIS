@@ -17,7 +17,16 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import android.widget.VideoView
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import com.iris.localai.IrisApp
+import com.iris.localai.ui.markdown.ImageRefs
+import java.io.File
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -162,7 +171,9 @@ private fun StepFoldRow(text: String, expanded: Boolean, onClick: () -> Unit) {
 @Composable
 fun AgentStepCard(step: AgentStep, streaming: Boolean) {
     val c = Iris.colors
-    var open by rememberSaveable(step.id) { mutableStateOf(false) }
+    // 3.7.105: 正在写代码（write_file / edit_file）时默认展开卡片，直接看到写入的代码；历史消息仍默认折叠。
+    val codeTool = step.tool == "write_file" || step.tool == "write" || step.tool == "edit_file" || step.tool == "edit"
+    var open by rememberSaveable(step.id) { mutableStateOf(streaming && codeTool) }
     val turn by animateFloatAsState(if (open) 180f else 0f, com.iris.localai.ui.motion.motionSpec(IrisMotion.Snappy), label = "stepChevron")
     val live = streaming && (step.status == StepStatus.RUNNING || step.status == StepStatus.ASKING)
     val plan = step.plan?.takeIf { StepText.isPlan(step) }
@@ -222,7 +233,7 @@ fun AgentStepCard(step: AgentStep, streaming: Boolean) {
             }
         }
         // 生图进行中 → 方框流动色 + 进度条
-        val generating = step.tool == "generate_image" && step.status == StepStatus.RUNNING
+        val generating = (step.tool == "generate_image" || step.tool == "generate_video") && step.status == StepStatus.RUNNING
         if (generating) ImageGenLiveCard(step.result.ifBlank { StepText.status(step.status) })
         if (step.result.isNotBlank() && plan == null && !generating) {
             Text(
@@ -235,7 +246,13 @@ fun AgentStepCard(step: AgentStep, streaming: Boolean) {
             Row(Modifier.padding(start = IrisDimens.space24, top = IrisDimens.space6), horizontalArrangement = Arrangement.spacedBy(IrisDimens.space6)) {
                 // 生图单张与等待方框同尺寸（168dp），不再缩成小框
                 val big = step.tool == "generate_image" && step.images.size == 1
-                step.images.take(4).forEach { if (big) ImageThumbnail(it, 168.dp) else ImageThumbnail(it) }
+                step.images.take(4).forEach { if (big) ImageThumbnail(it, 168.dp, height = 224.dp, aspect = true) else ImageThumbnail(it) }
+            }
+        }
+        // 3.7.123: videos the step made (generate_video) — small looping preview.
+        if (step.videos.isNotEmpty()) {
+            Row(Modifier.padding(start = IrisDimens.space24, top = IrisDimens.space6), horizontalArrangement = Arrangement.spacedBy(IrisDimens.space6)) {
+                step.videos.take(2).forEach { GeneratedVideoThumb(it) }
             }
         }
         if (plan != null) ScrollSafeFold(open) {
@@ -247,7 +264,7 @@ fun AgentStepCard(step: AgentStep, streaming: Boolean) {
         } else if (!planStep) ScrollSafeFold(open) {
             SelectionContainer {
                 Text(
-                    SearchText.forPeople(step.tool, step.detail).take(4000), style = IrisType.monoSmall, color = c.text,
+                    SearchText.forPeople(step.tool, step.detail).take(if (codeTool) 6500 else 4000), style = IrisType.monoSmall, color = c.text,
                     modifier = Modifier
                         .padding(top = IrisDimens.space8)
                         .fillMaxWidth()
@@ -332,4 +349,32 @@ fun AgentPermissionPill(toolLabel: String, bottom: androidx.compose.ui.unit.Dp, 
             )
         }
     }
+}
+
+/** 3.7.123: 工具生成的 MP4 预览（工作区相对路径 → 绝对路径，静音循环播放）。 */
+@Composable
+private fun GeneratedVideoThumb(path: String) {
+    val ctx = LocalContext.current
+    val abs = remember(path) {
+        val root = runCatching { (ctx.applicationContext as? IrisApp)?.container?.agent?.workspace?.value?.root }.getOrNull()
+        val f = if (root != null) ImageRefs.resolveLocal(path, root, emptyList()) else File(path).takeIf { it.isAbsolute }
+        f?.absolutePath ?: path
+    }
+    AndroidView(
+        factory = { ctx ->
+            VideoView(ctx).apply {
+                tag = abs
+                setVideoPath(abs)
+                setOnPreparedListener { mp -> mp.isLooping = true; mp.setVolume(0f, 0f); this@apply.start() }
+            }
+        },
+        update = { v ->
+            if (v.tag != abs) {
+                v.tag = abs
+                v.setVideoPath(abs)
+                v.setOnPreparedListener { mp -> mp.isLooping = true; mp.setVolume(0f, 0f); v.start() }
+            }
+        },
+        modifier = Modifier.width(200.dp).aspectRatio(16f / 9f).clip(IrisRadius.mediumShape).background(Color.Black),
+    )
 }

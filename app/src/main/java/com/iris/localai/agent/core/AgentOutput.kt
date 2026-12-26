@@ -71,4 +71,57 @@ object AgentOutput {
         "Error: your reply hit the output length limit before the content was complete, so nothing was written" +
             (path?.let { " to $it" } ?: "") + ". Write the file in parts of about 40 lines: the first with write(path, content), " +
             "each next part with append=true."
+
+    /**
+     * 3.7.123：小模型有时把整篇文件写成一个带字面 `\n` 的单行字符串（JSON 双重转义）。
+     * 原文几乎没有真换行、却有大量 `\n` 时，把转义还原成真实换行/制表符/引号，避免写进
+     * HTML/JS 后变成一整行坏代码。
+     */
+    fun repairEscapedText(content: String): String {
+        if (content.length < 24) return content
+        var litNl = 0
+        for (i in 0 until content.length - 1) if (content[i] == '\\' && content[i + 1] == 'n') litNl++
+        if (litNl < 3) return content
+        val realNl = content.count { it == '\n' }
+        if (realNl > litNl / 4) return content
+        val sb = StringBuilder(content.length)
+        var i = 0
+        while (i < content.length) {
+            val c = content[i]
+            if (c == '\\' && i + 1 < content.length) {
+                when (content[i + 1]) {
+                    'n' -> { sb.append('\n'); i += 2; continue }
+                    'r' -> { sb.append('\r'); i += 2; continue }
+                    't' -> { sb.append('\t'); i += 2; continue }
+                    '"' -> { sb.append('"'); i += 2; continue }
+                    '\'' -> { sb.append('\''); i += 2; continue }
+                    '\\' -> { sb.append('\\'); i += 2; continue }
+                }
+            }
+            sb.append(c); i++
+        }
+        return sb.toString()
+    }
+
+    private val CONTINUE_QUESTION = Regex(
+        "(要继续(推进|做|写|生成|完善|修复|修改|删|整理|改)?吗|是否继续|需要我继续|要我继续|可以继续(推进|做|写|完善|修复)?吗|" +
+            "告诉我(是否)?继续|回复[「“\"']?继续|确认后(我)?(继续|开始)|要不要我继续)"
+    )
+    private val PROGRESS_PLAN = Regex(
+        "(下一步(计划|我|可以|需要)?|还需要继续|需要继续补充|剩余(的)?代码|剩余部分|" +
+            "接下来(我)?(可以|会|将)|我可以一次性|补齐剩余|补全剩余|尚未完成|还没写完)"
+    )
+
+    /** 3.7.123：最终回答其实停在“需要继续补充…要继续推进吗？”这种中途汇报/征求同意上。 */
+    fun looksLikeContinueAsk(text: String): Boolean {
+        val t = text.trim()
+        if (t.length < 24) return false
+        if (CONTINUE_QUESTION.containsMatchIn(t)) return true
+        return PROGRESS_PLAN.containsMatchIn(t) && (t.contains("继续") || t.contains("补充") || t.contains("补齐") || t.contains("补全"))
+    }
+
+    /** 3.7.123：回答像是整页 HTML/Three.js 代码（而不是简短总结），被长度截断时应改成写文件。 */
+    fun looksLikeHtmlOrSceneCode(text: String): Boolean =
+        text.contains("<!DOCTYPE", true) || text.contains("<html", true) || text.contains("</script>", true) ||
+            (text.contains("THREE.", true) && text.length > 400)
 }

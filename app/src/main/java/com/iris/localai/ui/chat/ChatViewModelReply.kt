@@ -9,6 +9,7 @@ import com.iris.localai.context.ContextAssembly
 import com.iris.localai.data.AttachmentKind
 import com.iris.localai.data.ContextStrategy
 import com.iris.localai.data.MessageVersions
+import com.iris.localai.data.ModelFormat
 import com.iris.localai.data.TurnRefs
 import com.iris.localai.engine.BackendCapabilities
 import com.iris.localai.engine.LengthRule
@@ -88,14 +89,38 @@ import com.iris.localai.ui.chat.ChatViewModel.Companion.PERSIST_MS
  * model can see. Older pictures stay as a short text note.
  */
 internal suspend fun ChatViewModel.withImages(messages: List<PromptMessage>): List<PromptMessage> {
-    val ready = c.engine.state.value as? EngineState.Ready ?: return messages
+    var ready = c.engine.state.value as? EngineState.Ready ?: return messages
+    val lastUser = conversation.value.messages.lastOrNull { it.role == Role.USER } ?: return messages
+    // 3.7.92：当前模型已经挂载了视觉投影，但加载时还没启用（比如刚加投影没重载）→ 先把当前模型重载一次，
+    // 让它自己看图，别直接切到你配的另一个本地视觉模型再切回来。
+    val hadProjector = c.engine.supportsLocalVision(ready.model)
+    // MobiInfer 自带视觉投影（只要用户没设成「不挂载」），即使投影文件缺失/不完整也不要偷偷切到别的视觉模型。
+    val expectsVision = hadProjector || (
+        ready.model.format == com.iris.localai.data.ModelFormat.MOBI &&
+            c.engine.effective(ready.model).mmproj != com.iris.localai.engine.llama.MmprojPairing.OFF
+        )
+    if (ready.details.supportsVision != true && c.engine.busy.value == null &&
+        lastUser.attachments.any { it.kind == AttachmentKind.IMAGE && java.io.File(it.path).isFile } &&
+        hadProjector) {
+        notice.value = "正在重新加载当前模型的视觉投影…"
+        runCatching { c.engine.reload() }
+        val reloaded = c.engine.state.value as? EngineState.Ready
+        if (reloaded != null) ready = reloaded
+        if (notice.value?.startsWith("正在重新加载当前模型的视觉投影") == true) notice.value = null
+    }
     val vision = ready.details.supportsVision == true
     val hear = ready.details.supportsAudio == true
-    val lastUser = conversation.value.messages.lastOrNull { it.role == Role.USER } ?: return messages
     // 3.7.37：纯文本模型（无视觉）发来图片时，自动用内置「图片理解」转写成文字证据（兼容普通对话与智能体）。
     val autoImageBlock = if (!vision) {
         val imgs = lastUser.attachments.filter { it.kind == AttachmentKind.IMAGE && java.io.File(it.path).isFile }
-        if (imgs.isEmpty()) "" else {
+        if (imgs.isEmpty()) "" else if (expectsVision) {
+            // 3.7.93：当前模型应带视觉投影但重载后仍加载失败 —— 不要再偷偷切到别的本地视觉模型（如 Gemma）再切回来。
+            val incomplete = ready.model.format == com.iris.localai.data.ModelFormat.MOBI &&
+                com.iris.localai.engine.mobi.MobiBundle.mmprojInvalid(java.io.File(ready.model.path))
+            val why = if (incomplete) "视觉投影文件缺失或不完整" else "视觉投影加载失败"
+            notice.value = "当前模型的${why}，本次未切换其他模型；请${if (incomplete) "重新下载投影" else "检查 mmproj"}后重新加载"
+            "\n\n<image_understanding>\n当前模型${why}，无法查看用户发来的图片；本轮没有切换到其他视觉模型。请直接告诉用户：${why}，请到「模型与加载 › 挂载视觉投影 (mmproj)」${if (incomplete) "点「下载视觉投影」重新下载" else "检查投影设置"}并重新加载后再试。\n</image_understanding>"
+        } else {
             val localVision = com.iris.localai.agent.vision.VisionConfig.localModel(getApplication()).isNotBlank()
             if (localVision) notice.value = "正在临时切换本地视觉模型识图，完成后会自动关闭并恢复文本模型…"
             try {
@@ -258,12 +283,14 @@ internal fun ChatViewModel.planFor(conv: Conversation, ready: EngineState.Ready?
     // in a voice call the instruction is appended to the system prompt at send time
     // (VoiceStyle.withVoiceSystem), so the history stays as stored and the KV prefix holds.
     // 3.7.36：普通对话内置 DSH-Genui 能力——命中表单/图表/计算器等意图时附加精简 schemaJson 规则。
-    val genuiSystem = if (agent) "" else com.iris.localai.agent.core.GenuiNative.systemFor(
+    val mobi = ready?.model?.format == ModelFormat.MOBI
+    val genuiSystem = if (agent || mobi) "" else com.iris.localai.agent.core.GenuiNative.systemFor(
         conv.messages.lastOrNull { it.role == Role.USER && it.content.isNotBlank() }?.content,
     )
-    val timeSenseLine = if (com.iris.localai.agent.core.TimeSense.enabled(c.agent.settings.current.timeSense, conv.characterId != null))
+    val timeSenseLine = if (!mobi && com.iris.localai.agent.core.TimeSense.enabled(c.agent.settings.current.timeSense, conv.characterId != null))
         "\n" + com.iris.localai.agent.core.TimeSense.line() else ""
-    val baseSystem = withLang(cardSystem(conv, eff.systemPrompt, ready).trim()) + "\n\n" + com.iris.localai.agent.core.NowTime.line() + timeSenseLine +
+    val nowTimeLine = if (mobi) "" else com.iris.localai.agent.core.NowTime.line()
+    val baseSystem = withLang(cardSystem(conv, eff.systemPrompt, ready).trim()) + "\n\n" + nowTimeLine + timeSenseLine +
         "\n" + com.iris.localai.agent.core.ModelIdentity.line(ready?.model?.displayName) +
         "\n【网络梗理解】遇到「路边」「五连跳」「康神开播了」这类网络梗/黑话/新词/人名/游戏术语：不要反问用户，也绝不要问「要不要我帮你查 / 要不要联网搜」——直接给出最可能的解释（1~2 句，不确定就说明是语境推测），然后回答或接话；角色扮演保持角色口吻直接接话，不要停下来征求同意。智能体模式下不知道就直接联网搜索后再回答。" + genuiSystem
     // 智能体 history carries earlier tool steps (rolled up); a compaction summary replaces

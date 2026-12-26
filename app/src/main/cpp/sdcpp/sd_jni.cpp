@@ -189,6 +189,37 @@ JNI_FN(nativeLoadEx)(JNIEnv *env, jclass, jstring model, jstring clip_l, jstring
     }
     return (jlong) (intptr_t) ctx;
 }
+
+/** 3.7.97: same as nativeLoadEx plus an external tokenizer.json (required by MOSS-Image / Qwen3.5). */
+JNIEXPORT jlong JNICALL
+JNI_FN(nativeLoadEx2)(JNIEnv *env, jclass, jstring model, jstring clip_l, jstring clip_g, jstring t5,
+                      jstring diffusion, jstring llm, jstring vae, jstring tokenizer,
+                      jstring backend, jint threads, jboolean flash_attn) {
+    init_once();
+    set_error("");
+    JStr m(env, model), cl(env, clip_l), cg(env, clip_g), t(env, t5), d(env, diffusion), l(env, llm), v(env, vae), tk(env, tokenizer), b(env, backend);
+    sd_ctx_params_t p;
+    sd_ctx_params_init(&p);
+    p.model_path = m.get();
+    p.clip_l_path = cl.get();
+    p.clip_g_path = cg.get();
+    p.t5xxl_path = t.get();
+    p.diffusion_model_path = d.get();
+    p.llm_path = l.get();
+    p.vae_path = v.get();
+    p.tokenizer = tk.get();
+    p.backend = b.get();
+    p.n_threads = threads > 0 ? threads : sd_get_num_physical_cores();
+    p.enable_mmap = true;
+    p.flash_attn = flash_attn;
+    p.diffusion_flash_attn = flash_attn;
+    sd_ctx_t *ctx = new_sd_ctx(&p);
+    if (!ctx) {
+        std::lock_guard<std::mutex> lk(g_err_mu);
+        if (g_last_error.empty()) g_last_error = "new_sd_ctx failed";
+    }
+    return (jlong) (intptr_t) ctx;
+}
 #endif
 
 JNIEXPORT void JNICALL
@@ -283,7 +314,7 @@ JNI_FN(nativeGenerate)(JNIEnv *env, jclass, jlong h, jstring prompt, jstring neg
 #ifndef IRIS_SDQ
 /** 2.7.1: capability level of this library (1 = nativeGenerate only; 2 = nativeGenerate2 with LoRA + preview). */
 JNIEXPORT jint JNICALL
-JNI_FN(nativeAbi)(JNIEnv *, jclass) { return 2; }
+JNI_FN(nativeAbi)(JNIEnv *, jclass) { return 3; }
 
 /**
  * 2.7.1: nativeGenerate plus user LoRAs ([loraPaths] .safetensors, [loraScales] multipliers; sd.cpp reads kohya,

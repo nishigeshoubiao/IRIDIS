@@ -115,6 +115,7 @@ object Attachments {
                 append('\n')
             }
             append("用户已经发来上面的附件。调用 MCP 图片搜索/上传类工具时，直接把占位符填进该工具的图片/文件参数，App 会在发请求前替换成真实内容；不要向用户索要图片链接或 base64。\n")
+            append("用户要求修改/重绘/抠图/以图生图/换背景图片时，调用 generate_image 要传 image=\"@attachment_path:N\"（N 为上表编号；省略 image 时 App 也会自动把本轮第一张图片当参考底图），不要只写「素材 N」然后不传 image 从零文生图。\n")
             append("优先把图片放进工具的 base64 字段（Apify / Google Lens 等只收公开 URL 或 base64，不收 data URI）：\n")
             append("@attachment_b64_array:1 → 纯 base64 字符串数组（\"image_base64\": \"@attachment_b64_array:1\"）\n")
             append("@attachment_b64:1 → 纯 base64 字符串（\"image_base64\": \"@attachment_b64:1\" 或数组元素）\n")

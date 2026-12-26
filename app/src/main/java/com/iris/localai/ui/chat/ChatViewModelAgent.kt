@@ -1,6 +1,7 @@
 package com.iris.localai.ui.chat
 
 
+import kotlinx.coroutines.ensureActive
 import com.iris.localai.I18n
 import com.iris.localai.R
 import com.iris.localai.agent.core.AgentCallbacks
@@ -27,6 +28,7 @@ import com.iris.localai.agent.tools.GenerateImageTool
 import com.iris.localai.agent.tools.ImageSearchTool
 import com.iris.localai.data.AttachmentKind
 import com.iris.localai.data.GenerationStats
+import com.iris.localai.data.ModelFormat
 import com.iris.localai.data.TurnRefKind
 import com.iris.localai.service.GenerationMonitor
 import com.iris.localai.service.GenerationService
@@ -119,6 +121,11 @@ internal fun ChatViewModel.agentPreview(tool: AgentTool, call: ToolCall): String
  * the message ([ChatMessage.agentSteps]) and drawn as cards. Only the final answer goes back
  * into later turns' history (small context windows).
  */
+/** 3.7.112：智能体流式文本刷新间隔（帧时间）；普通聊天仍用 FRAME_MS。 */
+private const val AGENT_FRAME_MS = 80L
+/** 3.7.112：Activity.phaseOf 的全串正则扫描节流。 */
+private const val AGENT_PHASE_MS = 250L
+
 internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: ((String) -> Unit)? = null, only: Set<String>? = null) {
     ensureTranscripts() // 3.6.4
     GenerateImageTool.imageStyle = cardOf(conversation.value)?.bindImageStyle.orEmpty()
@@ -130,7 +137,11 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     // a spoken run answers without reasoning (as the plain voice reply always did).
     val lastUserFast = conversation.value.messages.lastOrNull { it.role == Role.USER }
     val fastReply = com.iris.localai.agent.core.FastReply.noThink(lastUserFast?.content.orEmpty(), !lastUserFast?.attachments.isNullOrEmpty())
-    val disableThinking = !eff.thinking || voiceOut != null || fastReply
+    // 3.7.85：MobiInfer 智能体工具循环禁用思考：思考开启时每一轮工具调用前都会先写一大段
+    // reasoning（32K/64K 下最多到 8K tokens），工具调用要等几分钟；关掉后工具步骤直接出调用，
+    // 复用 server-first KV 前缀。普通聊天仍保留思考开关。
+    val mobiAgent = ready?.model?.format == ModelFormat.MOBI
+    val disableThinking = !eff.thinking || voiceOut != null || fastReply || mobiAgent
     var toolCues = 0
     // 边生成边开口: the answer turn is spoken sentence by sentence while it streams.
     val voiceStream = voiceOut?.let { AgentVoiceStream(it) }
@@ -138,7 +149,15 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     val history = c.agent.history
     val memoryOn = c.agent.memorySettings.current.enabled
     // r5：对话模式里的手机指令只带 [only] 里的工具（phone），其余工具说明不进提示。
-    var tools = TurnAgent.tools(AgentTools.enabled(ag, history != null, memoryOn, c.agent.knowledge.nonEmptyCached(), c.agent.imageGenOnCached()), { it.name }, ag.agentMode, only)
+    // 3.7.100：用户这轮明确要生图时强制重查一次生图模型，避免刚启动/刚更新时 60 秒缓存里还是 false，generate_image 漏给模型。
+    val imgRequestNow = com.iris.localai.agent.core.PromptIntent.isImageRequest(
+        conversation.value.messages.lastOrNull { it.role == Role.USER }?.content.orEmpty().trim())
+    val imageGenReady = if (imgRequestNow) c.agent.imageGenOnCached(fresh = true) else c.agent.imageGenOnCached()
+    // 3.7.123：和生图一样——用户这轮明确要生成视频时强制重查一次视频模型，generate_video 不漏给模型。
+    val videoRequestNow = com.iris.localai.agent.core.PromptIntent.isVideoRequest(
+        conversation.value.messages.lastOrNull { it.role == Role.USER }?.content.orEmpty().trim())
+    val videoGenReady = if (videoRequestNow) c.agent.videoGenOnCached(fresh = true) else c.agent.videoGenOnCached()
+    var tools = TurnAgent.tools(AgentTools.enabled(ag, history != null, memoryOn, c.agent.knowledge.nonEmptyCached(), imageGenReady, videoGenReady), { it.name }, ag.agentMode, only)
     val ctxTokens = details?.contextLength?.takeIf { it > 0 } ?: eff.contextLength
     // the turn cap scales with the window (was min(最大生成长度, 1536) — long writes were cut).
     val maxNew = AgentOutput.maxNew(eff.maxNewTokens, ctxTokens)
@@ -147,6 +166,11 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     val timer = ReplyTimer().also { liveTimer = it }
     var steps: List<AgentStep> = emptyList()
     var agentCalls = 0
+    /** 3.7.123：分阶段制作网页时，状态胶囊显示当前阶段（而不是第 N 轮）。 */
+    var webStagePrefix: String? = null
+    /** 3.7.127：修复已有网页任务的 4 阶段进度（callbacks.onSteps 里推进）。 */
+    var fixProgressHook: ((List<AgentStep>) -> Unit)? = null
+    var fixStageNow = 0
     var outcome: AgentOutcome? = null
     var lastStats: GenerationStats? = null
     var cancelled = false
@@ -168,10 +192,11 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         var cut = false
         var done: GenEvent.Done? = null
         var lastPub = 0L
+        var lastPhaseAt = 0L
         promptLog.record(reply.id, messages)
         agentCalls++
         voiceStream?.startTurn()
-        val stepTag = if (agentCalls > 1) I18n.s(R.string.chat_e04ec0, agentCalls) else ""
+        val stepTag = webStagePrefix ?: if (agentCalls > 1) I18n.s(R.string.chat_e04ec0, agentCalls) else ""
         act(stepTag + I18n.s(R.string.chat_8a3813))
         replyWatchdog?.prompt(messages.sumOf { TokenEstimator.message(it.content) })
         // 3.7.1 read 图片：只留最新一张、缩到识图尺寸（外部模型给原图）；看不了图的模型去掉
@@ -198,12 +223,16 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                             sb.setLength((end - prefix.length).coerceIn(0, sb.length)); cut = true; c.engine.cancel(engineOwner)
                         }
                         val now = System.currentTimeMillis()
-                        if (cut || now - lastPub >= FRAME_MS) {
-                            // 思考解析、语音分句、阶段判断按帧节流。
+                        // 3.7.112：本地长回复智能体的主进程刷新降到 ~12.5fps；phaseOf 全串正则单独 250ms 节流，
+                        // 减少每帧整段扫描 / Compose 重排的 CPU、GPU 负载（模型推理不受影响）。
+                        if (cut || now - lastPub >= AGENT_FRAME_MS) {
                             val full = prefix + sb
                             lastPub = now; onText(full)
                             voiceStream?.update(ThinkParser.parse(full, expectThinking = prefix.isNotEmpty()).answer)
-                            act(stepTag + Activity.phaseOf(full))
+                            if (cut || now - lastPhaseAt >= AGENT_PHASE_MS) {
+                                lastPhaseAt = now
+                                act(stepTag + Activity.phaseOf(full))
+                            }
                         }
                     }
                 }
@@ -242,6 +271,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         }
         override fun onSteps(steps: List<AgentStep>) {
             setSteps(steps)
+            fixProgressHook?.invoke(steps)
             val run = steps.lastOrNull()?.takeIf { it.status == StepStatus.RUNNING || it.status == StepStatus.ASKING }
             val t = run?.let { r -> AgentTools.byName(r.tool) }
             SystemStatus.update { it.copy(tool = t?.label ?: run?.tool, toolGroup = t?.group?.name, stepsDone = steps.count { st -> st.status == StepStatus.OK }) }
@@ -310,9 +340,11 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         val lastUserMsg = conversation.value.messages.lastOrNull { it.role == Role.USER }
         val userAttachments = lastUserMsg?.attachments.orEmpty()
         val userTextNow = lastUserMsg?.content.orEmpty().trim()
+        // 3.7.104: `/goal` 长期任务（用户要求可多轮、不得随意结束）→ 自动续轮，直到模型明确 [GOAL_DONE]。
+        val goalMode = com.iris.localai.agent.core.GoalIntent.isGoal(userTextNow)
         // 3.7.18：只是让写/改提示词（特别是视频提示词）时，本轮直接隐藏 generate_image 工具，避免模型反复纠结要不要生图。
         if (com.iris.localai.agent.core.PromptIntent.isPromptWriting(userTextNow)) {
-            tools = tools.filterNot { it.name == GenerateImageTool.name }
+            tools = tools.filterNot { it.name == GenerateImageTool.name || it.name == com.iris.localai.agent.tools.GenerateVideoTool.name }
         }
         // 3.7.59：问「你能干嘛 / 有什么功能」时直接用文字介绍，本轮禁用全部工具（避免乱调 image_search 回「请上传图片」）。
         val capabilityQuestion = com.iris.localai.agent.core.PromptIntent.isCapabilityQuestion(userTextNow)
@@ -364,17 +396,94 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             append("</selected_skills>")
         }
         // 3.7.48: 带视觉的模型 + 内置浏览器——告诉它截图怎么看、坐标怎么点、别编造成功。3.7.49: 评论区（Shadow DOM）会出现在 read 里，截图放大+坐标网格。
-        val visionBrowserBlock = if (browserVision) "\n\n<vision_browser>\n当前模型能直接看见图片；内置浏览器（browser 工具）每次操作后都会附上最新页面截图（红圈 = 你上一次点击的位置；淡青网格线标了 250/500/750 坐标刻度）。\n- 先看截图再下结论：截图 + 页面标题/URL 才是真实状态。说「已打开视频页 / 已点赞 / 已评论」之前，截图里必须真的有对应变化；截图没变就是刚才没点中。禁止编造成功，禁止说「模拟的操作结果」。\n- 点图片、视频封面、图标、卡片、任意位置：browser(action=click, x=…, y=…)，x,y 是 0-1000 相对坐标（可借网格线估位置；左上 (0,0)，右下 (1000,1000)，正中间 (500,500)）。\n- 点按钮/文字/输入框前先 browser(action=read)：快照会列出当前可点的元素编号（包括动态加载的评论框 input:rich；评论区没出现就先 scroll down 再 read）。快照里带「←评论框」标记的是评论框（placeholder 常是「天青色等烟雨，评论区在等你」）；带「←弹幕框，不是评论」的是视频顶部的弹幕输入框；按钮后面标「（发弹幕，不是评论）」的是发弹幕的「发送」，绝对不要点。点击用 click(id=…)，快照里没看到目标再用 click(text=文字)。\n- B站页面顶部右上角的粉色「投稿」按钮是上传视频，绝对不要点（点了会进 member.bilibili.com 创作中心投稿页）；出现 member.bilibili.com 不是登录页，不要让用户扫码，误进就立刻 browser(action=back) 或 open https://www.bilibili.com/ 回首页。搜索 UP 主/视频用顶部搜索框 input:search；不要点会员购/下载客户端/游戏中心/直播/创作中心。\n- 评论内容绝不能擅自改写：用户说「评论三个狗头」= 发一条评论，内容为 [doge][doge][doge]（三个狗头表情 = 三个 [doge] 连写；不要改成「哈哈/笑哭」，也不要分三条评论）；用户让评论什么就原样输入什么（保留原文和数量），发布后核对评论列表里的内容一致才算完成。\n- 写评论的固定顺序（B站新版评论区回车不提交，一定要点「发布」；页面窄的时候「发布」按钮可能要先往下滑评论区才出现）：① read 找带「←评论框」标记的 input:rich / textarea，记下纯数字编号（id 写 44，不要写 [44]）→ ② 一步调用 browser(action=type, id=评论框编号, text=评论内容, submit=true)：工具会自动在评论区找「发布」按钮并点击，找不到会自动往下滚一屏再找、再按 Ctrl+Enter/回车，结果末尾的 [提交结果] 会写明是否点到、输入框是否已清空 → ③ 看返回的最新截图和 [提交结果]：如果输入框里文字还在、评论列表里没有你的评论，就是还没发出去——B站评论框回车不提交，不要只按回车；最稳是 browser(action=scroll, direction=down) 后 read，找标着「←发布按钮」的 button 用 click(id=编号) 点它（或 click(text=发布)，或按截图找蓝色「发布」按钮 click(x=…, y=…)）；再不行先 click 评论框再 type 一次（会自动聚焦并点发布）；多试几次直到输入框清空且评论出现在列表里 → ④ 只有截图/快照里真的看到你的评论才能说「已评论」；没看到就如实说卡在哪一步，绝不能编造成功。严禁点击页面顶部弹幕栏的「发送」按钮——那是发弹幕，不是评论。" else ""
+        val visionBrowserBlock = if (browserVision) "\n\n<vision_browser>\n当前模型能直接看见图片；内置浏览器（browser 工具）在 open/click/type/scroll/back 后自动附上最新页面截图；read 只返回文字快照（省图片预填充，更快），需要看画面时再调用 browser(action=\"shot\")；执行 read 后没有新截图时不要误以为操作失败（红圈 = 你上一次点击的位置；淡青网格线标了 250/500/750 坐标刻度）。\n- 先看截图再下结论：截图 + 页面标题/URL 才是真实状态。说「已打开视频页 / 已点赞 / 已评论」之前，截图里必须真的有对应变化；截图没变就是刚才没点中。禁止编造成功，禁止说「模拟的操作结果」。\n- 点图片、视频封面、图标、卡片、任意位置：browser(action=click, x=…, y=…)，x,y 是 0-1000 相对坐标（可借网格线估位置；左上 (0,0)，右下 (1000,1000)，正中间 (500,500)）。\n- 点按钮/文字/输入框前先 browser(action=read)：快照会列出当前可点的元素编号（包括动态加载的评论框 input:rich；评论区没出现就先 scroll down 再 read）。快照里带「←评论框」标记的是评论框（placeholder 常是「天青色等烟雨，评论区在等你」）；带「←弹幕框，不是评论」的是视频顶部的弹幕输入框；按钮后面标「（发弹幕，不是评论）」的是发弹幕的「发送」，绝对不要点。点击用 click(id=…)，快照里没看到目标再用 click(text=文字)。\n- B站页面顶部右上角的粉色「投稿」按钮是上传视频，绝对不要点（点了会进 member.bilibili.com 创作中心投稿页）；出现 member.bilibili.com 不是登录页，不要让用户扫码，误进就立刻 browser(action=back) 或 open https://www.bilibili.com/ 回首页。搜索 UP 主/视频用顶部搜索框 input:search；不要点会员购/下载客户端/游戏中心/直播/创作中心。\n- 评论内容绝不能擅自改写：用户说「评论三个狗头」= 发一条评论，内容为 [doge][doge][doge]（三个狗头表情 = 三个 [doge] 连写；不要改成「哈哈/笑哭」，也不要分三条评论）；用户让评论什么就原样输入什么（保留原文和数量），发布后核对评论列表里的内容一致才算完成。\n- 写评论的固定顺序（B站新版评论区回车不提交，一定要点「发布」；页面窄的时候「发布」按钮可能要先往下滑评论区才出现）：① read 找带「←评论框」标记的 input:rich / textarea，记下纯数字编号（id 写 44，不要写 [44]）→ ② 一步调用 browser(action=type, id=评论框编号, text=评论内容, submit=true)：工具会自动在评论区找「发布」按钮并点击，找不到会自动往下滚一屏再找、再按 Ctrl+Enter/回车，结果末尾的 [提交结果] 会写明是否点到、输入框是否已清空 → ③ 看返回的最新截图和 [提交结果]：如果输入框里文字还在、评论列表里没有你的评论，就是还没发出去——B站评论框回车不提交，不要只按回车；最稳是 browser(action=scroll, direction=down) 后 read，找标着「←发布按钮」的 button 用 click(id=编号) 点它（或 click(text=发布)，或按截图找蓝色「发布」按钮 click(x=…, y=…)）；再不行先 click 评论框再 type 一次（会自动聚焦并点发布）；多试几次直到输入框清空且评论出现在列表里 → ④ 只有截图/快照里真的看到你的评论才能说「已评论」；没看到就如实说卡在哪一步，绝不能编造成功。严禁点击页面顶部弹幕栏的「发送」按钮——那是发弹幕，不是评论。" else ""
+        // 3.7.100：明确要生图且本轮有 generate_image 工具时，再给模型一条强提示，避免只把英文提示词当正文输出。
+        val imageDirectNote = if (imgRequestNow && tools.any { it.name == GenerateImageTool.name })
+            "\n\n<must_generate_image>\n用户这条消息明确要求直接生成图片，不是让你写提示词。第一步必须调用 generate_image(prompt=\"...\"" +
+                (if (userAttachments.any { it.kind == com.iris.localai.data.AttachmentKind.IMAGE }) ", image=\"@attachment_path:1\"" else "") +
+                ") 生图，不要只输出英文提示词或 JSON 数组。" +
+                (if (userAttachments.any { it.kind == com.iris.localai.data.AttachmentKind.IMAGE }) "本轮带了图片，修改/重绘/以图生图必须把它当底图传入，不能从零文生图。" else "") +
+                "\n</must_generate_image>" else ""
+        // 3.7.123：用户明确要生成视频时，强提示模型直接调用 generate_video，而不是回答「我无法生成视频」或只给提示词。
+        val videoDirectNote = if (videoRequestNow && tools.any { it.name == com.iris.localai.agent.tools.GenerateVideoTool.name })
+            "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频（例如「生成一段 3 秒的…视频」），不是让你写提示词/关键词，也绝不能回答「我无法生成视频」。第一步必须直接调用 generate_video(prompt=\"完整的视频画面描述（主体+动作+场景+镜头+光线风格）\", duration=3) 真正生成 MP4；用户说几秒就填 duration=几秒（默认 3）。App 会自动短暂卸载聊天模型、用本机 AI 视频模型生成并保存到工作区 videos/，完成后切回聊天模型。\n</must_generate_video>" else if (videoRequestNow)
+            "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频，但当前没有可用的本机视频模型（或未启用 generate_video 工具）。请如实告诉用户：请先到侧栏「AI 视频」下载 MiniMax H3（带声音）或 Wan 2.2 Turbo 5B，下载完成后在聊天里直接说「生成…视频」即可生成；不要回答「我无法生成视频」，也不要只给关键词。\n</must_generate_video>" else ""
+        val goalBlock = if (goalMode) "\n\n<goal_mode>\n你正在执行 /goal 长期任务：可以并且必须执行多轮，直到 task.md / 用户要求全部完成并实际验证。每轮只做一个工具调用；不要在中途写总结、状态汇报或结束语。只有全部要求都完成、并经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]。未完成前禁止输出 [GOAL_DONE]。\n</goal_mode>" else ""
+        // 3.7.123：新建网页/HTML 任务 → App 固定拆成 6 个阶段并显示总进度；模型只负责每阶段写文件。
+        val webBuild = if (goalMode || tools.isEmpty()) null else WebBuild.detect(userTextNow, c.agent.sandbox.root, tools.map { it.name }.toSet())
+        // 3.7.127：修复已有 HTML → 4 阶段进度条（定位报错 / 修改原文件 / 验证页面 / 收尾）。
+        // 短回复「继续 / 修复吧 / 接着修」继承上文最近提到的已有 html，避免只说「继续」时看不到进度条。
+        val fixRootNow = c.agent.sandbox.root
+        val fixInput = run {
+            val shortContinue = userTextNow.length <= 28 && !userTextNow.contains(".htm", true) &&
+                Regex("(?i)(修复|修|改|继续|接着|再试|重试|开始|弄|搞|补|试试|来吧)").containsMatchIn(userTextNow)
+            if (!shortContinue) userTextNow else {
+                val prevHtml = conversation.value.messages
+                    .filter { it.role == Role.USER && it.content.trim() != userTextNow }
+                    .takeLast(12)
+                    .lastOrNull { m ->
+                        Regex("(?i)([\\w./-]+\\.html?)").findAll(m.content).any { r ->
+                            val n = r.groupValues[1].trimStart('.', '/')
+                            java.io.File(fixRootNow, n).isFile
+                        }
+                    }
+                if (prevHtml != null) prevHtml.content + "\n" + userTextNow else userTextNow
+            }
+        }
+        val fixBuild = if (goalMode || webBuild != null || tools.isEmpty()) null else WebBuild.detectFix(fixInput, fixRootNow, tools.map { it.name }.toSet())
+        if (webBuild != null) {
+            c.agent.plans.put(convId, WebBuild.plan(webBuild, 0))
+            // 进度计划由 App 维护，避免模型调用 plan 覆盖掉 6 阶段。
+            tools = tools.filterNot { it.name == com.iris.localai.agent.tools.PlanTool.name }
+        } else if (fixBuild != null) {
+            c.agent.plans.put(convId, WebBuild.plan(fixBuild, 0))
+            tools = tools.filterNot { it.name == com.iris.localai.agent.tools.PlanTool.name }
+            fixProgressHook = { st ->
+                val ok = st.filter { it.status == StepStatus.OK && it.tool != "格式错误" }
+                var stage = 0
+                // 第1步：拿到报错/读过代码
+                if (ok.any { it.tool in setOf("browser", "read", "read_file", "list", "web", "web_fetch", "web_search") }) stage = 1
+                // 3.7.129：browser 调用「成功」只代表成功读到了页面，不代表页面没报错！页面仍有
+                // [页面脚本错误] / Unexpected token / 网页无法打开 时不算验证通过（之前任何 ok 的 browser
+                // 都让「验证页面」变绿，导致页面还是红屏错误进度条却已 3/4「收尾汇报」）。
+                fun browserClean(x: AgentStep): Boolean {
+                    if (x.status != StepStatus.OK || x.tool != "browser") return false
+                    val body = x.detail.ifBlank { x.result }
+                    if (body.contains("[页面脚本错误]") || body.contains("页面脚本错误") || body.contains("[脚本错误]")) return false
+                    if (body.contains("网页无法打开") || body.contains("(empty page)")) return false
+                    return true
+                }
+                // 第2步：edit 成功改过原文件
+                val lastEdit = st.indexOfLast { it.status == StepStatus.OK && it.tool in setOf("edit", "edit_file") }
+                if (lastEdit >= 0) {
+                    stage = maxOf(stage, 2)
+                    // 第3步：最后一次 edit 之后的最近一次 browser 必须真的没有页面脚本错误，才算验证通过；
+                    // 若验证通过后模型又 edit 把页面改坏，会退回 2/4，不再停留在假绿。
+                    val lastBrowser = st.subList(lastEdit + 1, st.size).lastOrNull { it.tool == "browser" }
+                    if (lastBrowser != null && browserClean(lastBrowser)) stage = maxOf(stage, 3)
+                }
+                // 3.7.131：正在流式生成/执行的 edit（含「正在写入」临时卡）属于第 2 阶段「修改原文件」。
+                // 之前只按已完成的 edit 算 stage=2，于是模型边写下一段 edit、计划卡却写着「当前制作：验证页面」，自相矛盾。
+                val runningEdit = st.lastOrNull {
+                    (it.status == StepStatus.RUNNING || it.status == StepStatus.ASKING) &&
+                        it.tool in setOf("edit", "edit_file")
+                }
+                if (runningEdit != null) stage = minOf(stage, 1)
+                fixStageNow = stage
+                c.agent.plans.put(convId, WebBuild.plan(fixBuild, stage))
+            }
+        }
+        val webBuildNote = (webBuild?.let { WebBuild.baseNote(it) } ?: fixBuild?.let { WebBuild.fixNote(it) }).orEmpty()
         val attachBlock = com.iris.localai.util.io.Attachments.agentBlock(
             userAttachments, com.iris.localai.agent.mcp.McpAttachHints.build(tools),
-        ) + skillBlock + GenuiNative.turnBlock(userTextNow) + (if (imageOriginFirst) "\n\n<must_use_image_search>\n用户发了图片并问的是图片本身（出处 / 动漫 / 电影 / 电视剧 / 综艺 / 明星 / 演员 / 歌手 / 人物 / 画师 / 画手 / 插画师 / 作者 / 同款 / 地点 / 商品等任何类型）：第一步直接调用 image_search()（无参数，App 会自动按问题选图库：电影/明星/演员/人物/真人优先 360/百度通用识图，动漫/插画/画师才先查 SauceNAO / trace.moe / ascii2d / IQDB）。第一步只输出 image_search() 调用，不要先写答案/猜测；在 image_search 返回之前禁止调用 firecrawl_scrape、firecrawl_search、web_search、skill、浏览器或任何其他工具，等结果返回后再回答。\n</must_use_image_search>" else "") + ocrDirectNote + visionBrowserBlock + lookupNudge(userTextNow, tools) + capabilityNote + directUrlNote
+        ) + skillBlock + GenuiNative.turnBlock(userTextNow) + webBuildNote + (if (imageOriginFirst) "\n\n<must_use_image_search>\n用户发了图片并问的是图片本身（出处 / 动漫 / 电影 / 电视剧 / 综艺 / 明星 / 演员 / 歌手 / 人物 / 画师 / 画手 / 插画师 / 作者 / 同款 / 地点 / 商品等任何类型）：第一步直接调用 image_search()（无参数，App 会自动按问题选图库：电影/明星/演员/人物/真人优先 360/百度通用识图，动漫/插画/画师才先查 SauceNAO / trace.moe / ascii2d / IQDB）。第一步只输出 image_search() 调用，不要先写答案/猜测；在 image_search 返回之前禁止调用 firecrawl_scrape、firecrawl_search、web_search、skill、浏览器或任何其他工具，等结果返回后再回答。\n</must_use_image_search>" else "") + ocrDirectNote + visionBrowserBlock + lookupNudge(userTextNow, tools) + capabilityNote + directUrlNote + imageDirectNote + videoDirectNote + goalBlock
         val history = if (attachBlock.isEmpty()) history0 else history0.toMutableList().also { h ->
             val i = h.indexOfLast { it.role == PromptMessage.USER && !it.content.startsWith("<tool_response>") }
             if (i >= 0) h[i] = h[i].copy(content = h[i].content + attachBlock)
         }
         // stable system prompt (persona + tools + instructions + frozen memory); the plan goes on the new user turn.
         val base = listOf(PromptMessage(PromptMessage.SYSTEM, agentSystemFor(conversation.value, ready, tools))) +
-            AgentPrompt.withPlanNote(history, c.agent.plans.get(convId))
+            AgentPrompt.withPlanNote(history, if (webBuild != null || fixBuild != null) null else c.agent.plans.get(convId))
                 .let { if (voiceOut != null) VoiceStyle.withVoiceSystem(it) else it }
         val budget = (ctxTokens - maxNew - 32).coerceAtLeast(ctxTokens / 3)
         // continue from the previous 智能体 run's full prompt when nothing in between
@@ -393,9 +502,16 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             model = model, tools = tools,
             permissionOf = { t -> c.agent.settings.current.permission(t) },
             env = c.agent.env(convId, setOfNotNull(conversation.value.messages.lastOrNull { it.role == Role.USER }?.id, reply.id),
-                llm = chunkLlm, chunkTokens = chunkIn, enabledTools = tools, outputTokens = AgentOutput.toolTokens(ctxTokens),
+                // 3.7.98 性能：本地 MobiInfer 的每次工具结果都会重新 prefill，快照预算收紧到 1400 tokens（约少 30% 预填充）。
+            llm = chunkLlm, chunkTokens = chunkIn, enabledTools = tools,
+            outputTokens = if (mobiAgent) minOf(AgentOutput.toolTokens(ctxTokens), 1400) else AgentOutput.toolTokens(ctxTokens),
                 attachments = userAttachments, selectedSkills = selectedSkillNames, vision = browserVision, userText = userTextNow),
-            callbacks = callbacks, maxSteps = ag.stepLimit,
+            callbacks = callbacks, maxSteps = when {
+                goalMode -> maxOf(ag.stepLimit, 60)
+                webBuild != null -> 10
+                fixBuild != null -> minOf(ag.stepLimit, 24)
+                else -> ag.stepLimit
+            },
             contextBudget = budget,
             answerOf = { ThinkParser.parse(it, expectThinking = prefix.isNotEmpty()).answer },
             // 可取消：停止生成时中断工具线程（浏览器等待、网络读取会立即抛出），不再空等到 sleep 结束。
@@ -407,9 +523,82 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             userTask = userTextNow,
             imageSearchFirst = imageOriginFirst,
             ocrDirect = imageTextOnly,
+            goalMode = goalMode,
+            fixTask = fixBuild != null,
         )
         agentTranscript = null
-        val o = loop.run(runBase)
+        val o: AgentOutcome
+        if (webBuild == null) {
+            o = loop.run(runBase)
+            if (fixBuild != null) {
+                fixProgressHook = null
+                // 3.7.128：只有真的完成「定位 → 修改(edit 成功) → 验证(browser 成功)」并且本轮正常结束，才把第 4 步收尾也标完成；
+                // 模型没调任何工具、只输出了错误说明就结束时绝不能显示「计划已完成 4 步」，没有步骤就清掉计划。
+                val finalStage = if (o.stop == AgentStop.DONE && fixStageNow >= 3) fixBuild.stages.size else fixStageNow
+                if (finalStage > 0) c.agent.plans.put(convId, WebBuild.plan(fixBuild, finalStage))
+                else c.agent.plans.clear(convId)
+            }
+        } else {
+            // 3.7.123：6 个阶段逐个跑；只有文件真的发生变化才把进度推进到下一阶段。
+            val n = webBuild.stages.size
+            val root = c.agent.sandbox.root
+            var lastOutcome: AgentOutcome? = null
+            var failedStage = -1
+            var failReason: String? = null
+            for (idx in 0 until n) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val stage = webBuild.stages[idx]
+                c.agent.plans.put(convId, WebBuild.plan(webBuild, idx))
+                webStagePrefix = I18n.s(R.string.web_build_stage, "${idx + 1}", "$n", stage.title)
+                act(webStagePrefix!!.trim().trimEnd('·', ' '))
+                val before = WebBuild.fingerprint(root, webBuild.target)
+                var attempt = 0
+                var changed = false
+                while (attempt < 2) {
+                    val info = WebBuild.fileInfo(root, webBuild.target)
+                    val prompt = WebBuild.stagePrompt(webBuild, idx, info, retry = attempt > 0)
+                    val prev = lastOutcome
+                    val runInput = if (prev?.transcript?.isNotEmpty() == true) {
+                        prev.transcript + PromptMessage(PromptMessage.USER, prompt)
+                    } else {
+                        runBase + PromptMessage(PromptMessage.USER, prompt)
+                    }
+                    lastOutcome = loop.run(runInput)
+                    val after = WebBuild.fingerprint(root, webBuild.target)
+                    changed = if (idx == 0) after != null && !after.startsWith("0:") else after != null && after != before
+                    if (changed) break
+                    attempt++
+                    android.util.Log.w(GEN_TAG, "web build stage ${idx + 1}/$n no file change (attempt $attempt)")
+                }
+                if (!changed) {
+                    failedStage = idx
+                    failReason = "第 ${idx + 1}/$n 阶段「${stage.title}」没有把代码写进 ${webBuild.target}"
+                    break
+                }
+                android.util.Log.i(GEN_TAG, "web build stage ${idx + 1}/$n done: ${WebBuild.fileInfo(root, webBuild.target)?.lines ?: 0} lines")
+                c.agent.plans.put(convId, WebBuild.plan(webBuild, idx + 1))
+            }
+            webStagePrefix = null
+            if (failedStage >= 0) {
+                c.agent.plans.put(convId, WebBuild.plan(webBuild, failedStage))
+                val msg = "网页还没生成完成：停在第 ${failedStage + 1}/$n 阶段「${webBuild.stages[failedStage].title}」，$failReason。\n" +
+                    "已写入的部分保存在工作区 ${webBuild.target}；回复「继续」可以接着做。"
+                o = AgentOutcome(msg, lastOutcome?.steps ?: steps, AgentStop.ERROR, failReason)
+            } else {
+                WebBuild.ensureClosed(root, webBuild.target)
+                c.agent.plans.put(convId, WebBuild.plan(webBuild, n))
+                val info = WebBuild.fileInfo(root, webBuild.target)
+                val rawFinal = lastOutcome?.finalText?.trim().orEmpty()
+                val tail = if (rawFinal.isNotBlank() && !AgentOutput.looksLikeContinueAsk(rawFinal) && !AgentOutput.looksLikeHtmlOrSceneCode(rawFinal)) rawFinal.takeLast(600) else ""
+                val summary = buildString {
+                    if (tail.isNotBlank()) append(tail).append("\n\n")
+                    append("网页已按 ").append(n).append(" 个阶段完成并写入工作区：").append(webBuild.target)
+                    if (info != null) append("（").append(info.lines).append(" 行 / ").append(info.bytes).append(" 字节）")
+                    append("。")
+                }
+                o = AgentOutcome(summary, lastOutcome?.steps ?: steps, AgentStop.DONE, transcript = lastOutcome?.transcript ?: runBase)
+            }
+        }
         outcome = o
         // only the final answer is spoken (no tool blocks, no reasoning). 2.1.9: most of it
         // already went out while it streamed; finish speaks what is still unsaid, once.
@@ -541,6 +730,7 @@ private fun capabilityBlock(tools: List<AgentTool>, vision: Boolean): String {
     if ("web" in names || "web_search" in names) lines += "- 联网搜索实时信息（新闻、价格、版本、天气等）和读网页"
     if ("browser" in names) lines += "- 打开并操作网页（比如找视频、看页面）"
     if ("generate_image" in names) lines += "- 生成或修改图片"
+    if ("generate_video" in names) lines += "- 生成带声音的短视频（例如「生成一段 3 秒的…视频」）"
     if (names.any { it == "list" || it == "read" || it == "write" || it == "edit" || it == "tidy" }) lines += "- 读写、整理工作区里的文件"
     if ("memory" in names) lines += "- 记住你的偏好和长期信息"
     if ("skill" in names) lines += "- 使用已安装的技能"

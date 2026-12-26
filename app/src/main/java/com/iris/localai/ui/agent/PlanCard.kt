@@ -103,12 +103,29 @@ fun PlanCard(plan: Plan?, backdrop: GlassBackdrop, onClear: () -> Unit, modifier
                 )
                 val cur = p.current
                 Text(
-                    if (!p.finished && cur >= 0) " · " + p.steps[cur].text else if (p.title.isNotBlank()) " · " + p.title else "",
+                    if (!p.finished && cur >= 0) " · " + I18n.s(R.string.agent_current_step, p.steps[cur].text)
+                    else if (p.title.isNotBlank()) " · " + p.title else "",
                     style = IrisType.caption, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 Icon(Icons.Outlined.KeyboardArrowDown, null, tint = c.glyph, modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = turn })
                 PressableIcon(Icons.Outlined.Close, I18n.s(R.string.agent_ed1da1), size = 40.dp, iconSize = IrisDimens.space16, tint = c.textTertiary, onClick = onClear)
+            }
+            // 3.7.123：总任务进度条——每完成一个阶段就前进一格。
+            Box(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = IrisDimens.space12)
+                    .padding(bottom = IrisDimens.space6)
+                    .height(4.dp)
+                    .clip(IrisRadius.pillShape)
+                    .background(c.outline.copy(alpha = 0.5f)),
+            ) {
+                Box(
+                    Modifier.fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .clip(IrisRadius.pillShape)
+                        .background(if (p.finished) c.success else c.accent),
+                )
             }
             AnimatedVisibility(open, enter = IrisMotion.expand(), exit = IrisMotion.collapse()) {
                 Column(

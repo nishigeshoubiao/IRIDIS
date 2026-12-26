@@ -82,8 +82,31 @@ class AppContainer(app: Application) {
     init { agent.chatYield = object : ChatModelYield {
         override suspend fun yieldModel(): (suspend () -> Unit)? {
             val m = engine.readyModel ?: return null
-            engine.unload("为生图让出内存")
-            return { engine.load(m, reason = "生图完成，重新加载") }
+            if (m.isRemote) return null
+            engine.unload("为生成切换模型")
+            engine.awaitMemorySettled()
+            return { engine.load(m, reason = "生成完成，切回聊天模型") }
+        }
+        override suspend fun expandPrompt(prompt: String, tagStyle: Boolean): String? {
+            val m = engine.readyModel ?: return null
+            if (m.isRemote || engine.busy.value != null) return null
+            val ex = com.iris.localai.imagegen.PromptExpand
+            if (!ex.needed(prompt)) return prompt
+            val raw = runCatching {
+                kotlinx.coroutines.withTimeoutOrNull(45_000L) {
+                    val sb = StringBuilder()
+                    val sampling = engine.samplingFor(true).copy(maxNewTokens = 256, contextShift = false)
+                    engine.generate(
+                        listOf(
+                            com.iris.localai.engine.PromptMessage(com.iris.localai.engine.PromptMessage.SYSTEM, ex.system(tagStyle)),
+                            com.iris.localai.engine.PromptMessage(com.iris.localai.engine.PromptMessage.USER, prompt),
+                        ),
+                        sampling, com.iris.localai.engine.Requester.CHAT,
+                    ).collect { ev -> if (ev is com.iris.localai.engine.GenEvent.Piece) sb.append(ev.text) }
+                    sb.toString()
+                }
+            }.getOrNull()
+            return raw?.let { ex.clean(it, prompt) }
         }
     } }
     val voiceStore = VoiceModelStore(app)
@@ -111,7 +134,11 @@ class IrisApp : Application() {
     override fun onCreate() {
         super.onCreate()
         appContext = applicationContext
+        // 3.7.103：智能体浏览器 / 网页工具允许直接访问本机与局域网地址（如 http://localhost:8080）。
+        com.iris.localai.agent.web.NetGuard.allowLocal = true
         I18n.init(this) // 2.3.1
+        // 3.7.73：MobiInfer 独立进程只跑原生推理服务，不初始化 AppContainer/CrashReporter 等主进程组件。
+        if (android.os.Build.VERSION.SDK_INT >= 28 && android.app.Application.getProcessName().endsWith(":mobiinfer")) return
         // 3.0.0：悬浮窗识屏 / 问 AI 的默认提示词跟随界面语言
         com.iris.localai.prompts.Prompts.localized = { k ->
             when (k) {
@@ -169,6 +196,22 @@ class IrisApp : Application() {
         if (ImageGenIpc.isImageGenProcess()) return
         container = AppContainer(this)
         if (hadDshNativeChat) runCatching { container.agent.settings.update { it.copy(agentMode = true) } }
+        // 3.7.81：把 MobiInfer 模型升级前遗留的「思考＝开」覆盖值复位一次（官方默认思考关），
+        // 避免升级后仍按旧的思考覆盖值跑长思考；之后再手动打开会被保留。
+        val mobiMigrations = getSharedPreferences("iris_mobi_migrations", MODE_PRIVATE)
+        if (!mobiMigrations.getBoolean("reset_thinking_3781", false)) {
+            container.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val roots = container.models.location().listDirs + container.models.modelsDir
+                    for (id in container.modelConfigs.configs.value.keys.toList()) {
+                        if (roots.any { com.iris.localai.engine.mobi.MobiBundle.isBundle(java.io.File(it, id)) }) {
+                            container.modelConfigs.update(id) { it.copy(thinking = false) }
+                        }
+                    }
+                }.onFailure { android.util.Log.w("IrisMobiInfer", "mobi thinking reset failed: ${it.message}") }
+                mobiMigrations.edit().putBoolean("reset_thinking_3781", true).apply()
+            }
+        }
         // 3.7.17：把旧版 Android/data/<pkg>/files/videogen 里已下载的视频模型自动迁移到公共目录 Download/IRIDIS/models/videogen。
         container.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { com.iris.localai.videogen.VideoStorage.migrateLegacy(this@IrisApp) }
@@ -215,20 +258,39 @@ class IrisApp : Application() {
         container.scope.launch {
             container.settings.settings.collect {
                 ThermalGovernor.setLimit(it.thermalLimitC)
+                ThermalGovernor.setPauseLimit(it.thermalPauseC)
                 ThermalCutoff.setCutoff(it.thermalCutoffC)
             }
         }
-        // 终止温度: battery broadcasts can be sparse, so also poll (cheap: sticky intent +
-        // thermal status / headroom) every 8 s, only while the cutoff is on and something is loaded.
+        // 暂停温度 / 终止温度: battery broadcasts can be sparse, so also poll (cheap: sticky intent)
+        // every 2 s while a thermal limit is on and something is generating (or paused waiting to cool).
         container.scope.launch {
             while (true) {
-                kotlinx.coroutines.delay(8_000)
-                if (ThermalCutoff.cutoffC > 0 && thermalActive()) {
+                kotlinx.coroutines.delay(2_000)
+                val needPause = ThermalGovernor.pauseC > 0 && (thermalActive() || ThermalGovernor.paused)
+                val needCutoff = ThermalCutoff.cutoffC > 0 && thermalActive()
+                if (needPause || needCutoff) {
                     val t = runCatching {
                         registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
                             ?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
                     }.getOrNull()
-                    checkThermalCutoff(if (t == null || t == Int.MIN_VALUE) Float.NaN else t / 10f)
+                    val temp = if (t == null || t == Int.MIN_VALUE) Float.NaN else t / 10f
+                    if (!temp.isNaN()) ThermalGovernor.onTemperature(temp)
+                    if (needCutoff) checkThermalCutoff(temp)
+                }
+            }
+        }
+        // 3.7.77：暂停 / 恢复时给用户明确提示（引擎在主进程或 :mobiinfer 子进程里上报）。
+        container.scope.launch {
+            ThermalGovernor.pauseEvents.collect { ev ->
+                val msg = if (ev.paused) {
+                    "温度达到 " + String.format(java.util.Locale.US, "%.1f", ev.tempC) +
+                        "°C，已暂停生成，降到 ${ev.resumeC}°C 后自动接着生成"
+                } else "温度已降，继续生成"
+                android.util.Log.i("IrisThermal", msg)
+                HintLog.add(msg, HintLog.Source.SYSTEM)
+                android.os.Handler(mainLooper).post {
+                    android.widget.Toast.makeText(this@IrisApp, msg, android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
         }

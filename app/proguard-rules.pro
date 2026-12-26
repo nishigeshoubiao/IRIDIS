@@ -81,3 +81,24 @@
 # 3.7.69: bundled MobiInfer JNI surface (libmobishim.so forwards to libmobiinfer.so by name).
 -keep class com.mobiinfer.demo.** { *; }
 -keep class com.iris.localai.engine.mobi.** { *; }
+
+
+# ---- 3.7.110: JNI safety for every native method & named callback ----
+# Keep every class that declares a native method (class name + native method names are looked
+# up by the JNI runtime), and the callbacks JNI resolves with GetMethodID/GetFieldID.
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
+-keep class com.iris.localai.imagegen.MossNpuNative$Bridge { *; }
+-keep class com.iris.localai.imagegen.SdNative$Progress { *; }
+-keep class com.iris.localai.imagegen.SdNative$Listener2 { *; }
+-keep class com.llmhub.llmhub.videogen.** { *; }
+-keep class com.iris.localai.imagegen.Upscaler { *; }
+
+# 3.7.120: libiris_video.so looks up VideoNative native methods and Progress.onProgress by name.
+-keep class com.iris.localai.videogen.VideoNative { *; }
+-keep interface com.iris.localai.videogen.VideoNative$Progress { *; }
+
+# 3.7.122: libiris_h3.so looks up H3Native native methods and Progress.onProgress by name.
+-keep class com.iris.localai.videogen.H3Native { *; }
+-keep interface com.iris.localai.videogen.H3Native$Progress { *; }

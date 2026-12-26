@@ -141,10 +141,16 @@ data class EffectiveModelConfig(
             val formatDefault = format?.let { Backend.parse(s.defaultBackends[it.name]) }
             return EffectiveModelConfig(
                 backend = Backend.parse(m.backend) ?: formatDefault,
-                // 3.6.6：外部模型不跟本机的全局上下文（默认 4096）走：没单独设过就按 64K，单独设了按设的（最多 512K）
-                contextLength = m.contextLength ?: if (format == ModelFormat.REMOTE) REMOTE_CONTEXT else s.contextLength,
+                // 3.6.6：外部模型不跟本机的全局上下文（默认 4096）走：没单独设过就按 64K，单独设了按设的（最多 512K）。
+                // 3.7.88：MobiInfer Qwen4 默认 32K，用户可在上下文面板手动切到最高 256K；手动值始终生效。
+                contextLength = m.contextLength ?: when (format) {
+                    ModelFormat.REMOTE -> REMOTE_CONTEXT
+                    ModelFormat.MOBI -> 32_768
+                    else -> s.contextLength
+                },
                 maxNewTokens = m.maxNewTokens ?: s.maxNewTokens,
-                temperature = m.temperature ?: s.temperature,
+                // MobiInfer 官方默认采样温度 0.6（SamplingTemperature.DEFAULT）。
+                temperature = m.temperature ?: if (format == ModelFormat.MOBI) 0.6f else s.temperature,
                 topP = m.topP ?: s.topP,
                 topK = m.topK ?: s.topK,
                 minP = m.minP ?: s.minP,
@@ -159,7 +165,8 @@ data class EffectiveModelConfig(
                 flashAttention = m.flashAttention ?: s.flashAttention,
                 useMmap = m.useMmap ?: s.useMmap,
                 warmup = m.warmup ?: s.warmup,
-                thinking = m.thinking ?: s.deepThinking,
+                // MobiInfer 官方 Qwen4 默认不开启深度思考（官方 App 默认直答）；用户可在聊天页手动打开。
+                thinking = m.thinking ?: if (format == ModelFormat.MOBI) false else s.deepThinking,
                 systemPrompt = m.systemPrompt ?: s.systemPrompt,
                 mmproj = m.mmproj,
                 mtp = m.mtp ?: false,

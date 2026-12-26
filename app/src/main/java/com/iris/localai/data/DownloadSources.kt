@@ -56,7 +56,7 @@ object DownloadSources {
     const val PROBE_MS = 3_000
 
     /** A ModelScope copy of a Hugging Face repo; [prefix] = sub-folder holding the same files. */
-    data class MsRepo(val id: String, val prefix: String = "")
+    data class MsRepo(val id: String, val prefix: String = "", /** 仅 ModelScope 有，HF / hf-mirror 无副本，别再探测。 */ val msOnly: Boolean = false)
 
     /**
      * Hugging Face repo → ModelScope repo. Checked 2026-11-02 against both APIs
@@ -84,6 +84,8 @@ object DownloadSources {
         put("Nanbeige/Nanbeige4.3-3B-GGUF", MsRepo("Nanbeige/Nanbeige4.3-3B-GGUF"))
         // 3.2.5：魔搭 OpenBMB 官方同名仓库，Q4_K_M 与 HF 同一文件（sha256 658e7b69…，2026-12-03 查 API）
         put("openbmb/MiniCPM5-15B-A2.5B-GGUF", MsRepo("OpenBMB/MiniCPM5-15B-A2.5B-GGUF"))
+        // 3.7.89/3.7.96：MobiInfer 官方 13 个 Hexagon NPU 分块包，只在魔搭有（2026-12-24 查 API）。
+        com.iris.localai.engine.mobi.MobiBundle.SPECS.forEach { put(it.repo, MsRepo(it.repo, msOnly = true)) }
         // 3.2.5 vc340：官方 Q3_gud LCO，魔搭 OpenBMB 同名仓库同一文件（sha256 eaf2ebe8…，2026-12-05 查 API）
         put("openbmb/MiniCPM5-15B-A2.5B-Q3_gud-LCO-GGUF", MsRepo("OpenBMB/MiniCPM5-15B-A2.5B-Q3_gud-LCO-GGUF"))
         // vc344：魔搭 mudler 同名仓库，I-Compact 同大小同 sha256（API 2026-12-06）
@@ -129,8 +131,9 @@ object DownloadSources {
      * fallbacks; 自动 = ModelScope (when mapped) → hf-mirror → HF, with the last source that worked moved
      * to the front. [demote] (换源重试) goes last. Pure.
      */
-    fun order(chosen: DownloadSource, hasModelScope: Boolean, lastGood: DownloadSource? = null, demote: DownloadSource? = null): List<DownloadSource> {
-        val base = DownloadSource.CONCRETE.filter { it != DownloadSource.MODELSCOPE || hasModelScope }
+    fun order(chosen: DownloadSource, hasModelScope: Boolean, lastGood: DownloadSource? = null, demote: DownloadSource? = null, msOnly: Boolean = false): List<DownloadSource> {
+        val base = if (msOnly) listOf(DownloadSource.MODELSCOPE)
+        else DownloadSource.CONCRETE.filter { it != DownloadSource.MODELSCOPE || hasModelScope }
         var list = when {
             chosen.concrete && chosen in base -> listOf(chosen) + (base - chosen)
             lastGood != null && lastGood in base -> listOf(lastGood) + (base - lastGood)
@@ -224,7 +227,7 @@ object DownloadSources {
         mine?.let { m ->
             probesSent++
             val ms = try {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { withTimeoutOrNull(PROBE_MS + 500L) { probe(c.url) } }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { withTimeoutOrNull(PROBE_MS + 2_000L) { probe(c.url) } }
             } catch (e: CancellationException) {
                 synchronized(probes) { if (probes[key] === m) probes.remove(key) }
                 m.done = true; m.result.complete(null); throw e
@@ -261,6 +264,28 @@ object DownloadSources {
             try {
                 val code = c.responseCode
                 if (code == HttpURLConnection.HTTP_OK || code == HttpURLConnection.HTTP_PARTIAL) (System.nanoTime() - t0) / 1_000_000 else null
+            } finally { c.disconnect() }
+        } catch (_: Exception) { null }
+    }
+
+    /** 3.7.121：大文件真实吞吐测速——读 256 KiB 记耗时 ms（越小越快），HTTP 错误/太慢返回 null。比 1 字节延迟更接近实际下载速度。 */
+    fun probeDownloadOnce(url: String): Long? {
+        val t0 = System.nanoTime()
+        return try {
+            val c = HttpDownload.open(url.substringBefore('#'), 0, 262143, timeoutMs = PROBE_MS + 1500)
+            try {
+                val code = c.responseCode
+                if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) return null
+                c.inputStream.use { ins ->
+                    val buf = ByteArray(64 * 1024)
+                    var got = 0L
+                    while (got < 262144L) {
+                        val n = ins.read(buf, 0, minOf(buf.size.toLong(), 262144L - got).toInt())
+                        if (n < 0) break
+                        got += n
+                    }
+                    if (got < 32 * 1024L) null else (System.nanoTime() - t0) / 1_000_000
+                }
             } finally { c.disconnect() }
         } catch (_: Exception) { null }
     }

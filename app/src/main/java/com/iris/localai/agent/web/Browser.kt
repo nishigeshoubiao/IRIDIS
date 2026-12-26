@@ -5,6 +5,7 @@ import com.iris.localai.agent.core.*
 import com.iris.localai.agent.tools.*
 import com.iris.localai.agent.workspace.*
 import kotlinx.serialization.json.JsonObject
+import java.io.File
 
 /** one look at a page: what the model reads. */
 data class PageSnapshot(val title: String, val url: String, val lines: List<String>)
@@ -55,7 +56,7 @@ object BrowserTool : AgentTool {
     override val name = "browser"
     override val label = "浏览器调用"
     override val description = "让智能体直接操控内置浏览器：打开网页、点击（按元素编号 id、按文字如 点赞、或带视觉的模型按截图坐标 x+y 点击图片/图标）、输入、滚动、返回、看图、下载文件（支持 JavaScript 和登录）。普通查资料请用网页搜索，不需要它。"
-    override val promptLine = "browser(action: open|read|click|type|press|scroll|back|shot|download, url?, id?, text?, x?, y?, submit?, key?): drive the in-app browser; read lists clickable elements (including comment boxes / buttons inside dynamic sections, shown as input:rich; inputs are tagged ←评论框 or ←弹幕框, buttons tagged （发弹幕，不是评论）); click takes id OR text (label like 点赞) OR x+y (0-1000 relative screenshot coords — click images/icons/cards); type(id=…, text=…, submit?: bool) fills input:rich/textarea boxes — id 只填纯数字（如 44，不要写 [44]）；评论内容必须逐字照用户要求：用户说「评论三个狗头」= 发一条评论，内容为 [doge][doge][doge]（B站狗头表情代码是 [doge]，三个狗头就是三个 [doge] 连写；不要换成「哈哈/笑哭」，也不要拆成三条评论）；用户让评论其他文字就原样照抄、不要改写；发 B站评论最稳的做法：先 read 找标着「←评论框」的输入框（placeholder 常是「天青色等烟雨，评论区在等你」），然后一步 browser(action=type, id=评论框编号, text=评论内容, submit=true)：工具会自动在评论区找「发布」按钮点击（找不到会自动往下滚再找，仍找不到就按 Ctrl+Enter/回车），结果末尾的 [提交结果] 会写明是否点到、输入框是否已清空；提交后看最新截图/快照确认输入框已空并且评论列表里出现了你发的评论，没出现就 scroll(direction=down) 后 read 找「发布」点 click(text=发布) 或按截图坐标 click(x,y) 点蓝色「发布」按钮，直到真的发出去；NEVER click the 发送 button at the top of the page (that sends 弹幕, not a comment); press(key=Enter) presses Enter on the focused/last typed box (自动优先点旁边的发布/提交按钮，找不到才回车); scroll(direction: down|up|top|bottom); shot = look at the page again; with a vision model every action returns a screenshot (red ring = where you clicked; grid lines mark 250/500/750); when looking for a video/article, prefer links tagged [视频] (href has /video/BV…) and avoid cards tagged [活动/广告/推广，不是视频] or 直播 — if you land on an activity/ad page by mistake, call browser(action=back) and pick a real [视频] link instead of asking the user; download waits until finished and reports the real size or failure — only say 下载完成 when the tool says so; when the user already gave a URL, open that exact URL with browser(action=open, url=…) instead of searching, and on search results click the matching link (browser(action=click, id=…)) instead of answering from snippets; to download a repo APK, open the repo page, click Releases, then in the Assets list click the blue .apk filename link (or browser download that link) — do NOT click the version/release heading and never ask the user where the download button is; if the snapshot has no .apk link yet, read or scroll and read again; on a GitHub repo homepage use the right-side Releases / latest-version link shown in 【重点链接】 (never click a made-up name like IRIDIS.apk); only report success after the download tool confirms it; in-site search (e.g. the Bilibili homepage search box): use browser(action=type, id=搜索框编号, text=关键词, submit=true) (or type then press Enter) — the tool actually submits the search and waits for the results page; confirm the page title/URL changed to search results with video results before saying 搜到了, if it is still the homepage just retry submitting instead of claiming results appeared"
+    override val promptLine = "browser(action: open|read|click|type|press|scroll|back|shot|download, url?, id?, text?, x?, y?, submit?, key?): drive the in-app browser; read lists clickable elements (including comment boxes / buttons inside dynamic sections, shown as input:rich; inputs are tagged ←评论框 or ←弹幕框, buttons tagged （发弹幕，不是评论）); click takes id OR text (label like 点赞) OR x+y (0-1000 relative screenshot coords — click images/icons/cards); type(id=…, text=…, submit?: bool) fills input:rich/textarea boxes — id 只填纯数字（如 44，不要写 [44]）；评论内容必须逐字照用户要求：用户说「评论三个狗头」= 发一条评论，内容为 [doge][doge][doge]（B站狗头表情代码是 [doge]，三个狗头就是三个 [doge] 连写；不要换成「哈哈/笑哭」，也不要拆成三条评论）；用户让评论其他文字就原样照抄、不要改写；发 B站评论最稳的做法：先 read 找标着「←评论框」的输入框（placeholder 常是「天青色等烟雨，评论区在等你」），然后一步 browser(action=type, id=评论框编号, text=评论内容, submit=true)：工具会自动在评论区找「发布」按钮点击（找不到会自动往下滚再找，仍找不到就按 Ctrl+Enter/回车），结果末尾的 [提交结果] 会写明是否点到、输入框是否已清空；提交后看最新截图/快照确认输入框已空并且评论列表里出现了你发的评论，没出现就 scroll(direction=down) 后 read 找「发布」点 click(text=发布) 或按截图坐标 click(x,y) 点蓝色「发布」按钮，直到真的发出去；NEVER click the 发送 button at the top of the page (that sends 弹幕, not a comment); press(key=Enter) presses Enter on the focused/last typed box (自动优先点旁边的发布/提交按钮，找不到才回车); scroll(direction: down|up|top|bottom); shot = look at the page again; with a vision model open/click/type/scroll/back return a screenshot automatically (red ring = where you clicked; grid lines mark 250/500/750); read is text-only for speed — call action=shot if you need to see the page; when looking for a video/article, prefer links tagged [视频] (href has /video/BV…) and avoid cards tagged [活动/广告/推广，不是视频] or 直播 — if you land on an activity/ad page by mistake, call browser(action=back) and pick a real [视频] link instead of asking the user; download waits until finished and reports the real size or failure — only say 下载完成 when the tool says so; when the user already gave a URL, open that exact URL with browser(action=open, url=…) instead of searching, and on search results click the matching link (browser(action=click, id=…)) instead of answering from snippets; to download a repo APK, open the repo page, click Releases, then in the Assets list click the blue .apk filename link (or browser download that link) — do NOT click the version/release heading and never ask the user where the download button is; if the snapshot has no .apk link yet, read or scroll and read again; on a GitHub repo homepage use the right-side Releases / latest-version link shown in 【重点链接】 (never click a made-up name like IRIDIS.apk); only report success after the download tool confirms it; in-site search (e.g. the Bilibili homepage search box): use browser(action=type, id=搜索框编号, text=关键词, submit=true) (or type then press Enter) — the tool actually submits the search and waits for the results page; confirm the page title/URL changed to search results with video results before saying 搜到了, if it is still the homepage just retry submitting instead of claiming results appeared; to preview a local HTML file you wrote, call browser(action=\"open\", url=\"文件名.html 或完整路径\") — local files are served automatically on 127.0.0.1 so relative JS/CSS/ES modules/fetch work; Three.js r170 is built in (use `import ... from 'three'` and `'three/addons/controls/OrbitControls.js'` / `'three/addons/loaders/GLTFLoader.js'` directly — no CDN needed, and never switch to file://); do NOT start an HTTP server or rewrite everything into one giant HTML, and do NOT use file:// with web/web_fetch; if a local page returns (empty page) or shows [页面脚本错误]/[脚本错误], do NOT keep calling open again — the error already includes ±6 source lines with >> marking the error line, so edit that JS/HTML file directly around >> (do not read the whole file), then open once more to verify; [画布] means the page draws on canvas (text snapshot is empty by design); always open a local HTML by its file name (e.g. rainy_convenience_store.html), never hardcode or reuse an old 127.0.0.1:port address; if the tool result/page title says 网页无法打开, the page did NOT load — never claim you saw the scene or that it rendered normally"
     override val risk = ToolRisk.NETWORK
     // 3.7.43: no longer gated by 联网搜索 — on by default, allowed without asking, so the agent can
     // freely navigate/click/type/download. The user can watch it from the notification or the launcher shortcut.
@@ -115,15 +116,38 @@ object BrowserTool : AgentTool {
         val snap: PageSnapshot = when (action) {
             "open", "goto", "navigate", "visit" -> {
                 val url = Args.str(args, "url", "link", "href") ?: throw IllegalArgumentException("缺少参数 url")
-                val target = BrowserText.normalizeUrl(url)
-                // local names / private IP literals are refused here without DNS; names are
-                // resolved and checked by the real browser (WebViewBrowser) before loading.
-                if (NetGuard.obviouslyLocal(target)) return ToolResult(false, "Error: ${NetGuard.REFUSED}", NetGuard.REFUSED)
+                // 3.7.111: local HTML (file://, absolute path, or workspace-relative like index.html)
+                // is served on 127.0.0.1 by LocalPreviewServer instead of being mangled into
+                // https://file:///… (which used to fail with "Unable to resolve host file").
+                val localTarget = try { BrowserText.localOpenUrl(url, env.sandbox.root) } catch (e: Exception) {
+                    return ToolResult(false, "Error: ${e.message ?: "路径无效"}。工作区：${env.sandbox.root.path}。请用 list/read 确认真实文件后再打开，不要编造路径。", "路径无效")
+                }
+                val target = if (localTarget != null) {
+                    runCatching { BrowserText.previewUrl(localTarget, env.sandbox.root) }.getOrElse { e ->
+                        return ToolResult(false, "Error: ${e.message ?: "本地文件打不开"}。请先用 list/read 确认 workspace 里的真实路径（工作区：${env.sandbox.root.path}）；不要编造文件名。", "打开本地文件失败")
+                    }
+                } else {
+                    val t = BrowserText.normalizeUrl(url)
+                    // local names / private IP literals are refused here without DNS; names are
+                    // resolved and checked by the real browser (WebViewBrowser) before loading.
+                    if (NetGuard.obviouslyLocal(t)) return ToolResult(false, "Error: ${NetGuard.REFUSED}", NetGuard.REFUSED)
+                    t
+                }
                 val opened = b.open(target)
-                // 3.7.63: open 之后如果页面还停在上一次的必应/谷歌搜索页，说明新页面压根没打开（WebView 加载失败/被拦），
-                // 不能返回“完成”让模型误以为已经进入 B站。
-                if (BrowserText.isSearchResidual(opened.url) && !BrowserText.isSearchResidual(target)) {
-                    return ToolResult(false, "Error: 打开 ${target} 失败——浏览器还停在旧的搜索页「${opened.title.ifBlank { opened.url }}」，没有进入目标网站。请检查网址是否完整（如 https://www.bilibili.com/）后再 browser(action=\"open\", url=\"...\") 试一次；不要对用户说已打开。", "打开失败（仍停在搜索页）")
+                // 3.7.117: WebView error page（「网页无法打开」）must be a failed tool result, not a
+                // successful open — otherwise the model sees the last screenshot / task text and claims
+                // the scene rendered fine.
+                if (BrowserText.isWebErrorPage(opened) || BrowserText.isSearchResidual(opened.url) && !BrowserText.isSearchResidual(target)) {
+                    if (BrowserText.isWebErrorPage(opened)) {
+                        val why = opened.lines.firstOrNull { it.contains("ERR_") || it.contains("网页无法打开") } ?: opened.title.ifBlank { "网页无法打开" }
+                        return ToolResult(
+                            false,
+                            "Error: 打开 $target 失败——浏览器当前是错误页「网页无法打开」（$why），不是目标页面，没有渲染出任何场景，本次也没有附带页面截图。绝对不要根据上一张旧截图或任务描述声称页面已正常打开/画面已渲染/看到便利店场景。如果这是本地 HTML，请改用 browser(action=\"open\", url=\"文件名.html\") 重新打开（不要写死或复用旧的 127.0.0.1 端口，端口可能随应用重启失效）。",
+                            "打开失败：网页无法打开",
+                        )
+                    }
+                    val shotErr = if (env.vision) runCatching { b.screenshot() }.getOrNull() else null
+                    return ToolResult(false, "Error: 打开 ${target} 失败——浏览器还停在旧的搜索页「${opened.title.ifBlank { opened.url }}」，没有进入目标网站。请检查网址是否完整（如 https://www.bilibili.com/）后再 browser(action=\"open\", url=\"...\") 试一次；不要对用户说已打开。", "打开失败（仍停在搜索页）", visionImages = listOfNotNull(shotErr))
                 }
                 opened
             }
@@ -227,18 +251,25 @@ object BrowserTool : AgentTool {
         }
         env.context?.let { BrowserWatch.show(it, snap.url) }
         val text = BrowserText.render(snap, page, env.outputTokens)
+        val pageText = text + BrowserText.localPageHint(snap.url.orEmpty(), text)
         val dl = b.lastDownloadMessage()
         val tail = if (dl.isNullOrBlank()) "" else "\n↓ 浏览器下载结果：$dl" + if (b.lastDownloadSucceeded()) "" else "（未成功，请勿说已下载完成）"
         val subNote = b.lastSubmitNote()
         val submitTail = if (subNote.isNullOrBlank()) "" else "\n[提交结果] $subNote"
-        // 3.7.48: 带视觉的模型——每次操作后附上最新画面截图（点击处红圈），让它真的「看见」页面和点在哪。
-        val shot = if (env.vision) runCatching { b.screenshot() }.getOrNull() else null
+        // 3.7.98 性能：read 只返回文字快照，不再每步都编码一张截图（大模型多模态预填充是浏览器操控的主要耗时）。
+        // 需要看画面时模型/用户可以显式 browser(action="shot")；open/click/type/scroll/back 仍附截图。
+        val textOnly = action == "read" || action == "snapshot" || action == "look" || action == "next"
+        val shot = if (env.vision && !textOnly) runCatching { b.screenshot() }.getOrNull() else null
         val visionTail = if (env.vision) {
-            if (shot != null) "\n【截图】已附上浏览器当前画面（红圈 = 刚才点击处；淡青网格线是 250/500/750 坐标刻度；坐标 0-1000 相对值，左上(0,0) 右下(1000,1000)）。可 click(x=…, y=…) 点任何看到的东西；以截图为准确认有没有点中，截图没变就是没点中，换个方法重试并如实告知用户。" else "\n【截图】当前画面截取失败，以页面文字为准。"
+            when {
+                textOnly -> "\n【截图】read 只返回文字快照以省去图片预填充（更快）；需要看画面时调用 browser(action=\"shot\")。"
+                shot != null -> "\n【截图】已附上浏览器当前画面（红圈 = 刚才点击处；淡青网格线是 250/500/750 坐标刻度；坐标 0-1000 相对值，左上(0,0) 右下(1000,1000)）。可 click(x=…, y=…) 点任何看到的东西；以截图为准确认有没有点中，截图没变就是没点中，换个方法重试并如实告知用户。"
+                else -> "\n【截图】当前画面截取失败，以页面文字为准。"
+            }
         } else ""
         // 3.7.52: 明确的登录/扫码页面——停止操控，让模型请用户扫码登录（AgentLoop 本轮随后禁用 browser）。
         val loginTail = BrowserText.loginNotice(snap).orEmpty()
-        return ToolResult(true, text + tail + submitTail + visionTail + loginTail, if (loginTail.isNotEmpty()) "需要登录，请扫码" else snap.title.ifBlank { snap.url }.take(40), visionImages = listOfNotNull(shot))
+        return ToolResult(true, pageText + tail + submitTail + visionTail + loginTail, if (loginTail.isNotEmpty()) "需要登录，请扫码" else snap.title.ifBlank { snap.url }.take(40), visionImages = listOfNotNull(shot))
     }
 }
 
@@ -348,6 +379,103 @@ object BrowserText {
         return t
     }
 
+    /** 3.7.111: file:// / file:/ URL (or a file path encoded as one) → local [File], else null. */
+    fun localFile(url: String): File? {
+        val u = url.trim().trim('"', '\'', '`')
+        if (!u.startsWith("file:", true)) return null
+        val clean = u.substringBefore('#').substringBefore('?')
+        val rawPath = runCatching { java.net.URI(clean).path }.getOrNull()
+            ?: clean.removePrefix("file://").removePrefix("file:/")
+        val path = runCatching { java.net.URLDecoder.decode(rawPath.replace("+", "%2B"), "UTF-8") }.getOrDefault(rawPath)
+        if (path.isBlank()) return null
+        return File(path)
+    }
+
+    /** 3.7.117: did WebView land on its own error page（「网页无法打开」/ chrome-error）? */
+    fun isWebErrorPage(s: PageSnapshot): Boolean {
+        val title = s.title.trim()
+        val url = s.url.trim()
+        val text = s.lines.joinToString("\n")
+        return url.startsWith("chrome-error://", true) ||
+            title == "网页无法打开" || title.equals("Webpage not available", true) ||
+            text.contains("[网页无法打开]")
+    }
+
+    /** 3.7.111: does [raw] name a local HTML file rather than a website / search query? */
+    fun isLocalHtmlReference(raw: String): Boolean {
+        val u = raw.trim().trim('"', '\'', '`')
+        if (u.isEmpty() || u.any { it.isWhitespace() } || u.contains("://")) return false
+        if (u.startsWith("http:", true) || u.startsWith("https:", true)) return false
+        val p = u.substringBefore('?').substringBefore('#').lowercase()
+        return p.endsWith(".html") || p.endsWith(".htm") || p.endsWith(".xhtml") ||
+            p.startsWith("./") || p.startsWith("../") || p.startsWith("/")
+    }
+
+    /**
+     * 3.7.111: turn a local HTML reference into a `file:` URL (absolute paths, `file://…`, or a
+     * workspace-relative name like `index.html` / `game/index.html`). Returns null for normal web URLs.
+     */
+    fun localOpenUrl(raw: String, workspaceRoot: File): String? {
+        val u = raw.trim().trim('"', '\'', '`')
+        if (u.startsWith("file:", true)) return u
+        // 3.7.117: if the model/user opens a stale http://127.0.0.1:<port>/page.html preview URL
+        // (the port used to change after every app restart →「网页无法打开」), map it back to the
+        // real workspace file and let previewUrl rebuild the current preview URL.
+        if (u.startsWith("http://127.0.0.1", true) || u.startsWith("http://localhost", true)) {
+            val uri = runCatching { java.net.URI(u) }.getOrNull()
+            val host = uri?.host?.lowercase()
+            if (host == "127.0.0.1" || host == "localhost") {
+                val rel = (uri?.path ?: "").trimStart('/')
+                if (rel.endsWith(".html", true) || rel.endsWith(".htm", true)) {
+                    val f = File(workspaceRoot, rel)
+                    val root = workspaceRoot.canonicalFile
+                    val canon = runCatching { f.canonicalFile }.getOrNull()
+                    if (canon != null && canon.isFile && canon.path.startsWith(root.path + File.separator)) {
+                        return canon.toURI().toString() + buildString {
+                            val q = u.substringBefore('#').let { if ('?' in it) it.substringAfter('?') else "" }
+                            if (q.isNotEmpty()) append('?').append(q)
+                            if ('#' in u) append('#').append(u.substringAfter('#'))
+                        }
+                    }
+                }
+            }
+        }
+        val suffix = buildString {
+            val q = u.substringBefore('#').let { if ('?' in it) it.substringAfter('?') else "" }
+            if (q.isNotEmpty()) append('?').append(q)
+            if ('#' in u) append('#').append(u.substringAfter('#'))
+        }
+        if (isLocalHtmlReference(u) || u.startsWith("/")) {
+            val p = u.substringBefore('?').substringBefore('#')
+            val f = if (p.startsWith("/")) File(p) else File(workspaceRoot, p)
+            val canon = runCatching { f.canonicalFile }.getOrNull() ?: throw IllegalArgumentException("无效路径：$u")
+            if (!p.startsWith("/")) {
+                val root = workspaceRoot.canonicalFile
+                if (canon != root && !canon.path.startsWith(root.path + File.separator)) {
+                    throw IllegalArgumentException("只能打开工作区内的相对路径：$u")
+                }
+            }
+            return canon.toURI().toString() + suffix
+        }
+        return null
+    }
+
+    /**
+     * 3.7.111: rewrite a local `file:` URL to the loopback preview server; non-file URLs pass through.
+     * Throws IllegalArgumentException with a clear Chinese reason when the file is missing/unreadable.
+     */
+    fun previewUrl(url: String, preferRoot: File? = null): String {
+        val f = localFile(url) ?: return url
+        if (!f.exists() || !f.isFile) throw IllegalArgumentException("本地文件不存在：${f.path}")
+        if (!f.canRead()) throw IllegalArgumentException("本地文件不可读：${f.path}")
+        val suffix = buildString {
+            val q = url.substringBefore('#').let { if ('?' in it) it.substringAfter('?') else "" }
+            if (q.isNotEmpty()) append('?').append(q)
+            if ('#' in url) append('#').append(url.substringAfter('#'))
+        }
+        return LocalPreviewServer.urlFor(f, preferRoot) + suffix
+    }
+
     fun normalizeUrl(raw: String): String {
         val u = raw.trim()
         // 3.7.63: 小模型常写「B站 / bilibili / 哔哩哔哩」当网址；以前会落到必应搜索，现在直接打开官网。
@@ -357,10 +485,25 @@ object BrowserText {
         }
         return when {
             u.startsWith("http://", true) || u.startsWith("https://", true) -> u.takeWhile { !it.isWhitespace() }
-            u.contains('.') && !u.contains(' ') -> "https://$u"
+            u.startsWith("file:", true) -> u.takeWhile { !it.isWhitespace() }
+            u.startsWith("/") -> runCatching { File(u.substringBefore('?').substringBefore('#')).toURI().toString() }.getOrDefault(u)
+            u.contains('.') && !u.contains(' ') && !isLocalHtmlReference(u) -> "https://$u"
             else -> extractDirectUrl(u)
                 ?: ("https://www.bing.com/search?q=" + java.net.URLEncoder.encode(u, "UTF-8"))
         }
+    }
+
+    /** 3.7.129：本地 HTML 预览验证未通过时的定向提示（让进度验证和模型都知道「还没修好」）。 */
+    fun localPageHint(url: String, text: String): String {
+        if (!url.contains("127.0.0.1")) return ""
+        val hasErr = text.contains("[页面脚本错误]") || text.contains("[脚本错误]") || text.contains("网页无法打开")
+        if (!hasErr) return ""
+        val tokenLt = text.contains("Unexpected token '<'") || text.contains("Unexpected token <")
+        val dupDoc = text.contains("<!DOCTYPE html>", ignoreCase = true) || Regex("<{1,2}script").containsMatchIn(text)
+        return if (tokenLt && dupDoc)
+            "\n\n【系统提示·验证未通过】本地页面仍有脚本错误，而且源码里出现脚本内部又有 <!DOCTYPE html> 或重复的 <script>/import：这是 HTML 被重复粘贴/拼接的结构损坏，不是缺少常量。不要再往脚本里加 const/几何体；先用 read(offset=起始行-5, limit=30) 看重复段的起始与结束边界（找重复的 </html> 后面接回原代码的位置），再用 edit(path=\"该文件\", fromLine=起始行, toLine=结束行, new=\"\") 按行号删掉重复的那一整段（不需要抄 old），只保留文件开头一个 <!DOCTYPE html> 和原有的一组 import，然后 browser 重开验证直到不再出现 [页面脚本错误]。"
+        else
+            "\n\n【系统提示·验证未通过】本地页面仍有脚本错误（见上方 [页面脚本错误] 与 >> 报错行）；修掉报错行后再用 browser 重开验证，出现干净页面（无 [页面脚本错误]）之前不要结束或说已修好。"
     }
 
     /** Splits the page into parts of about [tokens] and renders part [page] with a header. */
@@ -387,6 +530,11 @@ object BrowserText {
                     (l.contains("link \"") && Regex("(?i)(releases?|\\.apk|下载\\s*apk|download|latest\\b)").containsMatchIn(l))
             }.distinct().take(10)
             if (keyLinks.isNotEmpty()) append("【重点链接】").append(keyLinks.joinToString(" | ") { it.take(110) }).append('\n')
+            // 3.7.98 性能：输入框 / 评论框置顶，收紧快照预算后模型也不用翻页就能找到它们。
+            val fields = s.lines.filter { l ->
+                (l.contains("input:") || l.contains("textarea ") || l.contains("←评论框")) && !l.contains("←弹幕框")
+            }.distinct().take(8)
+            if (fields.isNotEmpty()) append("【输入框】").append(fields.joinToString(" | ") { it.take(160) }).append('\n')
             append(parts[p - 1].toString().trimEnd().ifEmpty { "(empty page)" })
             if (p < parts.size) append("\n…more: browser(action: read, page: ${p + 1})")
         }

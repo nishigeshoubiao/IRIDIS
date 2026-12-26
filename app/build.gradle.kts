@@ -39,8 +39,8 @@ android {
         applicationId = "com.iridis"
         minSdk = 31
         targetSdk = 35
-        versionCode = 3070172
-        versionName = "3.7.72"
+        versionCode = 3070231
+        versionName = "3.7.131"
 
         ndk { abiFilters += "arm64-v8a" }
         if (prebuiltNative == null) externalNativeBuild {
@@ -102,7 +102,7 @@ android {
         release {
             isMinifyEnabled = minifyRelease
             isShrinkResources = minifyRelease
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro")
             // 2.5.0: skip AGP version-control info (extractFullReleaseVersionControlInfo failed: protobuf NoClassDefFound).
             vcsInfo.include = false
             signingConfig = signingConfigs.findByName("release")
@@ -110,6 +110,19 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+        }
+        // 3.7.110: full debug APK had grown past 200 MB (94 MB of unshrunk dex). AGP skips R8
+        // optimization for debuggable build types, so ship a non-debuggable, R8-minified variant
+        // that keeps the same applicationId (.debug), debug key and versionCode so it installs
+        // directly over the existing app without losing data/models.
+        create("slim") {
+            initWith(getByName("debug"))
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("debug")
+            vcsInfo.include = false
         }
     }
 
@@ -132,10 +145,9 @@ android {
             // Central into app storage (GenieXRuntime, 设置 › 模型与后端), like the LiteRT NPU runtime.
             // No name overlaps ours (libiris_llama / libiris_mnn / liblitertlm_jni / sherpa).
             excludes += setOf(
-                "**/libnpu_jni.so", "**/libgeniex*.so", "**/libllama.so", "**/libllama-common.so", "**/libmtmd.so",
-                "**/libggml*.so", "**/libomp.so", "**/libQnn*.so", "**/libhta_hexagon_runtime_*.so",
-                "**/libPlatformValidatorShared.so", "**/libcalculator.so", "**/libCalculator_skel.so",
-                // 2.4.0: stable-diffusion.cpp (≈64 MB) is downloaded with the FLUX.2 / Z-Image models (ImageCatalog.SD_LIB).
+                // 3.7.82: GenieX AAR is stripped to classes/resources only (libs/geniex-android-0.13.0-nojni.aar),
+                // so APK lib/arm64-v8a is free for the official MobiInfer runtime libraries. FastRPC/HTP loads
+                // its DSP skels from nativeLibraryDir, which must be the APK lib dir (readable by adsprpcd).
                 "**/libiris_sd.so",
             )
         }
@@ -155,6 +167,11 @@ android {
         unitTests.isReturnDefaultValues = true
         // Tests read sources/assets by repo-relative paths (app/src/main/...), the same way runtests.sh runs them.
         unitTests.all { it.workingDir = rootDir }
+    }
+
+    // R8 压缩后的功能由真机回归验证；跳过 lintVital，避免在 3GB 构建机上额外占用内存拖慢打包。
+    tasks.configureEach {
+        if (name.startsWith("lintVital") && name.contains("FullSlim")) enabled = false
     }
 
     lint {
@@ -191,7 +208,7 @@ dependencies {
     // Google LiteRT-LM runtime (.litertlm models: Gemma 4, Qwen3.5, …) — full flavour only
     "fullImplementation"(libs.litertlm.android)
     // Qualcomm GenieX 0.8.0 (GGUF on Hexagon / AI Hub QAIRT bundles) — full flavour only; classes only (see packaging).
-    "fullImplementation"(libs.geniex.android)
+    "fullImplementation"(files("libs/geniex-android-0.13.0-nojni.aar"))
     // sherpa-onnx: on-device ASR (SenseVoice), VAD (Silero) and TTS (Kokoro). Fetched by
     // scripts/fetch-deps.sh with a pinned SHA-256. The static-link build folds onnxruntime
     // into one library (≈3 MB smaller than the shared build, one less .so to load).

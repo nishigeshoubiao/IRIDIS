@@ -18,6 +18,7 @@ import java.io.File
 object SdqNative {
     @Volatile var loaded = false
         private set
+    @Volatile private var adspDir: String? = null
 
     /** Null when loaded, else why not (not cached: the files may arrive later). */
     @Synchronized
@@ -44,11 +45,8 @@ object SdqNative {
                 }
                 if (!tmp.renameTo(dst)) throw java.io.IOException("rename ${dst.name}")
             }
-            android.system.Os.setenv(
-                "ADSP_LIBRARY_PATH",
-                LlamaHtpRules.adspPath(dir.absolutePath, System.getenv("ADSP_LIBRARY_PATH")),
-                true,
-            )
+            adspDir = dir.absolutePath
+            restoreAdspPath()
             System.load(File(dir, "libiris_sdq.so").absolutePath)
             loaded = true
             Log.i("IrisSdq", "loaded from $dir (HTP v$arch)")
@@ -56,6 +54,18 @@ object SdqNative {
         } catch (t: Throwable) {
             Log.w("IrisSdq", "load failed", t)
             t.message ?: t.javaClass.simpleName
+        }
+    }
+
+    /** Re-point ADSP_LIBRARY_PATH at the sdq skel folder after libimagegen switched it to nativeLibraryDir. */
+    fun restoreAdspPath() {
+        val dir = adspDir ?: return
+        runCatching {
+            android.system.Os.setenv(
+                "ADSP_LIBRARY_PATH",
+                LlamaHtpRules.adspPath(dir, System.getenv("ADSP_LIBRARY_PATH")),
+                true,
+            )
         }
     }
 
@@ -77,6 +87,10 @@ interface SdApi {
     /** 带单文件模型与 CLIP / T5 的加载（只有上游库有；高通分支退回 [load]）。 */
     fun loadEx(model: String, clipL: String, clipG: String, t5: String, diffusion: String, llm: String, vae: String, backend: String, threads: Int, flashAttn: Boolean): Long =
         load(diffusion, llm, vae, backend, threads, flashAttn)
+    /** 带外部 tokenizer.json（MOSS-Image）；只有上游库 abi ≥ 3 有。 */
+    fun loadEx2(model: String, clipL: String, clipG: String, t5: String, diffusion: String, llm: String, vae: String, tokenizer: String, backend: String, threads: Int, flashAttn: Boolean): Long =
+        loadEx(model, clipL, clipG, t5, diffusion, llm, vae, backend, threads, flashAttn)
+    val supportsTokenizer: Boolean get() = false
     fun free(handle: Long)
     fun cancel(handle: Long)
     fun generate(handle: Long, prompt: String, negative: String, width: Int, height: Int, steps: Int, cfg: Float, seed: Long, listener: SdNative.Progress?): ByteArray?
@@ -88,6 +102,7 @@ interface SdApi {
 
     object Upstream : SdApi {
         override val supportsLoraPreview: Boolean get() = SdNative.abi >= 2
+        override val supportsTokenizer: Boolean get() = SdNative.abi >= 3
         override fun generate2(handle: Long, prompt: String, negative: String, width: Int, height: Int, steps: Int, cfg: Float, seed: Long,
                                loras: List<LoraUse>, preview: Boolean, listener: SdNative.Progress?): ByteArray? =
             if (!supportsLoraPreview) generate(handle, prompt, negative, width, height, steps, cfg, seed, listener)
@@ -97,6 +112,9 @@ interface SdApi {
         override fun load(diffusion: String, llm: String, vae: String, backend: String, threads: Int, flashAttn: Boolean) = SdNative.nativeLoad(diffusion, llm, vae, backend, threads, flashAttn)
         override fun loadEx(model: String, clipL: String, clipG: String, t5: String, diffusion: String, llm: String, vae: String, backend: String, threads: Int, flashAttn: Boolean) =
             SdNative.nativeLoadEx(model, clipL, clipG, t5, diffusion, llm, vae, backend, threads, flashAttn)
+        override fun loadEx2(model: String, clipL: String, clipG: String, t5: String, diffusion: String, llm: String, vae: String, tokenizer: String, backend: String, threads: Int, flashAttn: Boolean) =
+            if (supportsTokenizer) SdNative.nativeLoadEx2(model, clipL, clipG, t5, diffusion, llm, vae, tokenizer, backend, threads, flashAttn)
+            else loadEx(model, clipL, clipG, t5, diffusion, llm, vae, backend, threads, flashAttn)
         override fun free(handle: Long) = SdNative.nativeFree(handle)
         override fun cancel(handle: Long) = SdNative.nativeCancel(handle)
         override fun generate(handle: Long, prompt: String, negative: String, width: Int, height: Int, steps: Int, cfg: Float, seed: Long, listener: SdNative.Progress?) =

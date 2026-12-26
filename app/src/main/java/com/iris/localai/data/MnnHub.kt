@@ -4,6 +4,7 @@ import com.iris.localai.I18n
 import com.iris.localai.R
 import com.iris.localai.engine.edge0.Edge0Assets
 import com.iris.localai.engine.edge0.Edge0Support
+import com.iris.localai.engine.mobi.MobiBundle
 import com.iris.localai.util.HintLog
 import com.iris.localai.util.io.ParallelDownload
 import android.os.StatFs
@@ -97,20 +98,25 @@ class MnnHub(private val repo: ModelRepository) {
             // an Edge0 asset repo — the whole folder (each file chunked + sha256), only on i8mm phones.
             val edge0 = Edge0Assets.isFileSet(all.filter { it.type == "file" && '/' !in it.path }.map { it.path }.toSet())
             if (edge0 && !Edge0Support.deviceOk()) throw IOException(I18n.s(R.string.e265_unsupported))
+            // 3.7.96: MobiInfer Hexagon NPU 分块包（13 个官方模型，ModelScope 国内直连），过滤掉用不到的文件。
+            val repoPaths = all.filter { it.type == "file" }.map { it.path }.toSet()
+            val mobiSpec = if (edge0) null else MobiBundle.specForRepo(repoId)?.takeIf { MobiBundle.isRepoFiles(it, repoPaths) }
+            val mobi = mobiSpec != null
             // a LiteRT-LM repo (litert-community/…) — download its one generic .litertlm file.
-            if (!edge0) pickLiteRtFile(all.filter { it.type == "file" }.map { it.path to it.size })?.let { (path, size) ->
+            if (!edge0 && !mobi) pickLiteRtFile(all.filter { it.type == "file" }.map { it.path to it.size })?.let { (path, size) ->
                 repo.releasePart(partName)
                 return@withContext downloadSingle(order, repoId, path, size)
             }
             // a GGUF repo (no MNN set) — download its one Q4 .gguf file.
-            if (!edge0 && !MnnModels.isModelFileSet(all.filter { it.type == "file" && '/' !in it.path }.map { it.path }.toSet())) {
+            if (!edge0 && !mobi && !MnnModels.isModelFileSet(all.filter { it.type == "file" && '/' !in it.path }.map { it.path }.toSet())) {
                 pickGgufFile(all.filter { it.type == "file" }.map { it.path to it.size })?.let { (path, size) ->
                     repo.releasePart(partName)
                     return@withContext downloadSingle(order, repoId, path, size)
                 }
             }
             val files = all.filter { it.type == "file" && MnnModels.shouldCopy(it.path) }
-            if (!edge0 && !MnnModels.isModelFileSet(files.filter { '/' !in it.path }.map { it.path }.toSet())) {
+                .let { list -> if (mobiSpec != null) list.filter { MobiBundle.shouldDownload(mobiSpec, it.path) } else list }
+            if (!edge0 && !mobi && !MnnModels.isModelFileSet(files.filter { '/' !in it.path }.map { it.path }.toSet())) {
                 throw IOException(I18n.s(R.string.data_5f9c4b, repoId))
             }
             val total = files.sumOf { it.size }
@@ -141,7 +147,11 @@ class MnnHub(private val repo: ModelRepository) {
         }
         repo.refresh()
         LocalModel(target.name, target.absolutePath, MnnModels.folderSize(target),
-            if (Edge0Assets.isAssetDir(target)) ModelFormat.EDGE0 else ModelFormat.MNN)
+            when {
+                Edge0Assets.isAssetDir(target) -> ModelFormat.EDGE0
+                MobiBundle.isBundle(target) -> ModelFormat.MOBI
+                else -> ModelFormat.MNN
+            })
     }
 
     /** One .litertlm file into models/ (resumable through its .part), listed only when complete. */
@@ -178,7 +188,7 @@ class MnnHub(private val repo: ModelRepository) {
      */
     private suspend fun listAll(repoId: String, chosen: DownloadSource, demote: DownloadSource?): Pair<List<DownloadSource>, List<TreeEntry>> {
         val ms = DownloadSources.modelScopeFor(repoId)
-        val order = DownloadSources.order(chosen, ms != null, DownloadSources.lastGood, demote)
+        val order = DownloadSources.order(chosen, ms != null, DownloadSources.lastGood, demote, msOnly = ms?.msOnly == true)
         val results = kotlinx.coroutines.coroutineScope {
             order.map { src ->
                 async(Dispatchers.IO) {

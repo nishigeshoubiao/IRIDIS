@@ -1,5 +1,6 @@
 package com.iris.localai.agent.tools
 
+import com.iris.localai.data.AttachmentKind
 import com.iris.localai.data.ChatImage
 import com.iris.localai.imagegen.Backend
 import com.iris.localai.imagegen.ImageModel
@@ -54,6 +55,8 @@ data class ToolResult(
     val plan: Plan? = null,
     /** workspace-relative pictures the tool made (generate_image), shown on the step card. */
     val images: List<String> = emptyList(),
+    /** 3.7.123: workspace-relative videos the tool made (generate_video), played on the step card. */
+    val videos: List<String> = emptyList(),
     /** 3.7.48: 给带视觉的模型看的图片（本机绝对路径，附在这条工具结果消息上，不写进 output 文本）。 */
     val visionImages: List<String> = emptyList(),
     /** 3.7.1 read：交给模型看的图片（本机绝对路径），跟着这次工具结果进提示（只在能看图的模型上）。 */
@@ -109,8 +112,15 @@ class ToolEnv(
     val knowledge: KnowledgeSearch? = null,
     /** on-device image generation for generate_image (null = not available → "no model" error). */
     val imageGen: ImageGenBackend? = null,
+    /** 3.7.123: on-device video generation for generate_video (null = not available → "no model" error). */
+    val videoGen: VideoGenBackend? = null,
+    /** the video model the user picked for generate_video ("" = 自动). */
+    val videoModelId: String = "",
     /** the image model the user picked for generate_image ("" = 自动). */
     val imageModelId: String = "",
+    /** 3.7.102：生图页当前选中的尺寸（宽、高）；模型没在参数里给 width/height 时沿用，不再固定 512×512。 */
+    val imageWidth: Int = 0,
+    val imageHeight: Int = 0,
     /** free the chat model's memory first when the image model would not fit. */
     val imageMakeRoom: Boolean = true,
     /** 生图低内存模式（总是先卸文本模型、尺寸上限、用完即放）。 */
@@ -199,7 +209,8 @@ private const val MAX_WRITE_CHARS = 200_000
 internal const val MAX_UNDO_BYTES = 20L * 1024 * 1024
 
 private fun requirePath(args: JsonObject): String =
-    Args.str(args, "path", "file", "file_path", "filename") ?: throw IllegalArgumentException("缺少参数 path")
+    Args.str(args, "path", "file", "file_path", "filename", "name", "target")
+        ?: throw IllegalArgumentException("缺少参数 path（收到参数：${gotArgs(args)}）。正确写法：{\"path\":\"文件名\", \"content\":\"...\"}")
 
 private fun looksBinary(bytes: ByteArray): Boolean = bytes.take(4096).any { it == 0.toByte() }
 
@@ -255,14 +266,17 @@ object WriteFileTool : AgentTool {
     override val group = ToolGroup.FILES
     override val name = "write_file"
     override val label = "写入文件"
-    override val description = "新建或整体覆盖文件（覆盖前自动备份，可撤销）"
+    override val description = "新建或追加写入文件；已有 HTML/JS/CSS 禁止整页覆盖（覆盖前自动备份，可撤销）"
     override val promptLine = "write_file(path, content, append?)"
     override val risk = ToolRisk.WRITE
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
         val path = requirePath(args)
-        val content = Args.str(args, "content", "text", "data") ?: throw IllegalArgumentException("缺少参数 content")
+        val rawContent = Args.str(args, "content", "text", "data") ?: throw IllegalArgumentException("缺少参数 content")
+        // 3.7.123：小模型把换行写成字面 \n（整篇单行）时还原成真实换行，避免 HTML/JS 写成一整行坏代码。
+        val content = AgentOutput.repairEscapedText(rawContent)
         if (content.length > MAX_WRITE_CHARS) return ToolResult(false, "Error: content too long", "内容过长")
+        webOverwriteGuard(path, args, env)?.let { return it }
         val f = env.sandbox.resolve(path)
         if (f == env.sandbox.root || f.isDirectory) return ToolResult(false, "Error: $path is a directory", "是文件夹")
         // 3.3.4：覆盖前的撤销备份会整份复制原文件，超大文件会撑满存储，直接拒绝
@@ -307,8 +321,46 @@ object EditFileTool : AgentTool {
     override val name = "edit_file"
     override val label = "修改文件"
     override val description = "只改文件的一段或在某行前插入（修改前自动备份，可撤销）"
-    override val promptLine = "edit_file(path, old, new, all?): replace exact text; or new + line=N to insert before line N"
+    override val promptLine = "edit_file(path, old, new, all?): replace exact text; or new + line=N to insert before line N; or fromLine=A, toLine=B, new=\"\" to replace/delete lines A..B (inclusive, new omitted = delete)"
     override val risk = ToolRisk.WRITE
+
+    /** 3.7.121：edit 参数校验——兼容小模型常见别名，缺参数时说明收到什么、正确写法是什么。 */
+    private fun editPath(args: JsonObject): String? =
+        Args.str(args, "path", "file", "file_path", "filename", "name", "target")?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun editOld(args: JsonObject): String? =
+        Args.str(args, "old", "old_string", "old_text", "oldText", "old_str", "oldString", "search", "find", "before")
+
+    private fun editNew(args: JsonObject): String? =
+        Args.str(args, "new", "new_string", "new_text", "newText", "new_str", "newString", "replace", "replacement", "content", "text", "after", "code", "insert", "body", "snippet", "value")
+
+    private fun editLine(args: JsonObject): Int? =
+        Args.int(args, "line", "insert_line", "before_line", "line_number", "at")
+
+    /** 3.7.130：按行号删除/替换一段（fromLine..toLine 含首尾，1 起）。 */
+    private fun editFromLine(args: JsonObject): Int? =
+        Args.int(args, "fromLine", "from_line", "startLine", "start_line", "start_line_number", "begin_line", "firstLine", "first_line")
+
+    private fun editToLine(args: JsonObject): Int? =
+        Args.int(args, "toLine", "to_line", "endLine", "end_line", "end_line_number", "lastLine", "last_line")
+
+    private fun editDeleteCount(args: JsonObject): Int? =
+        Args.int(args, "delete", "delete_count", "deleteCount", "remove_lines", "delete_lines")
+
+    /** 3.7.130：把第 [from]–[to] 行（1 起、含首尾）替换成 [new]；new 为空 = 删除这些行。 */
+    fun replaceLines(text: String, from: Int, to: Int, new: String): String? {
+        val nl = if (text.contains("\r\n")) "\r\n" else "\n"
+        val lines = if (text.isEmpty()) mutableListOf() else text.split(nl).toMutableList()
+        val trailing = lines.isNotEmpty() && lines.last().isEmpty()
+        val count = if (trailing) lines.size - 1 else lines.size
+        if (from < 1 || to < from || from > count) return null
+        val a = (from - 1).coerceIn(0, count)
+        val b = to.coerceIn(from, count)
+        val repl = if (new.isEmpty()) emptyList() else new.replace("\r\n", "\n").removeSuffix("\n").split("\n")
+        lines.subList(a, b).clear()
+        lines.addAll(a, repl)
+        return lines.joinToString(nl)
+    }
 
     /** 在第 [line] 行（1 起）前插入 [new]；超过行数 = 追加到末尾。纯函数。 */
     fun insert(text: String, new: String, line: Int): String {
@@ -323,13 +375,36 @@ object EditFileTool : AgentTool {
     }
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
-        val path = requirePath(args)
-        val old = Args.str(args, "old", "old_string", "old_text", "search", "find")
-        val new = Args.str(args, "new", "new_string", "new_text", "replace", "replacement", "content", "text")
-            ?: throw IllegalArgumentException("缺少参数 new")
-        val line = Args.int(args, "line", "insert_line", "before_line", "at")
+        val got = gotArgs(args)
+        val path = editPath(args) ?: throw IllegalArgumentException(
+            "缺少参数 path（收到参数：$got）。正确写法：edit(path=\"文件名\", old=\"要替换的原文\", new=\"替换后的新内容\")；只改一处，不要整页重写"
+        )
+        val old = editOld(args)?.let { AgentOutput.repairEscapedText(it) }
+        val line = editLine(args)
+        val deleteCount = editDeleteCount(args)
+        val toRaw = editToLine(args)
+        val from = editFromLine(args) ?: if ((toRaw != null || deleteCount != null) && old == null && line != null) line else null
+        val to = toRaw ?: when {
+            from != null && deleteCount != null && deleteCount > 0 -> from + deleteCount - 1
+            from != null -> from
+            else -> null
+        }
+        val isRange = from != null
+        val newRaw = if (isRange) editNew(args) else editNew(args) ?: throw IllegalArgumentException(
+            if (line != null) "缺少要插入的代码参数 new（收到参数：$got）。line=$line 只是插入位置，必须在同一次 edit 调用里同时给 new=\"要插入的代码\"；正确写法：{\"path\":\"$path\",\"line\":$line,\"new\":\"const greenLightGeo = new THREE.SphereGeometry(0.2, 16, 16);\"}。不要把代码写在正文或工具调用之后（工具调用之后的内容会被丢弃）。"
+            else "缺少参数 new（收到参数：$got）。正确写法：{\"path\":\"$path\",\"old\":\"原样复制的旧代码\",\"new\":\"修正后的新代码\"}；或在第 N 行前插入：{\"path\":\"$path\",\"line\":N,\"new\":\"要插入的代码\"}；或按行号删除/替换：{\"path\":\"$path\",\"fromLine\":A,\"toLine\":B,\"new\":\"\"}"
+        )
+        val new = AgentOutput.repairEscapedText(newRaw.orEmpty())
         val all = Args.bool(args, "all", "replace_all") ?: false
-        if (old.isNullOrEmpty() && line == null) throw IllegalArgumentException("缺少参数 old（或给 line 在该行前插入）")
+        if (!isRange && old.isNullOrEmpty() && line == null) throw IllegalArgumentException(
+            "缺少参数 old（收到参数：$got）。edit 需要 old + new 替换报错的那几行；或在第 N 行前插入时给 line=N + new；或按行号删除/替换一段：fromLine=A + toLine=B + new=\"\"。" +
+                "不要改用 write 整页覆盖已有 HTML；正确示例：{\"path\":\"$path\",\"old\":\"旧的一行代码\",\"new\":\"新的一行代码\"}"
+        )
+        if (isRange) {
+            val f0 = from!!
+            val t0 = to ?: f0
+            if (f0 < 1 || t0 < f0) throw IllegalArgumentException("行号无效：fromLine=$f0, toLine=$t0（行号从 1 开始，且 toLine 不能小于 fromLine）")
+        }
         val f = env.sandbox.resolve(path)
         if (f == env.sandbox.root || f.isDirectory) return ToolResult(false, "Error: $path is a directory", "是文件夹")
         val rel = env.sandbox.relative(f)
@@ -340,7 +415,15 @@ object EditFileTool : AgentTool {
         val bytes = if (direct) f.readBytes() else extBytes!!
         if (looksBinary(bytes)) return ToolResult(false, "Error: binary file, cannot edit as text", "二进制文件")
         val text = String(bytes, Charsets.UTF_8)
-        val (out, okText, okSummary) = if (old.isNullOrEmpty()) {
+        val (out, okText, okSummary) = if (isRange) {
+            val f0 = from!!
+            val t0 = to ?: f0
+            val edited = replaceLines(text, f0, t0, new)
+                ?: throw IllegalArgumentException("行号超出范围：fromLine=$f0, toLine=$t0（文件共 ${text.split("\n").let { if (it.isNotEmpty() && it.last().isEmpty()) it.size - 1 else it.size }} 行）")
+            val what = if (new.isEmpty()) "deleted" else "replaced"
+            val cn = if (new.isEmpty()) "已删除" else "已替换"
+            Triple(edited, "OK: $what lines $f0-$t0 of $rel", "$cn $rel · 第 $f0-$t0 行")
+        } else if (old.isNullOrEmpty()) {
             Triple(insert(text, new, line!!), "OK: inserted ${new.lines().size} line(s) before line $line of $rel", "已插入 $rel · 第 $line 行前")
         } else when (val r = EditPatch.apply(text, old, new, all)) {
             is EditPatch.Result.Err -> return ToolResult(false, "Error: ${r.message}", r.message.substringBefore('；').take(40))
@@ -444,6 +527,10 @@ object WebFetchTool : AgentTool {
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
         val url = Args.str(args, "url", "link", "href") ?: throw IllegalArgumentException("缺少参数 url")
+        // 3.7.111: don't try DNS on a local file; the browser opens it via the loopback preview server.
+        if (url.trim().trim('"', '\'', '`').startsWith("file:", true)) {
+            return ToolResult(false, "Error: file:// 是本地文件，不能用联网读取（web/web_fetch）；请改用 browser(action=\"open\", url=\"$url\")，浏览器会自动映射到 127.0.0.1 预览。", "本地文件请用 browser")
+        }
         val fetcher = env.fetcher ?: return ToolResult(false, "Error: network is not available", "不可用")
         val r = fetcher.fetch(url.trim())
         if (r.status !in 200..299) return ToolResult(false, "Error: HTTP ${r.status} for ${r.finalUrl}", "HTTP ${r.status}")
@@ -477,14 +564,22 @@ interface ImageGenBackend {
     suspend fun makeRoom(model: ImageModel): (suspend () -> Unit)? = null
     /** 低内存模式：不看内存，直接卸载文本模型；返回装回的动作。 */
     suspend fun makeRoomAlways(): (suspend () -> Unit)? = null
+    /** 3.7.90：切换生图模型前，用已加载的聊天模型把简短描述补成完整提示词；失败返回 null。 */
+    suspend fun expandPrompt(prompt: String, tagStyle: Boolean): String? = null
     /** frees the image model right away (before the chat model is loaded back). */
     fun releaseNow() {}
+    /** 3.7.101：等生图进程真正释放模型（nativeFree）后再返回，避免聊天模型和 MOSS 抢内存。 */
+    suspend fun releaseNowAndWait() { releaseNow() }
+    /** 3.7.99: agent 没法弹「仍然生成」按钮；内存预检误报时让下一次生成跳过预检一次。 */
+    fun allowOversizeOnce() {}
 }
 
 /** lets generate_image take the chat model's memory for a while. */
 interface ChatModelYield {
     /** Unloads the loaded chat model; returns the action that loads it again (null = none was loaded). */
     suspend fun yieldModel(): (suspend () -> Unit)?
+    /** 3.7.90：聊天模型还在时，先让它把生图提示词补全。 */
+    suspend fun expandPrompt(prompt: String, tagStyle: Boolean): String? = null
 }
 
 /** rough memory a 生图 model needs while running (weights + activations + runtime). Pure. */
@@ -506,7 +601,7 @@ object GenerateImageTool : SuspendTool {
     override val label = "生图"
     override val description = "用本机模型生成或修改图片（约 1 分钟），保存到工作区 images/"
     // negative_prompt, seed, strength, width, height, steps, cfg are accepted but not advertised (prompt budget).
-    override val promptLine = "generate_image(prompt, image?): on-device STILL IMAGE only; call ONLY when the user explicitly asks to generate/draw/edit a picture (omit image for new; image ONLY to edit an attached/named file; list_tags=true returns tags). NEVER call for video requests or when the user only asks you to write a prompt — then just write the prompt text."
+    override val promptLine = "generate_image(prompt, image?): on-device STILL IMAGE only; call ONLY when the user explicitly asks to generate/draw/edit a picture (omit image for new; to edit an attached/named image pass image=\"@attachment_path:1\" or its name/workspace path — omitting image with an image attachment also auto-uses this turn's first image; list_tags=true returns tags). Write prompt as a rich, concrete visual description (subject, action, scene, composition, lighting, style, quality) — expand a short user request instead of copying it verbatim. NEVER call for video requests or when the user only asks you to write a prompt — then just write the prompt text."
     /** 角色卡: the card's image style, put in front of the prompt in that card's chats ("" = none). */
     @Volatile var imageStyle: String = ""
     fun withStyle(p: Parsed, style: String): Parsed =
@@ -525,8 +620,8 @@ object GenerateImageTool : SuspendTool {
 
     private fun num(args: JsonObject, vararg keys: String): Double? = Args.str(args, *keys)?.trim()?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
 
-    const val YIELDED = "内存不足，已暂时卸载文本模型"
-    const val RELOADING = "重新加载文本模型…"
+    const val YIELDED = "已暂时卸载聊天模型，切换到生图模型…"
+    const val RELOADING = "生图完成，正在切回聊天模型…"
 
     /**
      * [preferredId] when downloaded and able to take this call; otherwise automatic — with a reference
@@ -535,8 +630,8 @@ object GenerateImageTool : SuspendTool {
      */
     fun pickModel(models: List<ImageModel>, preferredId: String, withRef: Boolean): ImageModel? {
         val sd = Backend.SDCPP
-        val qnn = Backend.QNN
-        val takesRef = { m: ImageModel -> m.backend != qnn && m.backend != sd }
+        // 3.7.110: only MOSS-Image on Hexagon NPU takes a reference image now.
+        val takesRef = { m: ImageModel -> m.mossNpu && com.iris.localai.imagegen.MossNpuNative.supported && !com.iris.localai.imagegen.MossNpuNative.initFailed }
         if (preferredId.isNotEmpty()) models.firstOrNull { it.id == preferredId && (!withRef || takesRef(it)) }?.let { return it }
         if (withRef) return models.firstOrNull(takesRef)
         return models.firstOrNull { it.backend != sd } ?: models.firstOrNull()
@@ -562,14 +657,31 @@ object GenerateImageTool : SuspendTool {
     /** The reference image as a file inside the sandbox (throws [SandboxException] outside it). */
     fun resolveImage(path: String, env: ToolEnv): File = env.sandbox.resolve(path)
 
+    /**
+     * 3.7.102：生图页选的尺寸 → 该模型可用档位；优先同档，其次同比例（如 768×1024 → SD1.5 的 576×768），
+     * 否则退回模型默认。
+     */
+    fun preferredSize(model: ImageModel, w: Int, h: Int): Pair<Int, Int>? {
+        if (w <= 0 || h <= 0) return null
+        val opts = com.iris.localai.imagegen.ImageSizes.options(model, com.iris.localai.imagegen.LoraArch.UNKNOWN, emptyList())
+        if (opts.any { it.width == w && it.height == h }) return w to h
+        val r = w.toDouble() / h
+        return opts.firstOrNull { kotlin.math.abs(it.width.toDouble() / it.height - r) < 0.02 }?.let { it.width to it.height }
+    }
+
     /** Builds the normalized request for [model] (model defaults where the call left a value out). */
-    fun request(p: Parsed, model: ImageModel, initImage: String?, lowMem: Boolean = false): ImageRequest =
-        ImageRequest(lowMem = lowMem,
+    fun request(p: Parsed, model: ImageModel, initImage: String?, lowMem: Boolean = false,
+                defaultWidth: Int = 0, defaultHeight: Int = 0): ImageRequest {
+        val picked = preferredSize(model, defaultWidth, defaultHeight)
+        val w = p.width ?: picked?.first ?: model.fixedSize ?: 512
+        val h = p.height ?: picked?.second ?: model.fixedSize ?: 512
+        return ImageRequest(lowMem = lowMem,
             prompt = p.prompt, negative = p.negative,
-            width = p.width ?: model.fixedSize ?: 512, height = p.height ?: model.fixedSize ?: 512,
+            width = w, height = h,
             steps = p.steps ?: model.defaultSteps, cfg = p.cfg ?: model.defaultCfg, seed = p.seed,
             initImagePath = initImage, strength = p.strength,
         ).normalize(model)
+    }
 
     /** list_tags=true（或 prompt 为空且要标签）→ 返回标签库，供模型挑选。 */
     fun wantsTags(args: JsonObject): Boolean =
@@ -582,6 +694,34 @@ object GenerateImageTool : SuspendTool {
             negative = PromptExpand.negative(p.negative, model.tagStyle))
     }
 
+    /**
+     * 3.7.115: map model/user image references to a current-turn image attachment.
+     * Accepts @attachment_path:N / @attachment:N, 1-based index, name (with/without ext), 素材N / 图N, or absolute path.
+     * Returns null for an ordinary workspace path so the sandbox resolver handles it.
+     */
+    private fun attachmentRef(raw: String?, attachments: List<com.iris.localai.data.Attachment>): com.iris.localai.data.Attachment? {
+        if (raw == null || attachments.isEmpty()) return null
+        val t = raw.trim()
+        if (t.isEmpty()) return null
+        attachments.firstOrNull { it.kind == AttachmentKind.IMAGE && (it.path == t || it.path.substringAfterLast('/') == t.substringAfterLast('/')) }?.let { return it }
+        val m = Regex("^@attachment(?:_path|_uri|_datauri)?:\\s*(.+)$", RegexOption.IGNORE_CASE).matchEntire(t)
+        val ref = (m?.groupValues?.get(1) ?: t).trim().removeSurrounding("\"")
+        val num = ref.toIntOrNull()
+            ?: Regex("^(?:素材|图|图片|附件|#)?\\s*([0-9]+)\\s*(?:张|号)?$").matchEntire(ref)?.groupValues?.get(1)?.toIntOrNull()
+        if (num != null && num in 1..attachments.size) return attachments[num - 1].takeIf { it.kind == AttachmentKind.IMAGE }
+        return attachments.firstOrNull { it.kind == AttachmentKind.IMAGE && (it.name.equals(ref, true) || it.name.substringBeforeLast('.').equals(ref, true)) }
+    }
+
+    /** Auto-pick the reference image when the model omitted image: explicit 素材N in prompt, else first image attachment. */
+    private fun pickAttachmentImage(prompt: String, requested: String?, attachments: List<com.iris.localai.data.Attachment>): com.iris.localai.data.Attachment? {
+        val images = attachments.filter { it.kind == AttachmentKind.IMAGE }
+        if (images.isEmpty()) return null
+        attachmentRef(requested, attachments)?.let { return it }
+        val n = Regex("(?:素材|图片|图)\\s*(?:#|#?\\s*)([0-9]+)").find(prompt)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (n != null && n in 1..attachments.size) attachments[n - 1].takeIf { it.kind == AttachmentKind.IMAGE }?.let { return it }
+        return images.first()
+    }
+
     override suspend fun runSuspend(args: JsonObject, env: ToolEnv, progress: (String) -> Unit): ToolResult {
         if (wantsTags(args) && Args.str(args, "prompt", "text", "description", "query").isNullOrBlank()) {
             val models = env.imageGen?.runnableModels().orEmpty()
@@ -590,11 +730,20 @@ object GenerateImageTool : SuspendTool {
             return ToolResult(true, "Prompt tags (pick a few, join with commas" + (if (tagStyle) ", Danbooru style" else "") + "):\n$text", "已读取标签库")
         }
         val p = parse(args)
-        val init: File? = p.image?.let { path ->
-            val f = resolveImage(path, env)
-            if (!f.isFile) return notFound(path, env)
+        // 3.7.115: 附件图片直接作为以图生图底图（以前只把附件名写进提示词、generate_image 没收到 image，退化成文生图）。
+        val attachmentImage = pickAttachmentImage(p.prompt, p.image, env.attachments)
+        val init: File? = if (attachmentImage != null) {
+            val f = File(attachmentImage.path)
+            if (!f.isFile) return ToolResult(false, "Error: reference image not found: ${attachmentImage.name}", "参考图不存在")
             f
+        } else {
+            p.image?.let { path ->
+                val f = resolveImage(path, env)
+                if (!f.isFile) return notFound(path, env)
+                f
+            }
         }
+        if (init != null && attachmentImage == null) progress("使用参考图：${p.image}")
         val models = env.imageGen?.runnableModels().orEmpty()
         if (models.isEmpty()) return ToolResult(false, "Error: $NO_MODEL", NO_MODEL.substringBefore('：'))
         // A reference image needs a model that takes one (not the fixed-size NPU context binary).
@@ -602,24 +751,54 @@ object GenerateImageTool : SuspendTool {
         // model stays loaded, so the lighter models go first; an sd.cpp model only when it is the one downloaded.
         // the model picked in 设置 › 智能体 › 生图 wins when it can take this call.
         val model = pickModel(models, env.imageModelId, init != null)
-            ?: return ToolResult(false, "Error: the available image model cannot edit a picture; call without image", "该模型暂不支持参考图")
+            ?: return ToolResult(false, "Error: no downloaded MOSS-Image NPU model can edit a picture; call without image or download MOSS-Image NPU", "参考图编辑需要 MOSS-Image NPU 模型")
         val backend = env.imageGen ?: return ToolResult(false, "Error: image generation is not available", "不可用")
-        val req = request(expand(withStyle(p, imageStyle), model, env.imageExpand), model, init?.path, env.imageLowMem)
-        // not enough memory next to the chat model → unload it, generate, free the image model, load it back.
-        // 低内存模式总是先卸。
-        val restore = if (env.imageLowMem) runCatching { backend.makeRoomAlways() }.getOrNull()
-            else if (env.imageMakeRoom) runCatching { backend.makeRoom(model) }.getOrNull() else null
+        // 3.7.90：聊天模型还在内存里时先让它补全提示词，再卸掉它换生图模型。
+        val styled = withStyle(p, imageStyle)
+        val aiExpanded = if (env.imageExpand && init == null && PromptExpand.needed(styled.prompt)) {
+            progress("正在让聊天模型补全生图提示词…")
+            // 3.7.101：把用户原话（如「一定要像她」）一起交给扩写，避免只拿到角色名后画成泛化路人。
+            val expandInput = buildString {
+                append(styled.prompt)
+                val u = env.userText.trim()
+                if (u.isNotEmpty() && !u.contains(styled.prompt)) append("\nUser request: ").append(u)
+            }
+            backend.expandPrompt(expandInput, model.tagStyle)
+                ?.let { PromptExpand.clean(it, styled.prompt) }
+                ?.let { if (model.tagStyle) com.iris.localai.imagegen.PromptOrder.arrange(it) else it }
+        } else null
+        val expanded = if (aiExpanded != null) {
+            styled.copy(prompt = aiExpanded, negative = styled.negative.ifBlank { PromptExpand.negative("", model.tagStyle) })
+        } else {
+            expand(styled, model, env.imageExpand).let {
+                if (env.imageExpand && it.negative.isBlank()) it.copy(negative = PromptExpand.negative("", model.tagStyle)) else it
+            }
+        }
+        val req = request(expanded, model, init?.path, env.imageLowMem, env.imageWidth, env.imageHeight)
+        // 3.7.90：不管内存够不够，开始生图都先卸聊天模型，生图完释放生图模型再切回聊天模型。
+        val restore = runCatching { backend.makeRoomAlways() }.getOrNull()
         if (restore != null) progress(YIELDED)
         // the model in use is always named.
         progress("${model.name} 生成中…")
-        val result = try {
+        suspend fun generateOnce(): Result<ByteArray> = try {
             backend.generate(req, model) { step, total -> progress("${model.name} 生成中 $step/$total") }
         } catch (e: kotlinx.coroutines.CancellationException) {
             backend.cancel(); throw e
+        }
+        val result = try {
+            var r = generateOnce()
+            // 3.7.99：16 GB 手机上 MOSS-Image FP16 等大模型的保守内存预检常常直接拒掉；
+            // 聊天模型此时已经卸载。和生图页「仍然生成」一样，SDCPP 模型预检失败时强制再试一次。
+            if (r.exceptionOrNull() is com.iris.localai.imagegen.SdRules.LowMemory && model.backend == Backend.SDCPP) {
+                progress("${model.name} 内存预检未通过，按「仍然生成」重试…")
+                backend.allowOversizeOnce()
+                r = generateOnce()
+            }
+            r
         } finally {
             if (restore != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                runCatching { backend.releaseNow() }
-                kotlinx.coroutines.delay(500)
+                runCatching { backend.releaseNowAndWait() }
+                kotlinx.coroutines.delay(200)
                 progress(RELOADING)
                 runCatching { restore() }
             }
@@ -629,9 +808,118 @@ object GenerateImageTool : SuspendTool {
         val rel = if (env.sandbox.inside(file.canonicalFile)) env.sandbox.relative(file) else file.path
         return ToolResult(
             true,
-            "saved: $rel (model ${model.name}, seed ${req.seed}, ${req.width}x${req.height})",
+            "saved: $rel (model ${model.name}, seed ${req.seed}, ${req.width}x${req.height}" +
+                (init?.let { ", reference ${attachmentImage?.name ?: it.name}, strength ${req.strength}" } ?: "") + ")",
             "已用 ${model.name} 生成 $rel",
             images = listOf(rel),
+        )
+    }
+}
+
+/** 3.7.123: what generate_video needs from AI 视频 (downloaded runnable video models + :imagegen process). */
+interface VideoGenBackend {
+    /** [width]/[height] are the model's default frame size; [needsImage] = requires a first-frame picture. */
+    data class Model(val id: String, val name: String, val width: Int, val height: Int, val needsImage: Boolean = false)
+
+    /** Downloaded models that can generate here, in preference order (H3 with audio first). */
+    fun runnableModels(): List<Model>
+    /** Unloads the chat model first (same as generate_image); returns how to load it back. */
+    suspend fun makeRoomAlways(): (suspend () -> Unit)? = null
+    /** Frees a loaded 生图 NPU model before the video engine loads. */
+    suspend fun releaseImageEngine() {}
+    suspend fun generate(
+        model: Model, prompt: String, negative: String, width: Int, height: Int,
+        durationSec: Float, seed: Long, initImagePath: String?,
+        onProgress: (step: Int, total: Int) -> Unit, onStatus: (String) -> Unit,
+    ): Result<File>
+    /** Copies the MP4 into the workspace `videos/VID_….mp4` and returns the file. */
+    fun save(mp4: File): File
+    fun cancel() {}
+}
+
+/**
+ * 3.7.123 `generate_video`: on-device text-to-video (MiniMax H3 with audio / Wan 2.2) through the
+ * AI 视频 runtime in the `:imagegen` process — same flow as generate_image: unload the chat model,
+ * generate, save `videos/VID_….mp4`, switch the chat model back.
+ */
+object GenerateVideoTool : SuspendTool {
+    override val group = ToolGroup.OTHER
+    override val name = "generate_video"
+    override val label = "生成视频"
+    override val description = "用本机模型生成带声音的视频（约 3 分钟），保存到工作区 videos/"
+    override val promptLine = "generate_video(prompt, duration?, width?, height?, seed?): on-device VIDEO with audio; call ONLY when the user explicitly asks to generate/make/shoot a video clip (e.g. \"生成一段 3 秒的…视频\"). NEVER refuse with \"我无法生成视频\" — call this tool instead. Write prompt as a rich, concrete video description (subject + action + scene + camera movement + lighting/style); keep the user's subject and duration. Default 832x480, 3s. Saved to workspace videos/."
+    override val risk = ToolRisk.WRITE
+    override val defaultPermission: Permission get() = Permission.ALLOW
+
+    const val NO_MODEL = "没有可用的视频模型：请在侧栏「AI 视频」下载 MiniMax H3（带声音）或 Wan 2.2 Turbo 5B"
+    const val YIELDED = "已暂时卸载聊天模型，切换到视频模型…"
+    const val RELOADING = "视频生成完成，正在切回聊天模型…"
+
+    private fun num(args: JsonObject, vararg keys: String): Double? = Args.str(args, *keys)?.trim()?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+
+    override suspend fun runSuspend(args: JsonObject, env: ToolEnv, progress: (String) -> Unit): ToolResult {
+        val prompt = Args.str(args, "prompt", "text", "description", "query")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalArgumentException("缺少参数 prompt")
+        val backend = env.videoGen ?: return ToolResult(false, "Error: $NO_MODEL", NO_MODEL.substringBefore('：'))
+        val models = backend.runnableModels()
+        if (models.isEmpty()) return ToolResult(false, "Error: $NO_MODEL", NO_MODEL.substringBefore('：'))
+        val images = env.attachments.filter { it.kind == AttachmentKind.IMAGE }
+        val imageArg = Args.str(args, "image", "first_frame", "init_image", "image_path", "path")?.trim()?.takeIf { it.isNotEmpty() }
+        val init: File? = when {
+            imageArg != null && (imageArg.startsWith("@attachment") || images.any { it.name.equals(imageArg, true) }) -> {
+                val n = Regex("([0-9]+)").find(imageArg)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                File((n?.let { images.getOrNull(it - 1) } ?: images.firstOrNull())?.path ?: "")
+            }
+            imageArg != null -> env.sandbox.resolve(imageArg)
+            images.isNotEmpty() -> File(images.first().path)
+            else -> null
+        }?.takeIf { it.isFile }
+        // picked model first when it can take this call, else the first model (H3 → Wan 5B → Wan 14B I2V).
+        val model = (models.firstOrNull { it.id == env.videoModelId && (!it.needsImage || init != null) }
+            ?: models.firstOrNull { !it.needsImage || init != null }
+            ?: models.first())
+            .let { m ->
+                if (m.needsImage && init == null) return ToolResult(false,
+                    "Error: ${m.name} 需要一张首帧图片；请让用户先发一张图，或在「AI 视频」下载 MiniMax H3（带声音）/ Wan 2.2 Turbo 5B 做文生视频",
+                    "需要首帧图片")
+                m
+            }
+        val negative = Args.str(args, "negative_prompt", "negative", "neg")?.trim().orEmpty()
+        val duration = (num(args, "duration", "seconds", "sec", "length")?.toFloat() ?: 3f).coerceIn(1f, 5f)
+        val width = num(args, "width", "w")?.toInt() ?: model.width
+        val height = num(args, "height", "h")?.toInt() ?: model.height
+        val seed = num(args, "seed")?.toLong()?.takeIf { it >= 0 } ?: -1L
+        val restore = runCatching { backend.makeRoomAlways() }.getOrNull()
+        if (restore != null) progress(YIELDED)
+        runCatching { backend.releaseImageEngine() }
+        progress("${model.name} 生成中…")
+        val result = try {
+            backend.generate(model, prompt, negative, width, height, duration, seed, init?.path,
+                onProgress = { step, total ->
+                    if (total > 0) progress("${model.name} 生成中 $step/$total")
+                    else progress("${model.name} ${if (step > 0) "加载/采样准备（$step）…" else "加载模型/解码…"}")
+                },
+                onStatus = { text -> if (text.isNotBlank()) progress(text) },
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            backend.cancel(); throw e
+        } finally {
+            if (restore != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                // 3.7.124：视频子进程若因内存不足被系统杀掉，多等一会让系统回收内存再装回聊天模型，避免误报「内存不足」。
+                kotlinx.coroutines.delay(600)
+                progress(RELOADING)
+                runCatching { restore() }
+            }
+        }
+        val mp4 = result.getOrElse { e -> return ToolResult(false, "Error: video generation failed: ${e.message ?: e.javaClass.simpleName}", (e.message ?: "视频生成失败").take(40)) }
+        val file = backend.save(mp4)
+        val rel = if (env.sandbox.inside(file.canonicalFile)) env.sandbox.relative(file) else file.path
+        return ToolResult(
+            true,
+            "saved: $rel (video, model ${model.name}, ${width}x${height}, ${duration}s" +
+                (init?.let { ", first frame ${it.name}" } ?: "") + ", with audio)",
+            "已用 ${model.name} 生成 $rel",
+            videos = listOf(rel),
         )
     }
 }
@@ -646,7 +934,7 @@ object AgentTools {
         // 3.7.1 拆开版：list · read · write · edit · tidy · web · plan · skill · screen · generate_image（+ memory、calculator、mcp_*）；删 activate
         // 本分支保留：browser（内置浏览器操控）+ 补齐的 attachment / image_search / read_image
         ListTool, ReadTool, WriteTool, EditTool, TidyTool, MemoryTool, PlanTool, WebTool,
-        BrowserTool, SkillTool, GenerateImageTool, CalculatorTool, AttachmentTool, ImageSearchTool, ReadImageTool,
+        BrowserTool, SkillTool, GenerateImageTool, GenerateVideoTool, CalculatorTool, AttachmentTool, ImageSearchTool, ReadImageTool,
     )
 
     /**
@@ -678,10 +966,10 @@ object AgentTools {
      * the tools of one agent reply — enabled in settings, minus those whose backing is
      * missing (recall without the history database, memory while memory is off).
      */
-    fun enabled(s: AgentSettings, historyAvailable: Boolean, memoryOn: Boolean, knowledgeOn: Boolean = false, imageGenOn: Boolean = false): List<AgentTool> =
+    fun enabled(s: AgentSettings, historyAvailable: Boolean, memoryOn: Boolean, knowledgeOn: Boolean = false, imageGenOn: Boolean = false, videoGenOn: Boolean = false): List<AgentTool> =
         all.filter { MemoryGate.listed(it, s, memoryOn) }.filter {
-                // generate_image only while a runnable image model is downloaded (no prompt cost otherwise).
-                (it.name != GenerateImageTool.name || imageGenOn)
+                // generate_image / generate_video only while a runnable image / video model is downloaded (no prompt cost otherwise).
+                (it.name != GenerateImageTool.name || imageGenOn) && (it.name != GenerateVideoTool.name || videoGenOn)
         } + runCatching { mcp() }.getOrDefault(emptyList())
 }
 

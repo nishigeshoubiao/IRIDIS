@@ -662,6 +662,24 @@ fun PerformancePage(vm: SettingsViewModel, onBack: () -> Unit, onOpen: (Settings
                     range = TS.range(TG.MIN_C, TG.MAX_C), steps = TS.steps(TG.MIN_C, TG.MAX_C),
                 ) { v -> vm.update { it.copy(thermalLimitC = TS.value(v, TG.MIN_C, TG.MAX_C)) } }
                 Divider()
+                // 3.7.77 暂停温度：到点暂停生成（保留上下文/KV），电池降 2°C 后从原位置自动接着生成
+                val pauseResumeC = (s.thermalPauseC - ThermalGovernor.PAUSE_HYSTERESIS_C.toInt())
+                    .coerceAtLeast(ThermalGovernor.PAUSE_MIN_C)
+                CompactTempRow(
+                    I18n.s(R.string.b376_pause_temp),
+                    value = if (TS.unlimited(s.thermalPauseC)) I18n.s(R.string.b370_unlimited) else "${s.thermalPauseC}°C",
+                    subtitle = if (TS.unlimited(s.thermalPauseC)) I18n.s(R.string.b376_pause_off, nowText)
+                    else if (thermal.paused) I18n.s(R.string.b376_pause_paused, nowText, s.thermalPauseC, pauseResumeC)
+                    else I18n.s(R.string.b376_pause_on, nowText, s.thermalPauseC, pauseResumeC),
+                    position = TS.position(s.thermalPauseC, ThermalGovernor.PAUSE_MIN_C, ThermalGovernor.PAUSE_MAX_C),
+                    range = TS.range(ThermalGovernor.PAUSE_MIN_C, ThermalGovernor.PAUSE_MAX_C),
+                    steps = TS.steps(ThermalGovernor.PAUSE_MIN_C, ThermalGovernor.PAUSE_MAX_C),
+                ) { v ->
+                    vm.update {
+                        it.copy(thermalPauseC = TS.value(v, ThermalGovernor.PAUSE_MIN_C, ThermalGovernor.PAUSE_MAX_C))
+                    }
+                }
+                Divider()
                 // ② 终止温度：到点立刻停止并卸载所有模型，要手动重新加载（原终止温度）
                 CompactTempRow(
                     I18n.s(R.string.settings_6f5c6c),

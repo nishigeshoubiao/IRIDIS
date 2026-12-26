@@ -21,7 +21,7 @@ class ImageCatalogTest {
     @Test fun idsUniqueAndKnown() {
         val ids = ImageCatalog.all.map { it.id }
         assertEquals(ids.size, ids.toSet().size)
-        assertEquals(listOf("sd15-qnn", "sd15-gguf", "flux2-klein-4b", "z-image-turbo"), ids)
+        assertEquals(listOf("sd15-qnn", "sd15-gguf", "flux2-klein-4b", "z-image-turbo", "moss-image-q4", "moss-image-fp16"), ids)
     }
 
     @Test fun invariants() {

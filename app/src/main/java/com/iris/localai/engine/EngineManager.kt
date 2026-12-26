@@ -27,8 +27,11 @@ import com.iris.localai.data.SettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +50,11 @@ object IdleUnloadRule {
     fun canUnload(generating: Boolean, generationLocked: Boolean, registeredRequests: Int, reloading: Boolean): Boolean =
         !generating && !generationLocked && registeredRequests == 0 && !reloading
 }
+
+/** 3.7.118: MobiInfer can hang with an open HTTP stream and never send another event; abort + recycle after this idle time. */
+private const val MOBI_STALL_IDLE_MS = 180_000L
+/** Grace period after the user presses stop, so a stuck native stream cannot keep the UI waiting forever. */
+private const val STOP_GRACE_MS = 8_000L
 
 sealed interface EngineState {
     data object Idle : EngineState
@@ -158,8 +166,11 @@ class EngineManager(
     /** Probed on demand: the NPU runtime can be installed while the app runs. */
     fun environment(): BackendEnvironment = BackendEnvironment.probe(appContext)
 
-    /** projector paired with this GGUF file (same folder), or null = text-only. */
+    /** projector paired with this model (GGUF same folder / MobiInfer bundle), or null = text-only. */
     fun mmprojFor(model: LocalModel, userPick: String?): String? = runCatching {
+        if (model.format == ModelFormat.MOBI) {
+            return@runCatching MobiBundle.resolveMmproj(java.io.File(model.path), userPick)?.absolutePath
+        }
         val dir = java.io.File(model.path).parentFile ?: return null
         val names = dir.list()?.toList().orEmpty()
         MmprojPairing.pick(java.io.File(model.path).name, names, userPick)?.let { java.io.File(dir, it).absolutePath }
@@ -167,7 +178,8 @@ class EngineManager(
 
     /** 3.7.38：本地模型是否挂载了视觉投影（mmproj），可作为纯文本模型的本地识图引擎。 */
     fun supportsLocalVision(model: LocalModel): Boolean =
-        model.format == ModelFormat.GGUF && !model.isRemote && runCatching { mmprojFor(model, effective(model).mmproj) != null }.getOrDefault(false)
+        (model.format == ModelFormat.GGUF || model.format == ModelFormat.MOBI) && !model.isRemote &&
+            runCatching { mmprojFor(model, effective(model).mmproj) != null }.getOrDefault(false)
 
     fun backendOptions(model: LocalModel): List<BackendOption> =
         BackendCapabilities.options(model.format, model.fileName, environment())
@@ -244,7 +256,7 @@ class EngineManager(
         val mi = android.app.ActivityManager.MemoryInfo()
         appContext.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(mi)
         // the vision projector (mmproj) is loaded too — count it.
-        val proj = if (model.format == ModelFormat.GGUF) mmprojFor(model, cfg.mmproj)?.let { java.io.File(it).length() } ?: 0L else 0L
+        val proj = if (model.format == ModelFormat.GGUF || model.format == ModelFormat.MOBI) mmprojFor(model, cfg.mmproj)?.let { java.io.File(it).length() } ?: 0L else 0L
         val info = if (model.format == ModelFormat.GGUF) GgufQuant.of(java.io.File(model.path)) else null
         // 3.2.5：MoE 的 KV 按 GGUF 头真实算（按文件大小估对 MoE 偏大数倍）；稠密模型照旧
         val kv = if (info?.moe == true) info.kvBytesPerToken else 0L
@@ -404,6 +416,9 @@ class EngineManager(
 
     /** the load running / queued now; a message sent meanwhile waits for it ([ensureLoaded]). */
     private val inFlight = InFlightLoad()
+    /** 3.7.113: serialises auto-reload after the isolated MobiInfer process death. */
+    private val mobiReloadMutex = Mutex()
+    @Volatile private var mobiAutoReloadJob: Job? = null
 
 
     /**
@@ -624,7 +639,11 @@ class EngineManager(
                                 useMmap = (cfg.useMmap || (moeCpu && model.format == ModelFormat.GGUF)) && !settings.current.mnnForceNoMmap,
                                 noVisual = settings.current.mnnNoVisual,
                                 resources = plan,
-                                mmprojPath = if (model.format == ModelFormat.GGUF) mmprojFor(model, cfg.mmproj) else null,
+                                mmprojPath = when (model.format) {
+                                    ModelFormat.GGUF -> mmprojFor(model, cfg.mmproj)
+                                    ModelFormat.MOBI -> mmprojFor(model, cfg.mmproj) ?: if (cfg.mmproj == MmprojPairing.OFF) "off" else null
+                                    else -> null
+                                },
                                 mmprojGpu = settings.current.visionGpu,
                                 // never after a crash (safe mode). 2.5.0-beta10: CPU and GPU (experimental), not NPU.
                                 mtpDraft = if (safeMode || lco || model.format != ModelFormat.GGUF) 0 else GgufQuant.mtpDraft(cfg.mtp, quant, backend),
@@ -849,7 +868,7 @@ class EngineManager(
     }
 
     /** 3.3.1：重载时卸载后先等系统把内存还回来（最多约 3 秒），再按新参数做内存预检与加载。 */
-    private suspend fun awaitMemorySettled() {
+    suspend fun awaitMemorySettled() {
         val am = appContext.getSystemService(android.app.ActivityManager::class.java) ?: return
         var prev = -1L
         repeat(ReloadSettle.MAX_POLLS) {
@@ -957,6 +976,10 @@ class EngineManager(
         owner: GenOwner = GenOwner(requester.name),
     ): Flow<GenEvent> = flow {
         ThermalCutoff.startOrRefuse()?.let { msg -> emit(GenEvent.Done(StopReason.ERROR, null, msg)); return@flow }
+        // 3.7.113: the isolated process may have died while idle; reload before this request.
+        if (readyModel?.format == ModelFormat.MOBI && engine?.backendProcessDied == true) {
+            reloadMobiIfDead()
+        }
         gate.request(onWaiting = { w ->
             if (w) Log.i(RES_TAG, "request ($requester) queued: tier reload in progress, starts when it ends")
             else Log.i(RES_TAG, "request ($requester) released: tier reload finished, state=${state.value.javaClass.simpleName}")
@@ -972,7 +995,10 @@ class EngineManager(
                 val degen = if (degenRetried) null else CacheGuard.Degenerate()
                 val held = ArrayList<GenEvent>()
                 var degenerate = false
-                val retryOnCpu = generateOnce(history, params, requester, owner, allowCpuRetry = !cpuRetried) { ev ->
+                var mobiProcessLost = false
+                val mobiStalled = java.util.concurrent.atomic.AtomicBoolean(false)
+                val retryOnCpu = generateOnce(history, params, requester, owner, allowCpuRetry = !cpuRetried, mobiStalled = mobiStalled) { ev ->
+                    if (ev is GenEvent.Done && MobiProcessExit.isExit(ev.error)) mobiProcessLost = true
                     if (degenerate) return@generateOnce // 取消后的剩余输出与结束事件都不要
                     if (degen != null && !degen.decided) {
                         if (ev is GenEvent.Piece) {
@@ -1009,6 +1035,16 @@ class EngineManager(
                     val m = readyModel
                     if (m != null) lifecycle.withLock { loadLocked(m, applyingTier = null, reason = I18n.s(R.string.v341_degen_retry)) }
                     continue
+                }
+                if (mobiProcessLost) {
+                    // 3.7.113: error already shown; reload the model in the background after this flow releases the locks.
+                    scheduleMobiAutoReload()
+                    break
+                }
+                if (mobiStalled.get()) {
+                    // 3.7.118: stalled MobiInfer was aborted and its process recycled; reload in background.
+                    scheduleMobiAutoReload()
+                    break
                 }
                 if (!retryOnCpu) break
                 cpuRetried = true
@@ -1049,6 +1085,43 @@ class EngineManager(
         MemoryGuard.lowNow(mi.availMem, mi.threshold, mi.lowMemory)
     }.getOrDefault(false)
 
+    /** 3.7.113: error is from an unexpected :mobiinfer death; if a model is loaded, schedule one auto-reload. */
+    private fun scheduleMobiAutoReload() {
+        if (mobiAutoReloadJob?.isActive == true) return
+        mobiAutoReloadJob = scope.launch {
+            delay(350)
+            runCatching { reloadMobiIfDead() }.onFailure { Log.w(TAG, "MobiInfer auto-reload failed", it) }
+        }
+    }
+
+    /** Reload the resident MobiInfer model after its isolated process died. Returns true when Ready. */
+    private suspend fun reloadMobiIfDead(): Boolean = mobiReloadMutex.withLock {
+        val m = readyModel ?: return@withLock state.value is EngineState.Ready
+        if (m.format != ModelFormat.MOBI) return@withLock state.value is EngineState.Ready
+        val e = engine ?: return@withLock state.value is EngineState.Ready
+        if (!e.backendProcessDied) return@withLock state.value is EngineState.Ready
+        Log.w(TAG, "MobiInfer process exited → auto-reloading ${m.fileName}")
+        _notices.tryEmit(MobiProcessExit.MESSAGE)
+        inFlight.run(m.path) {
+            lifecycle.withLock {
+                val cur = engine
+                if (readyModel?.path != m.path || state.value !is EngineState.Ready || cur == null || !cur.backendProcessDied) {
+                    return@withLock state.value is EngineState.Ready
+                }
+                val ok = loadLocked(m, applyingTier = null, reason = "MobiInfer 进程退出后自动重载")
+                if (ok) {
+                    Log.i(TAG, "MobiInfer auto-reload complete: ${m.fileName}")
+                    _notices.tryEmit("MobiInfer 已自动重新加载，可以继续")
+                } else {
+                    val err = (state.value as? EngineState.Failed)?.message ?: "未知错误"
+                    Log.w(TAG, "MobiInfer auto-reload failed: $err")
+                    _notices.tryEmit("MobiInfer 自动重新加载失败：$err")
+                }
+                ok
+            }
+        }
+    }
+
     /** a failed tier reload (and failed restore) left no model: load it again for this request. */
     private suspend fun recoverAfterFailedReload(requester: Requester) {
         if (engine != null && state.value is EngineState.Ready) return
@@ -1067,6 +1140,7 @@ class EngineManager(
         requester: Requester,
         owner: GenOwner,
         allowCpuRetry: Boolean,
+        mobiStalled: java.util.concurrent.atomic.AtomicBoolean,
         emit: suspend (GenEvent) -> Unit,
     ): Boolean = generation.withLock {
         val e = engine
@@ -1096,34 +1170,89 @@ class EngineManager(
         val t0 = System.currentTimeMillis()
         val run = ownership.begin(owner) // ended in the finally below
         try {
-            e.generate(history, params).collect { ev ->
-                when (ev) {
-                    is GenEvent.Piece -> {
-                        // a cancel that reached the engine before its native call started can
-                        // be lost (MNN / LiteRT clear the flag at start): repeat it for this run only.
-                        if (run.stopRequested) runCatching { e.cancel() }
-                        pieces++; acct.onPiece(ev.text); telemetry.piece(); emit(ev)
-                    }
-                    is GenEvent.Done -> {
-                        tokens = ev.stats?.generatedTokens; tokPerSec = ev.stats?.tokensPerSecond
-                        done = ev
-                        // an NPU-only file cannot be reloaded on the CPU; report the native error
-                        // ("NPU 上首次生成失败：…") instead of a doomed CPU retry that hid it.
-                        val npuOnly = readyModel?.let { it.format == ModelFormat.LITERT && BackendCapabilities.npuTarget(it.fileName) != null } == true
-                        when (val d = FirstReplyFallback.decide(
-                            allowRetry = allowCpuRetry, guardedBackend = guard?.second,
-                            failedBeforeOutput = ev.reason == StopReason.ERROR && pieces == 0,
-                            npuOnlyModel = npuOnly, error = ev.error,
-                        )) {
-                            FirstReplyFallback.Decision.RetryOnCpu -> retry = true
-                            FirstReplyFallback.Decision.PassThrough -> emit(ev)
-                            is FirstReplyFallback.Decision.Report -> {
-                                Log.w(GEN_TAG, "first reply on NPU failed before any output (NPU-only model, no CPU fallback): ${ev.error}")
-                                val reported = GenEvent.Done(ev.reason, ev.stats, d.message)
-                                done = reported
-                                emit(reported)
+            coroutineScope {
+                val events = e.generate(history, params).produceIn(this)
+                suspend fun handle(ev: GenEvent) {
+                    when (ev) {
+                        is GenEvent.Piece -> {
+                            // a cancel that reached the engine before its native call started can
+                            // be lost (MNN / LiteRT clear the flag at start): repeat it for this run only.
+                            if (run.stopRequested) runCatching { e.cancel() }
+                            pieces++; acct.onPiece(ev.text); telemetry.piece(); emit(ev)
+                        }
+                        is GenEvent.Done -> {
+                            tokens = ev.stats?.generatedTokens; tokPerSec = ev.stats?.tokensPerSecond
+                            done = ev
+                            // an NPU-only file cannot be reloaded on the CPU; report the native error
+                            // ("NPU 上首次生成失败：…") instead of a doomed CPU retry that hid it.
+                            val npuOnly = readyModel?.let { it.format == ModelFormat.MOBI || (it.format == ModelFormat.LITERT && BackendCapabilities.npuTarget(it.fileName) != null) } == true
+                            when (val d = FirstReplyFallback.decide(
+                                allowRetry = allowCpuRetry, guardedBackend = guard?.second,
+                                failedBeforeOutput = ev.reason == StopReason.ERROR && pieces == 0,
+                                npuOnlyModel = npuOnly, error = ev.error,
+                            )) {
+                                FirstReplyFallback.Decision.RetryOnCpu -> retry = true
+                                FirstReplyFallback.Decision.PassThrough -> emit(ev)
+                                is FirstReplyFallback.Decision.Report -> {
+                                    Log.w(GEN_TAG, "first reply on NPU failed before any output (NPU-only model, no CPU fallback): ${ev.error}")
+                                    val reported = GenEvent.Done(ev.reason, ev.stats, d.message)
+                                    done = reported
+                                    emit(reported)
+                                }
                             }
                         }
+                    }
+                }
+                // 3.7.118: watch for stalled MobiInfer streams (stream stays open with 0 tok/s and
+                // no Done event — previously the loop waited forever). Also bound the wait after
+                // a user stop, because a frozen native stream may ignore CANCEL.
+                val stallMs = if (readyModel?.format == ModelFormat.MOBI) MOBI_STALL_IDLE_MS else 0L
+                var lastEventAt = android.os.SystemClock.elapsedRealtime()
+                var stopWaitSince = 0L
+                var stalled = false
+                try {
+                    while (true) {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (run.stopRequested && stopWaitSince == 0L) {
+                            stopWaitSince = now
+                            runCatching { e.cancel() }
+                        }
+                        val next = withTimeoutOrNull(5_000L) { events.receiveCatching() }
+                        if (next == null) {
+                            val now2 = android.os.SystemClock.elapsedRealtime()
+                            if (run.stopRequested && stopWaitSince > 0L && now2 - stopWaitSince >= STOP_GRACE_MS) {
+                                Log.w(GEN_TAG, "stop requested but stream did not finish in ${now2 - stopWaitSince}ms → abort stuck generator")
+                                stalled = true
+                                break
+                            }
+                            // Thermal pause deliberately freezes :mobiinfer (SIGSTOP); don't count that as a stall.
+                            if (ThermalGovernor.paused) { lastEventAt = now2; continue }
+                            if (stallMs > 0L && now2 - lastEventAt >= stallMs) {
+                                Log.w(GEN_TAG, "generation stalled: no event for ${now2 - lastEventAt}ms → cancel + recycle MobiInfer")
+                                stalled = true
+                                break
+                            }
+                            continue
+                        }
+                        val ev = next.getOrNull() ?: break
+                        lastEventAt = android.os.SystemClock.elapsedRealtime()
+                        handle(ev)
+                    }
+                } finally {
+                    events.cancel()
+                }
+                if (stalled) {
+                    runCatching { e.cancel() }
+                    val wasStopped = run.stopRequested
+                    val msg = if (wasStopped) "已停止生成（推理进程无响应，已自动重启 MobiInfer）"
+                    else "MobiInfer 超过 ${stallMs / 1000} 秒没有新输出，已自动中止并重启推理进程，请重试。"
+                    Log.w(GEN_TAG, msg)
+                    _notices.tryEmit(if (wasStopped) "推理进程无响应，已自动重启 MobiInfer" else msg)
+                    runCatching { e.recycleAfterStall() }
+                    mobiStalled.set(true)
+                    if (!wasStopped) {
+                        val synthetic = GenEvent.Done(StopReason.ERROR, null, msg)
+                        handle(synthetic)
                     }
                 }
             }

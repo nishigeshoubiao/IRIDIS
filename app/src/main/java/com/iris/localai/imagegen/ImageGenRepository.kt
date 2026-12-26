@@ -225,7 +225,12 @@ class RepositoryImageGenBackend(
 
     override suspend fun makeRoomAlways(): (suspend () -> Unit)? = yielder()?.yieldModel()
 
+    override suspend fun expandPrompt(prompt: String, tagStyle: Boolean): String? =
+        runCatching { yielder()?.expandPrompt(prompt, tagStyle) }.getOrNull()
+
     override fun releaseNow() { (engine as? ImageGenEngines)?.release() }
+    override suspend fun releaseNowAndWait() { (engine as? ImageGenEngines)?.releaseBlocking() ?: releaseNow() }
+    override fun allowOversizeOnce() { (engine as? ImageGenEngines)?.sdEngine()?.forceOnce = true }
 
     override fun runnableModels(): List<ImageModel> {
         val dl = runCatching { repo.downloaded() }.getOrDefault(emptySet())
@@ -294,6 +299,11 @@ class ImageGenEngines private constructor(private val context: Context) : ImageG
             SdqNative.ensureLoaded(context, repo.downloadedDir(model)?.parentFile)?.let { return UnavailableEngine(it) }
             return sdEngine()
         }
+        if (model.mossNpu && MossNpuNative.supported) {
+            val err = MossNpuNative.ensureLoaded(context)
+            if (err == null && MossNpuNative.ready) return sdEngine()
+            android.util.Log.w("IrisMossNpu", "NPU unavailable, falling back to GPU: ${err ?: "init failed"}")
+        }
         if (model.backend == Backend.SDCPP) {
             val root = repo.downloadedDir(model)?.parentFile
             SdNative.ensureLoaded(context, root?.let { File(it, ImageCatalog.SD_LIB.path) })?.let { return UnavailableEngine(it) }
@@ -356,6 +366,12 @@ class ImageGenEngines private constructor(private val context: Context) : ImageG
 
     /** Frees the NPU graphs (≈1.1 GB) now, until the next generation. */
     fun release() { remote?.release(); qnn?.release(); anima?.release(); sd?.release() }
+
+    /** 3.7.101: waits for `:imagegen` to free the model, then disconnects so the process can be reclaimed. */
+    suspend fun releaseBlocking() {
+        val r = remote
+        if (r != null) r.releaseBlocking() else release()
+    }
 
     /**
      * Anima NPU 包：8 Elite 布局只认 HTP v79，[AnimaLdFiles] 布局 v75 起；包按 QAIRT 2.50.40 编译，优先用 GenieX 运行库（同版本），没有再用 QNN 运行库。

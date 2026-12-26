@@ -83,6 +83,90 @@ internal object Mp4Writer {
         }
     }
 
+    /**
+     * 3.7.120: stream frames from the raw file written by libiris_video.so.
+     * Layout: 12-byte little-endian header (width, height, fps) followed by frameCount RGB24 frames.
+     * Reads one frame at a time so a 121-frame 832x480 clip does not sit in the Java heap twice.
+     */
+    fun writeRaw(raw: File, output: File) {
+        java.io.RandomAccessFile(raw, "r").use { raf ->
+            val header = ByteArray(12)
+            raf.readFully(header)
+            fun le32(o: Int): Int = (header[o].toInt() and 0xFF) or ((header[o + 1].toInt() and 0xFF) shl 8) or
+                ((header[o + 2].toInt() and 0xFF) shl 16) or ((header[o + 3].toInt() and 0xFF) shl 24)
+            val width = le32(0)
+            val height = le32(4)
+            val fps = le32(8).coerceAtLeast(1)
+            require(width > 0 && height > 0) { "bad raw video header" }
+            val frameBytes = width * height * 3
+            val total = ((raf.length() - 12) / frameBytes).toInt()
+            require(total > 0) { "no frames to encode" }
+            val format = MediaFormat.createVideoFormat(MIME, width, height).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+                setInteger(MediaFormat.KEY_BIT_RATE, (width * height * fps * 1.0f).toInt().coerceAtLeast(2_000_000))
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            val codec = MediaCodec.createEncoderByType(MIME)
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            output.parentFile?.mkdirs()
+            val muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var track = -1
+            var muxerStarted = false
+            val info = MediaCodec.BufferInfo()
+            val rgb = ByteArray(frameBytes)
+            var nextFrame = 0
+            var inputDone = false
+            try {
+                while (true) {
+                    if (!inputDone) {
+                        val inIndex = codec.dequeueInputBuffer(TIMEOUT_US)
+                        if (inIndex >= 0) {
+                            val ptsUs = nextFrame * 1_000_000L / fps
+                            if (nextFrame < total) {
+                                raf.seek(12L + nextFrame.toLong() * frameBytes)
+                                raf.readFully(rgb)
+                                val image = codec.getInputImage(inIndex) ?: error("encoder has no input image")
+                                fillYuv(image, rgb, width, height)
+                                codec.queueInputBuffer(inIndex, 0, width * height * 3 / 2, ptsUs, 0)
+                                nextFrame++
+                            } else {
+                                codec.queueInputBuffer(inIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            }
+                        }
+                    }
+                    val outIndex = codec.dequeueOutputBuffer(info, TIMEOUT_US)
+                    when {
+                        outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            track = muxer.addTrack(codec.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                        outIndex >= 0 -> {
+                            val buffer = codec.getOutputBuffer(outIndex)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
+                            if (info.size > 0 && buffer != null && muxerStarted) {
+                                buffer.position(info.offset)
+                                buffer.limit(info.offset + info.size)
+                                muxer.writeSampleData(track, buffer, info)
+                            }
+                            codec.releaseOutputBuffer(outIndex, false)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                        }
+                    }
+                }
+            } finally {
+                codec.stop()
+                codec.release()
+                if (muxerStarted) muxer.stop()
+                muxer.release()
+            }
+        }
+    }
+
     fun toBitmap(rgb: ByteArray, width: Int, height: Int): Bitmap {
         val pixels = IntArray(width * height)
         for (i in pixels.indices) {

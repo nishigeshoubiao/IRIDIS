@@ -8,3 +8,10 @@ The Apache License 2.0 does not grant permission to use them (Section 6). Forks 
 redistributions must not present themselves as the official IRIDIS app; the official
 builds are published only at https://github.com/WWRJ3321/IRIDIS/releases and in the
 project's QQ group.
+
+Fork notice: this repository is an unofficial modified fork maintained at
+https://github.com/nishigeshoubiao/IRIDIS, based on https://github.com/WWRJ3321/IRIDIS.
+Modifications from fork version 3.7.55 onward were generated, edited and debugged
+with AI assistance (Doubao Work) under the maintainer's direction. The original
+authors and IRIDIS Authors do not endorse or support this fork. All original
+copyrights, license terms and trademark restrictions remain in effect.

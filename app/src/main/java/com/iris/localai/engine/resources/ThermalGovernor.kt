@@ -2,8 +2,11 @@ package com.iris.localai.engine.resources
 
 import com.iris.localai.engine.*
 import com.iris.localai.engine.load.*
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
@@ -13,24 +16,45 @@ import kotlinx.coroutines.flow.asStateFlow
  * The further over the limit, the slower: 10 → 6 → 4 → 2 tok/s. Released 1 °C below the limit.
  */
 object ThermalGovernor {
-    data class Status(val tempC: Float = Float.NaN, val limitC: Int = 0, val throttling: Boolean = false, val capTps: Int = 0)
+    data class Status(
+        val tempC: Float = Float.NaN,
+        val limitC: Int = 0,
+        val throttling: Boolean = false,
+        val capTps: Int = 0,
+        val pauseC: Int = 0,
+        val paused: Boolean = false,
+    )
+    data class PauseEvent(val paused: Boolean, val tempC: Float, val thresholdC: Int, val resumeC: Int)
 
     const val MIN_C = 35
     const val MAX_C = 50
     const val HYSTERESIS_C = 1f
 
+    /** 3.7.77：暂停温度（到点暂停生成，降温后续写）的范围。 */
+    const val PAUSE_MIN_C = 35
+    const val PAUSE_MAX_C = 55
+    const val PAUSE_HYSTERESIS_C = 2f
+
     @Volatile var limitC: Int = 0
         private set
     @Volatile var tempC: Float = Float.NaN
+        private set
+    @Volatile var pauseC: Int = 0
+        private set
+    /** 当前是否正因温度暂停（由引擎或 :mobiinfer 服务上报）。 */
+    @Volatile var paused: Boolean = false
         private set
     @Volatile private var engaged = false
     @Volatile private var lastTokenNs = 0L
 
     private val _status = MutableStateFlow(Status())
     val status: StateFlow<Status> = _status.asStateFlow()
+    private val _pauseEvents = MutableSharedFlow<PauseEvent>(extraBufferCapacity = 8)
+    val pauseEvents: SharedFlow<PauseEvent> = _pauseEvents.asSharedFlow()
 
     /** 0 = off; anything else is clamped to [MIN_C]..[MAX_C]. */
     fun sanitize(c: Int): Int = if (c <= 0) 0 else c.coerceIn(MIN_C, MAX_C)
+    fun sanitizePause(c: Int): Int = if (c <= 0) 0 else c.coerceIn(PAUSE_MIN_C, PAUSE_MAX_C)
 
     /** Minimum milliseconds between two tokens (0 = no limit). Pure, unit-tested. */
     fun intervalMs(tempC: Float, limitC: Int, engaged: Boolean): Long {
@@ -47,12 +71,60 @@ object ThermalGovernor {
 
     fun setLimit(c: Int) { limitC = sanitize(c); refresh() }
 
-    fun onTemperature(c: Float) { tempC = c; refresh() }
+    fun setPauseLimit(c: Int) {
+        pauseC = sanitizePause(c)
+        if (pauseC == 0 && paused) reportPause(false, tempC, 0)
+        refresh()
+    }
+
+    fun onTemperature(c: Float) {
+        tempC = c
+        // a pause reported by another engine/process also ends when the reading itself is cool enough
+        if (paused && pauseC > 0 && !c.isNaN() && c <= pauseC - PAUSE_HYSTERESIS_C) reportPause(false, c, pauseC)
+        refresh()
+    }
+
+    /** Pure hysteresis decision for 暂停温度: pause at >= limit, resume after dropping 2°C. */
+    fun shouldPause(tempC: Float, pauseC: Int, alreadyPaused: Boolean): Boolean {
+        if (pauseC <= 0 || tempC.isNaN()) return false
+        return if (alreadyPaused) tempC > pauseC - PAUSE_HYSTERESIS_C else tempC >= pauseC
+    }
+
+    /** Report a pause/resume transition (also used by the isolated :mobiinfer process through IPC). */
+    fun reportPause(isPaused: Boolean, temp: Float, threshold: Int) {
+        val was = paused
+        paused = isPaused
+        if (was != isPaused) {
+            val resume = (threshold - PAUSE_HYSTERESIS_C.toInt()).coerceAtLeast(PAUSE_MIN_C)
+            _pauseEvents.tryEmit(PauseEvent(isPaused, temp, threshold, resume))
+        }
+        refresh()
+    }
+
+    /**
+     * Called between tokens on the decoding thread. If the battery is at/above 暂停温度, blocks
+     * (without cancelling the native generation, so the KV state is kept) until it drops 2°C below,
+     * then lets the same loop continue generating. Returns true when it is okay to continue.
+     */
+    fun awaitResume(cancelled: () -> Boolean = { false }) {
+        val limit = pauseC
+        if (limit <= 0 || paused) return
+        val t = tempC
+        if (t.isNaN() || t < limit) return
+        reportPause(true, t, limit)
+        try {
+            while (!cancelled() && shouldPause(tempC, limit, alreadyPaused = true)) {
+                try { Thread.sleep(200L) } catch (_: InterruptedException) { break }
+            }
+        } finally {
+            if (paused) reportPause(false, tempC, limit)
+        }
+    }
 
     private fun refresh() {
         val iv = intervalMs(tempC, limitC, engaged)
         engaged = iv > 0
-        _status.value = Status(tempC, limitC, engaged, if (iv > 0) (1000 / iv).toInt() else 0)
+        _status.value = Status(tempC, limitC, engaged, if (iv > 0) (1000 / iv).toInt() else 0, pauseC, paused)
     }
 
     /** Call when a reply starts. */

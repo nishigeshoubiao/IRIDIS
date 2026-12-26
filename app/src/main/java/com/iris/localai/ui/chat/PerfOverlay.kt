@@ -85,6 +85,9 @@ fun PerfOverlay(vm: ChatViewModel, generating: Boolean, modifier: Modifier = Mod
             Text(I18n.s(R.string.pf259_temp, String.format(Locale.US, "%.1f", temp)),
                 style = style, color = when (tone) { 2 -> c.danger; 1 -> c.warning; else -> c.textSecondary })
         }
+        if (ThermalGovernor.paused) {
+            Text(I18n.s(R.string.b376_paused_overlay), style = style, color = c.warning)
+        }
         r?.gpuPercent?.let { Text(I18n.s(R.string.chat_4cb9bb, it), style = style, color = c.textSecondary) }
     }
 }

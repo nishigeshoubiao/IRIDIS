@@ -170,6 +170,9 @@ object ThreeAssets {
         return json.encodeToString(JsonObject.serializer(), JsonObject(out))
     }
 
+    /** 页面里是否已有 import map（本地预览据此决定是否补一条内置 three 映射）。 */
+    fun hasImportMap(html: String): Boolean = IMPORTMAP.containsMatchIn(html)
+
     fun importMapTag(): String = "<script type=\"importmap\">" +
         json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("imports" to JsonObject(DEFAULT_IMPORTS.mapValues { JsonPrimitive(it.value) })))) +
         "</script>"

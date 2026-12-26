@@ -30,7 +30,7 @@ data class ImageRequest(
             cfg = if (cfg.isNaN()) model.defaultCfg else cfg.coerceIn(1f, 20f),
             strength = if (strength.isNaN()) 0.75f else strength.coerceIn(0f, 1f),
             seed = if (seed < 0) random.nextLong(0, Long.MAX_VALUE) else seed,
-            loras = if (model.backend == Backend.SDCPP && !model.sdq) loras.map { it.copy(scale = LoraRules.clampScale(it.scale)) }.filter { it.scale > 0f } else emptyList(),
+            loras = if (model.backend == Backend.SDCPP && !model.sdq && !model.mossNpu) loras.map { it.copy(scale = LoraRules.clampScale(it.scale)) }.filter { it.scale > 0f } else emptyList(),
         )
     }
 

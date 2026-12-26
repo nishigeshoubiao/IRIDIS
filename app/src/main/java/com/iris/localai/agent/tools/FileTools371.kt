@@ -142,6 +142,79 @@ internal fun writeGuard(path: String?, env: ToolEnv): ToolResult? = when (val t 
     is AgentPaths.Workspace -> null
 }
 
+/** 3.7.121：这些扩展名视为网页源文件，已有内容禁止被 write 整页覆盖（小模型重写常截断导致黑屏）。 */
+private val WEB_SOURCE_EXT = setOf("html", "htm", "xhtml", "js", "mjs", "cjs", "css")
+
+/**
+ * 3.7.121：已有 HTML/JS/CSS 禁止用 write 整页覆盖（append=true 追加不受限）。
+ * 返回非 null 时直接拒绝本次写入，并告诉模型改为 edit 只改报错的那一段。
+ */
+internal fun webOverwriteGuard(path: String, args: JsonObject, env: ToolEnv): ToolResult? {
+    if (Args.bool(args, "append") == true) return null
+    val clean = path.trim().trim('"', '\'', '`').substringBefore('?').substringBefore('#')
+    val ext = clean.substringAfterLast('.', "").lowercase()
+    if (ext !in WEB_SOURCE_EXT) return null
+    val f = env.sandbox.resolve(path)
+    if (f == env.sandbox.root || f.isDirectory) return null
+    val rel = env.sandbox.relative(f)
+    val oldSize = if (f.isFile) f.length() else (env.external?.read(rel, 1_000_000L)?.size?.toLong() ?: 0L)
+    // 3.7.123 / 3.7.125：用户在修已有 HTML 的报错时，禁止另起 xxx_fixed / xxx_complete / xxx_v2 等新文件整页重写
+    // （小模型 edit 找不到 old 就换新文件，结果又在 8192 token 截断，原页面还是坏的）。必须 edit 原文件。
+    val fixWords = Regex("(?i)(修复|修一下|修改|改一下|报错|错误|黑屏|打不开|not defined|is not a function|脚本错误|fix)")
+    val derived = Regex("(?i)^(.+?)[-_](fixed|fix|new|final|copy|backup|complete|completed|updated|patched|repaired|v\\d+)(\\.html?)$")
+    if (oldSize <= 0L && ext in setOf("html", "htm", "xhtml")) {
+        val name = rel.substringAfterLast('/')
+        fun nonEmpty(n: String): Boolean {
+            val b = env.sandbox.resolve(n)
+            return b.isFile && b.length() > 0L
+        }
+        val derivedBase = derived.matchEntire(name)?.let { it.groupValues[1] + it.groupValues[3] }?.takeIf { nonEmpty(it) }
+        val mentioned = if (fixWords.containsMatchIn(env.userText)) {
+            Regex("(?i)([A-Za-z0-9_\\-./\\u4e00-\\u9fa5]+\\.html?)").find(env.userText)
+                ?.value?.trim('"', '\'', '`')?.substringAfterLast('/')?.takeIf { it.isNotBlank() && nonEmpty(it) }
+        } else null
+        val workspaceHtmls = if (fixWords.containsMatchIn(env.userText)) runCatching {
+            env.sandbox.root.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".html", true) && it.length() > 0L }
+        }.getOrDefault(emptyList()) else emptyList()
+        fun commonPrefix(a: String, b: String): Int {
+            var i = 0
+            while (i < a.length && i < b.length && a[i].lowercaseChar() == b[i].lowercaseChar()) i++
+            return i
+        }
+        val closestBase = workspaceHtmls.filter { !it.name.equals(name, true) }
+            .maxByOrNull { commonPrefix(it.name, name) }?.name
+        val base = derivedBase ?: mentioned ?: closestBase
+        if (base != null && !name.equals(base, true)) {
+            return ToolResult(
+                false,
+                "Error: 不要新建 $rel 来替代已有文件 $base（用户在修复已有页面，另建新文件不会修好原页面，而且整页重写会在 8192 token 截断）。\n" +
+                    "正确做法：1) browser(action=\"open\", url=\"$base\") 拿带行号的源码报错（红条含报错行 ±6 行）；" +
+                    "2) read(path=\"$base\", offset=报错行-15, limit=30) 只读报错附近；" +
+                    "3) 用 edit(path=\"$base\", old=\"报错原文\", new=\"修正代码\") 只改那几行；如果只是补一段缺失定义，用 edit(path=\"$base\", line=行号, new=\"要插入的代码\") 在报错行前插入，不需要 old 匹配。禁止整页重写或新建变体文件。",
+                "修复已有网页时禁止新建 $rel",
+            )
+        }
+    }
+    if (oldSize <= 0L) return null
+    val content = Args.str(args, "content", "text", "data").orEmpty()
+    val newSize = content.toByteArray(Charsets.UTF_8).size
+    return ToolResult(
+        false,
+        "Error: 拒绝整页覆盖已有的网页源文件 $rel（原文件 $oldSize 字节，这次新内容 $newSize 字节）。" +
+            "已有 .html/.js/.css 禁止用 write 整页重写：小模型一次写不完整会把页面改坏导致黑屏。\n" +
+            "正确做法：\n" +
+            "1) 只按浏览器红条给出的报错行修复：read(path=\"$rel\", offset=报错行-15, limit=30) 看上下文；\n" +
+            "2) edit(path=\"$rel\", old=\"原样复制的旧代码\", new=\"修正后的代码\") 只改报错的那一段；\n" +
+            "3) 只是往文件末尾追加内容才用 write(path=\"$rel\", content=\"...\", append=true)。\n" +
+            "不要整页重写，也不要新建同名文件覆盖。",
+        "拒绝整页覆盖已有网页文件",
+    )
+}
+
+/** 收到哪些参数（给模型排错用）。 */
+internal fun gotArgs(args: JsonObject): String =
+    args.keys.joinToString(", ").ifEmpty { "无" }
+
 /** list：列目录 / 按名字找（name 支持 * ?）/ 按内容找（contains）。工作区 + 只读 config/。 */
 object ListTool : AgentTool {
     override val group = ToolGroup.FILES
@@ -307,7 +380,7 @@ object ReadTool : AgentTool {
     override val name = "read"
     override val label = "读取文件"
     override val description = "读取工作区或 config/ 里的文件（文字分段读；图片交给能看图的模型）"
-    override val promptLine = "read(path, offset?, limit?): read from line offset; shows pictures if you can see images"
+    override val promptLine = "read(path, offset?, limit?): read from line offset; shows pictures if you can see images; at most 5 chunks of the same file per reply, after that only targeted error reads with offset + limit<=40 are allowed — for a long/broken script use the source lines already shown by the browser error (>> marks the error line), then read(offset=errorLine-15, limit=30) and edit the original file; do NOT read the whole file chunk by chunk and NEVER create a new *_fixed.html to replace it"
     override val risk = ToolRisk.READ
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
@@ -369,6 +442,27 @@ object ReadTool : AgentTool {
             bytes = doc?.toByteArray(Charsets.UTF_8) ?: return ToolResult(false, "Error: binary file (${bytes.size} bytes), cannot show as text", "二进制文件")
         }
         val lines = String(bytes, Charsets.UTF_8).split("\n")
+        // 3.7.118: stop a small model from reading a whole 700-line file chunk by chunk
+        // (it burned 20+ rounds and overheated without fixing anything). Allow explicit full-file
+        // requests; otherwise cap per-file reads in one reply and point it at the error context.
+        // 3.7.123：达到 5 次后仍允许针对报错行的定向小范围读取（offset + limit<=40，最多到 12 次），
+        // 避免模型因为「读不到完整文件」而另起一个 *_fixed.html 整页重写。
+        val already = env.reads[rel] ?: 0
+        val wantsWhole = Regex("读完|读全|全文|全部读|完整读|整篇|整本|从头到尾").containsMatchIn(env.userText)
+        val explicitOffset = Args.int(args, "offset", "start", "line", "from") != null
+        val rawLimit = Args.int(args, "limit", "lines", "count")
+        val targetedSmall = explicitOffset && rawLimit != null && rawLimit in 1..40
+        if (!wantsWhole && already >= 5 && !(targetedSmall && already < 12)) {
+            return ToolResult(
+                false,
+                "Error: 同一个文件本轮已经分段读取 $already 次（$rel，共 ${lines.size} 行），已停止继续大段分块读取。" +
+                    "不要再试图把整本文件读完，更不要因此新建另一个 HTML 文件（如 *_fixed.html / *_complete.html）或整页重写——这会破坏已有页面。\n" +
+                    "正确做法：1) 先 browser(action=\"open\", url=\"$rel\") 拿到带行号的源码报错（红条会显示报错行 ±6 行）；" +
+                    "2) 用 read(path=\"$rel\", offset=报错行-15, limit=30) 只读报错附近（这种定向小范围读取仍然允许）；" +
+                    "3) 用 edit(path=\"$rel\", old=\"报错原文\", new=\"修正代码\") 只改报错的那几行。",
+                "同一文件已读 $already 段，只允许定向报错小范围读取",
+            )
+        }
         val offset = (Args.int(args, "offset", "start", "line", "from") ?: 1).coerceAtLeast(1)
         val limit = (Args.int(args, "limit", "lines", "count") ?: defaultLines(env)).coerceIn(1, 2000)
         val from = (offset - 1).coerceAtMost(lines.size)
@@ -413,12 +507,13 @@ object WriteTool : AgentTool {
     override val group = ToolGroup.FILES
     override val name = "write"
     override val label = "写入文件"
-    override val description = "新建或覆盖工作区文件，append 追加到末尾（覆盖前自动备份，可撤销）"
-    override val promptLine = "write(path, content, append?): create/overwrite a file; append=true adds to the end"
+    override val description = "新建或追加工作区文件，append 追加到末尾；已有 HTML/JS/CSS 禁止整页覆盖（覆盖前自动备份，可撤销）"
+    override val promptLine = "write(path, content, append?): 新建文件或追加（append=true）；已有 .html/.js/.css 禁止整页覆盖——修错必须用 edit(path, old, new) 只改报错行"
     override val risk = ToolRisk.WRITE
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
-        val path = Args.str(args, "path", "file", "file_path", "filename") ?: throw IllegalArgumentException("缺少参数 path")
+        val path = Args.str(args, "path", "file", "file_path", "filename", "name", "target")
+            ?: throw IllegalArgumentException("缺少参数 path（收到参数：${gotArgs(args)}）。正确写法：{\"path\":\"文件名\",\"content\":\"...\"}")
         writeGuard(path, env)?.let { return it }
         return WriteFileTool.run(args, env)
     }
@@ -429,12 +524,13 @@ object EditTool : AgentTool {
     override val group = ToolGroup.FILES
     override val name = "edit"
     override val label = "修改文件"
-    override val description = "只改文件的一段或在某行前插入（修改前自动备份，可撤销）"
-    override val promptLine = "edit(path, old, new, all?): replace exact text; or new + line=N inserts before line N"
+    override val description = "只改文件的一段、在某行前插入或按行号删除/替换一段（修改前自动备份，可撤销）"
+    override val promptLine = "edit(path, old, new, all?): 只改文件的一段（old 原样复制要替换的文本，new 新内容，可多带几行上下文使其唯一）；或 edit(path, line=N, new=\"...\") 在第 N 行前插入代码（不需要 old，补缺失的 const 定义很方便）；或 edit(path, fromLine=A, toLine=B, new=\"\") 按行号替换/删除第 A–B 行（含首尾；new 省略或空字符串=删除，删重复粘贴的整段 HTML/script 不需要抄 old）。old 找不到时先用 read 看报错附近并原样复制，再用 edit 重试；修已有 HTML/JS 必须用它，禁止改用 write 整页重建或新建 *_complete.html / *_fixed.html"
     override val risk = ToolRisk.WRITE
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
-        val path = Args.str(args, "path", "file", "file_path", "filename") ?: throw IllegalArgumentException("缺少参数 path")
+        val path = Args.str(args, "path", "file", "file_path", "filename", "name", "target")
+            ?: throw IllegalArgumentException("缺少参数 path（收到参数：${gotArgs(args)}）。正确写法：edit(path=\"文件名\", old=\"要替换的原文\", new=\"新内容\")")
         writeGuard(path, env)?.let { return it }
         return EditFileTool.run(args, env)
     }

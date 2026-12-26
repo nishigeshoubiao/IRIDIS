@@ -209,7 +209,9 @@ object ImageDownloads {
                 val name = f.path.substringAfterLast('/')
                 val before = done - have(root, model, f)
                 var via = ""
-                DownloadSources.fetchAny(DownloadSources.resolve(f.fetchUrl, source, demote, probe), target, f.size, { got ->
+                // 3.7.121：大文件（>=256MB）按真实 256KB 吞吐排序下载源，避免只测 1 字节延迟选到“响应快但下载慢”的源。
+                val fileProbe: (String) -> Long? = if (f.size >= (256L shl 20)) DownloadSources::probeDownloadOnce else probe
+                DownloadSources.fetchAny(DownloadSources.resolve(f.fetchUrl, source, demote, fileProbe), target, f.size, { got ->
                     done = before + got
                     publish(ImageDl.Downloading(done, total, name, via))
                 }, fetch, onSource = { c -> via = c.source?.short ?: ""; onSource(c.source) }, retryDelayMs = retryDelayMs)

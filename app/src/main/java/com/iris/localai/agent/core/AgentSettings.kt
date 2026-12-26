@@ -562,7 +562,10 @@ class AgentContainer(context: Context) {
             override fun cite(files: Collection<String>) = knowledge.cite(files)
         },
         imageGen = imageGen,
+        videoGen = videoGen,
         imageModelId = settings.current.imageModel,
+        imageWidth = appContext.getSharedPreferences("iris_imagegen", android.content.Context.MODE_PRIVATE).getInt("size_w", 0),
+        imageHeight = appContext.getSharedPreferences("iris_imagegen", android.content.Context.MODE_PRIVATE).getInt("size_h", 0),
         imageMakeRoom = settings.current.imageMakeRoom,
         imageLowMem = settings.current.imageLowMemOn,
         imageExpand = settings.current.imagePromptExpand,
@@ -580,9 +583,9 @@ class AgentContainer(context: Context) {
      * whether a runnable image model is downloaded (generate_image is listed only then).
      * Re-checked at most once a minute so the prompt (and its KV cache) does not flip turn by turn.
      */
-    fun imageGenOnCached(): Boolean {
+    fun imageGenOnCached(fresh: Boolean = false): Boolean {
         val now = System.currentTimeMillis()
-        imageGenOn?.let { if (now - imageGenChecked < 60_000L) return it }
+        if (!fresh) imageGenOn?.let { if (now - imageGenChecked < 60_000L) return it }
         imageGenChecked = now
         return runCatching { imageGen.runnableModels().isNotEmpty() }.getOrDefault(false).also { imageGenOn = it }
     }
@@ -600,6 +603,21 @@ class AgentContainer(context: Context) {
 
     /** downloaded image models generate_image can use (设置 › 智能体 › 生图). */
     fun imageModels(): List<ImageModel> = runCatching { imageGen.runnableModels() }.getOrDefault(emptyList())
+
+    /** 3.7.123: generate_video's backend (AI 视频 direct models + :imagegen process), sharing chatYield. */
+    private val videoGen: com.iris.localai.agent.tools.VideoGenBackend by lazy {
+        com.iris.localai.videogen.RepositoryVideoGenBackend(appContext, yielder = { chatYield })
+    }
+
+    /** whether a runnable video model (MiniMax H3 / Wan 2.2) is downloaded; generate_video is listed only then. */
+    fun videoGenOnCached(fresh: Boolean = false): Boolean {
+        val now = System.currentTimeMillis()
+        if (!fresh) videoGenOn?.let { if (now - videoGenChecked < 60_000L) return it }
+        videoGenChecked = now
+        return runCatching { videoGen.runnableModels().isNotEmpty() }.getOrDefault(false).also { videoGenOn = it }
+    }
+    @Volatile private var videoGenOn: Boolean? = null
+    @Volatile private var videoGenChecked = 0L
 
     /** whether the app holds 全部文件访问 (MANAGE_EXTERNAL_STORAGE, Android 11+). */
     fun hasAllFilesAccess(): Boolean = runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)

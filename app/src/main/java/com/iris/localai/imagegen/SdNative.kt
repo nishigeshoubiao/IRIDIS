@@ -72,6 +72,8 @@ object SdNative {
     @JvmStatic external fun nativeLastError(): String
     @JvmStatic external fun nativeLoad(diffusion: String, llm: String, vae: String, backend: String, threads: Int, flashAttn: Boolean): Long
     @JvmStatic external fun nativeLoadEx(model: String, clipL: String, clipG: String, t5: String, diffusion: String, llm: String, vae: String, backend: String, threads: Int, flashAttn: Boolean): Long
+    /** 3.7.97: nativeLoadEx + external tokenizer.json (MOSS-Image / Qwen3.5); only in abi 3+. */
+    @JvmStatic external fun nativeLoadEx2(model: String, clipL: String, clipG: String, t5: String, diffusion: String, llm: String, vae: String, tokenizer: String, backend: String, threads: Int, flashAttn: Boolean): Long
     @JvmStatic external fun nativeFree(handle: Long)
     @JvmStatic external fun nativeCancel(handle: Long)
     @JvmStatic external fun nativeGenerate(

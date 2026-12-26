@@ -34,6 +34,12 @@ sealed interface ParsedReply {
 }
 
 /**
+ * 3.7.123：还没写完的工具调用（流式写文件 / 被长度上限截断的 write(...)）。
+ * [closed] = 括号与字符串都已闭合；false 表示后面还可能继续，或已被截断。
+ */
+data class PartialCall(val call: ToolCall, val before: String, val closed: Boolean)
+
+/**
  * tolerant tool-call reader for small local models. The prompt teaches one format,
  *
  *     ```tool
@@ -352,14 +358,267 @@ object ToolCallParser {
      */
     fun parse(raw: String): ParsedReply {
         val reply = k2Normalize(raw)
+        fun finish(p: ParsedReply): ParsedReply =
+            if (p is ParsedReply.Call) rescueEditNew(p, reply) else p
         val r = parseStrict(reply)
+        // 3.7.127：模型只输出 edit 的参数 JSON（{"path":"x.html","old":"…","new":"…"} 或 path+line+new），
+        // 没写 {"tool":"edit","args":{…}} 外壳——直接按 edit 调用执行（对象必须完整闭合，避免截断的 new 写坏文件）。
+        if (r !is ParsedReply.Call) inferBareEditArgs(reply)?.let { return it }
         // 放宽：正文里夹着一个 {"name": "<已注册工具>", …} 的 JSON（前后有说明文字、没有代码块）也当作调用。
         if (r is ParsedReply.Final && inlineJsonCall(reply)) {
-            tolerant(reply)?.let { (call, before) -> if (call.name in known()) return ParsedReply.Call(call, before) }
+            tolerant(reply)?.let { (call, before) -> if (call.name in known()) return rescueEditNew(ParsedReply.Call(call, before), reply) }
         }
-        if (r !is ParsedReply.Malformed) return r
-        return tolerant(reply)?.let { (call, before) -> ParsedReply.Call(call, before) } ?: r
+        if (r !is ParsedReply.Malformed) return finish(r)
+        return tolerant(reply)?.let { (call, before) -> rescueEditNew(ParsedReply.Call(call, before), reply) } ?: r
     }
+
+    /**
+     * 3.7.127：裸 edit 参数 JSON → edit 调用。
+     * 只接受完整闭合、没有 tool/name 字段的对象，且必须有 path + new + (old 或 line)，避免把普通回答里的 JSON 示例误当编辑。
+     */
+    private fun inferBareEditArgs(reply: String): ParsedReply.Call? {
+        val text = outsideThink(reply).trim()
+        if (text.isEmpty()) return null
+        var i = text.indexOf('{')
+        while (i >= 0) {
+            val objStr = JsonRepair.extractObject(text, i)
+            val closed = text.startsWith(objStr, i)
+            if (!closed) { i = text.indexOf('{', i + 1); continue }
+            val el = runCatching { JsonRepair.parse(objStr, json) }.getOrNull() as? JsonObject
+            if (el != null) {
+                val hasName = NAME_KEYS.any { k -> (el[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.isNotBlank() == true }
+                if (!hasName) {
+                    val path = Args.str(el, "path", "file", "file_path", "filename", "file_name", "target")?.trim()
+                    val old = Args.str(el, "old", "old_string", "old_text", "oldText", "old_str", "oldString", "search", "find", "before")
+                    val new = Args.str(el, "new", "new_string", "new_text", "newText", "new_str", "newString", "replace", "replacement", "content", "text", "after", "code", "insert", "body", "snippet", "value")
+                    val line = Args.int(el, "line", "insert_line", "before_line", "line_number", "at")
+                    if (!path.isNullOrBlank() && new != null && (!old.isNullOrBlank() || line != null)) {
+                        var before = text.substring(0, i).trim()
+                        before = before.replace(Regex("(?s)```[A-Za-z_]*\\s*$"), "").trim()
+                        val args = JsonObject(el + ("path" to JsonPrimitive(path)))
+                        return ParsedReply.Call(ToolCall("edit", args, CallFormat.PLAIN_JSON), before)
+                    }
+                }
+            }
+            i = text.indexOf('{', i + 1)
+        }
+        return null
+    }
+
+    /** 3.7.126：edit 用了 line=N 但没给 new 时，检查工具调用后面是否跟着一个代码块（模型常把要插入的代码写在调用之后）。 */
+    private val NEW_ARG_KEYS = setOf(
+        "new", "new_string", "new_text", "newtext", "new_str", "newstring", "replace", "replacement",
+        "content", "text", "after", "code", "insert", "body", "snippet", "value",
+    )
+
+    private fun needsEditInsertNew(call: ToolCall): Boolean {
+        val n = call.name.lowercase()
+        if (n != "edit" && n != "edit_file") return false
+        val args = call.args
+        val hasNew = args.entries.any { (k, v) ->
+            k.lowercase() in NEW_ARG_KEYS && v is JsonPrimitive && v !is JsonNull && v.content.isNotBlank()
+        }
+        if (hasNew) return false
+        val line = Args.int(args, "line", "insert_line", "before_line", "line_number", "at") ?: return false
+        return line > 0
+    }
+
+    private fun lookLikeCode(s: String): Boolean {
+        val t = s.trim()
+        if (t.isEmpty()) return false
+        return Regex("(?m)^\\s*(const|let|var|function|class|import|export|def|#include|//|/\\*|<[A-Za-z!/])").containsMatchIn(t) ||
+            (t.contains(';') && t.length > 4) || (t.contains("=>") && t.contains('{'))
+    }
+
+    /** 工具调用块/标签/裸 Python 调用结束的位置（用于找调用后的代码块）。 */
+    private fun callBlockEnd(text: String): Int {
+        var p = 0
+        while (true) {
+            val m = FENCE_OPEN.find(text, p) ?: break
+            val lang = m.groupValues[1].lowercase()
+            val start = (m.range.last + 1).coerceAtMost(text.length)
+            val close = text.indexOf("```", start)
+            val end = if (close >= 0) close + 3 else text.length
+            if (lang in TOOL_FENCE_LANGS || lang == "json" || lang.isEmpty()) {
+                val pre = text.substring(0, end)
+                if (runCatching { parseStrict(pre) }.getOrNull() is ParsedReply.Call) return end
+            }
+            if (close < 0) break
+            p = close + 3
+        }
+        QWEN_CLOSE.find(text)?.let { return it.range.last + 1 }
+        for (m in PY_LINE.findAll(text)) {
+            if (m.groupValues[1].lowercase() in ROLE_NAMES || !isKnownToolName(m.groupValues[1])) continue
+            val end = pyCallEndAt(text, m.range.last)
+            if (end > 0) return end
+        }
+        return 0
+    }
+
+    private fun codeAfterCall(reply: String): String? {
+        val end = callBlockEnd(reply)
+        val tail = if (end > 0) reply.substring(end) else reply
+        val fence = FENCE_OPEN.find(tail)
+        if (fence != null) {
+            val lang = fence.groupValues[1].lowercase()
+            val start = (fence.range.last + 1).coerceAtMost(tail.length)
+            val close = tail.indexOf("```", start)
+            val raw = if (close >= 0) tail.substring(start, close) else tail.substring(start)
+            if (lang !in TOOL_FENCE_LANGS && raw.isNotBlank()) return raw.trim('\n', '\r')
+        }
+        var plain = tail
+        val resp = plain.indexOf("<tool_response", ignoreCase = true)
+        if (resp >= 0) plain = plain.substring(0, resp)
+        plain = plain.trim()
+        return if (lookLikeCode(plain)) plain else null
+    }
+
+    private fun rescueEditNew(parsed: ParsedReply.Call, reply: String): ParsedReply {
+        if (!needsEditInsertNew(parsed.call)) return parsed
+        val code = codeAfterCall(reply) ?: return parsed
+        val args = JsonObject(parsed.call.args + ("new" to JsonPrimitive(code)))
+        return parsed.copy(call = parsed.call.copy(args = args))
+    }
+
+    /**
+     * 3.7.126：edit 调用了 line=N 但还没给 new 时，先不要因为工具调用闭合就切断流——继续生成，
+     * 等模型把要插入的代码块跟在调用后面，再在代码块闭合处切断；解析时 [rescueEditNew] 会接上。
+     */
+    private fun holdForInsertCode(s: String, end: Int): Int? {
+        val call = (runCatching { parseStrict(s.substring(0, end)) }.getOrNull() as? ParsedReply.Call)?.call ?: return end
+        if (!needsEditInsertNew(call)) return end
+        val after = s.substring(end)
+        if (after.contains("<tool_response", ignoreCase = true)) return end
+        val fence = FENCE_OPEN.find(after) ?: return if (after.length > 1500) end else null
+        val start = (fence.range.last + 1).coerceAtMost(after.length)
+        val close = after.indexOf("```", start)
+        return if (close >= 0) end + close + 3 else null
+    }
+
+    /**
+     * 3.7.123：读取还没写完的 `write(path="…", content="…`（流式预览 + 被单轮长度截断时抢救完整行）。
+     * 支持裸 Python 调用和 `<tool_call>write(...)`；引号字符串未闭合时返回已收到的部分，[PartialCall.closed]=false。
+     */
+    fun partialCall(raw: String): PartialCall? {
+        val text = outsideThink(raw).trimStart()
+        if (text.isEmpty()) return null
+        QWEN_OPEN.find(text)?.let { open ->
+            val before = text.substring(0, open.range.first).trim()
+            val rest = text.substring(open.range.last + 1)
+            val close = QWEN_CLOSE.find(rest)
+            val body = (if (close != null) rest.substring(0, close.range.first) else rest).trim()
+            if (!body.startsWith("{") && !body.contains("<function=", true) && !body.contains("<arg_key>", true)) {
+                parsePartialPyBody(body, before, CallFormat.QWEN_TAG)?.let { return it }
+            }
+        }
+        for (m in PY_LINE.findAll(text)) {
+            val name = m.groupValues[1]
+            if (name.lowercase() in ROLE_NAMES || !isKnownToolName(name) || inCodeFence(text, m.range.first)) continue
+            return parsePartialPyBody(text.substring(m.range.first), text.substring(0, m.range.first).trim(), CallFormat.PLAIN_JSON)
+        }
+        return null
+    }
+
+    private fun parsePartialPyBody(body: String, before: String, format: CallFormat): PartialCall? {
+        val t = body.trimStart()
+        val m = PY_HEAD.find(t) ?: return null
+        val name = m.groupValues[1]
+        if (name.lowercase() in ROLE_NAMES || !isKnownToolName(name)) return null
+        val open = m.range.last
+        val end = pyCallEndAt(t, open)
+        val argsBody = if (end > 0) t.substring(open + 1, end - 1) else t.substring(open + 1)
+        val args = parsePartialPyArgs(name, argsBody)
+        return PartialCall(ToolCall(name, JsonObject(args), format), before, end > 0)
+    }
+
+    private fun parsePartialPyArgs(name: String, body: String): Map<String, JsonElement> {
+        val args = LinkedHashMap<String, JsonElement>()
+        var pos = 0
+        var positional = 0
+        while (pos < body.length) {
+            while (pos < body.length && (body[pos].isWhitespace() || body[pos] == ',' || body[pos] == ';')) pos++
+            if (pos >= body.length) break
+            val rest = body.substring(pos)
+            val km = PY_ARG_KEY.find(rest)
+            val key = if (km != null) km.groupValues[1] else (if (positional == 0) POSITIONAL[name] ?: "arg0" else "arg$positional")
+            if (km != null) pos += km.value.length else positional++
+            val v = parsePyArgValue(body, pos)
+            if (v.text.isNotEmpty() || km != null) args[key] = JsonPrimitive(v.text)
+            pos = v.next
+            if (pos < body.length && (body[pos] == ',' || body[pos] == ';')) pos++
+            if (!v.complete) break
+        }
+        return args
+    }
+
+    private data class PyVal(val text: String, val next: Int, val complete: Boolean)
+
+    private fun parsePyArgValue(s: String, start: Int): PyVal {
+        var i = start
+        while (i < s.length && s[i].isWhitespace()) i++
+        if (i >= s.length) return PyVal("", i, false)
+        val q = s[i]
+        if (q == '"' || q == '\'') {
+            val sb = StringBuilder(); i++
+            while (i < s.length) {
+                val c = s[i]
+                if (c == '\\' && i + 1 < s.length) {
+                    when (val n = s[i + 1]) {
+                        'n' -> { sb.append('\n'); i += 2; continue }
+                        'r' -> { sb.append('\r'); i += 2; continue }
+                        't' -> { sb.append('\t'); i += 2; continue }
+                        else -> { sb.append(n); i += 2; continue }
+                    }
+                }
+                if (c == q) return PyVal(sb.toString(), i + 1, true)
+                sb.append(c); i++
+            }
+            return PyVal(sb.toString(), s.length, false)
+        }
+        val sb = StringBuilder()
+        var depth = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '(' || c == '[' || c == '{') depth++
+            else if (c == ')' || c == ']' || c == '}') { if (depth == 0) break; depth-- }
+            else if ((c == ',' || c == ';') && depth == 0) break
+            sb.append(c); i++
+        }
+        return PyVal(sb.toString().trim(), i, true)
+    }
+
+    /** Index just past the `)` matching the `(` at [open], or -1 when it never closes. */
+    private fun pyCallEndAt(s: String, open: Int): Int {
+        var depth = 0
+        var q: Char? = null
+        var i = open
+        while (i < s.length) {
+            val c = s[i]
+            if (q != null) {
+                if (c == '\\') i++ else if (c == q) q = null
+            } else when (c) {
+                '"', '\'' -> q = c
+                '(' -> depth++
+                ')' -> { depth--; if (depth == 0) return i + 1 }
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun isKnownToolName(name: String): Boolean =
+        name in known() || name in POSITIONAL || name in AgentOutput.WRITE_TOOLS || name == "edit" || name == "edit_file"
+
+    private fun inCodeFence(s: String, pos: Int): Boolean {
+        var n = 0
+        var i = s.indexOf("```")
+        while (i >= 0 && i < pos) { n++; i = s.indexOf("```", i + 3) }
+        return n % 2 == 1
+    }
+
+    private val PY_HEAD = Regex("^([A-Za-z_][A-Za-z0-9_.\\-]*)\\s*\\(")
+    private val PY_LINE = Regex("(?m)^[ \\t]*([A-Za-z_][A-Za-z0-9_.\\-]*)[ \\t]*\\(")
+    private val PY_ARG_KEY = Regex("^([A-Za-z_][A-Za-z0-9_]*)\\s*[=:]\\s*")
 
     /**
      * last-chance readers for a reply the strict parser could not read: fenced / <tool_call>
@@ -675,11 +934,18 @@ object ToolCallParser {
         // nothing written while thinking is still open ends the turn (calls there are only mentions).
         if (openThinkAt(k2Normalize(s)) >= 0 || s.lastIndexOf("<|channel>") > s.lastIndexOf("<channel|>")) return null
         val noThinkStart = thinkEnd(s).let { e -> if (s.contains("ifm|think")) maxOf(e, k2ThinkEnd(s)) else e }
+        // 3.7.123: bare Python-style call `write(path="…", content="…")` at line start.
+        for (m in PY_LINE.findAll(s, noThinkStart)) {
+            val name = m.groupValues[1]
+            if (name.lowercase() in ROLE_NAMES || !isKnownToolName(name) || inCodeFence(s, m.range.first)) continue
+            val end = pyCallEndAt(s, m.range.last)
+            return if (end > 0) holdForInsertCode(s, end) else null
+        }
         // K2 Horizon `<ifm|tool_call>…</ifm|tool_call>` ends at its own close tag.
         s.indexOf(K2_CALL_OPEN, noThinkStart).let { k ->
             if (k >= 0) {
                 val close = s.indexOf(K2_CALL_CLOSE, k + K2_CALL_OPEN.length)
-                return if (close >= 0) close + K2_CALL_CLOSE.length else null
+                return if (close >= 0) holdForInsertCode(s, close + K2_CALL_CLOSE.length) else null
             }
         }
         // 3.2.5: MiniCPM5 `<function name="…">…</function>` ends at its own close tag.
@@ -694,7 +960,7 @@ object ToolCallParser {
                 val lead = s.indexOf('{', m.range.last + 1)
                 if (lead < 0 || s.substring(m.range.last + 1, lead).isNotBlank()) return null
                 val obj = JsonRepair.extractObject(s, lead)
-                return if (s.startsWith(obj, lead)) lead + obj.length else null
+                return if (s.startsWith(obj, lead)) holdForInsertCode(s, lead + obj.length) else null
             }
         }
         // inside unfinished thinking the model often *mentions* "<tool_response>" while
@@ -706,27 +972,27 @@ object ToolCallParser {
         // Gemma 4 native call ends at <tool_call|>.
         if (s.indexOf("<|tool_call>", noThinkStart) >= 0) GEMMA_OPEN.find(s, noThinkStart)?.let { m ->
             val close = s.indexOf(GEMMA_CLOSE, m.range.last + 1)
-            return if (close >= 0) close + GEMMA_CLOSE.length else null
+            return if (close >= 0) holdForInsertCode(s, close + GEMMA_CLOSE.length) else null
         }
         if (!s.contains("<tool_call>", ignoreCase = true) && s.indexOf("```", noThinkStart) < 0 &&
             s.indexOf("tool_call", noThinkStart, ignoreCase = true) < 0 && s.indexOf("<tool_response", noThinkStart, ignoreCase = true) < 0
         ) return null
         // LFM2 form ends at the end of its line once a closing brace appeared.
         LFM_CALL.find(s, noThinkStart)?.let { m ->
-            if ('}' in m.groupValues[2]) return m.range.last + 1
+            if ('}' in m.groupValues[2]) return holdForInsertCode(s, m.range.last + 1)
             return null
         }
         QWEN_OPEN.find(s, noThinkStart)?.let { open ->
-            QWEN_CLOSE.find(s, open.range.last + 1)?.let { return it.range.last + 1 }
+            QWEN_CLOSE.find(s, open.range.last + 1)?.let { return holdForInsertCode(s, it.range.last + 1) }
             return null
         }
         // GLM call written without its <tool_call> open tag ends at the closing tag.
-        if (!inThink) QWEN_CLOSE.find(s, noThinkStart)?.let { return it.range.last + 1 }
+        if (!inThink) QWEN_CLOSE.find(s, noThinkStart)?.let { return holdForInsertCode(s, it.range.last + 1) }
         for (m in FENCE_OPEN.findAll(s, noThinkStart)) {
             val lang = m.groupValues[1].lowercase()
             if (lang !in TOOL_FENCE_LANGS) continue
             val close = s.indexOf("```", m.range.last + 1)
-            return if (close >= 0) close + 3 else null
+            return if (close >= 0) holdForInsertCode(s, close + 3) else null
         }
         // A hallucinated tool result: cut right before it.
         if (inThink) return null
@@ -826,6 +1092,17 @@ object ToolCallParser {
                 if (!closed && streaming && callPrefix(s.substring(j))) { cuts += j until s.length; break }
             }
             ls = nl + 1
+        }
+        // 3.7.123: bare Python-style tool calls `write(path="…", content="…")` — including an
+        // unfinished one still streaming (its string contains literal \n code, which used to be
+        // shown in the chat as if the model were answering with raw code).
+        for (m in PY_LINE.findAll(s)) {
+            val start = m.range.first
+            val name = m.groupValues[1]
+            if (name.lowercase() in ROLE_NAMES || !isKnownToolName(name)) continue
+            if (cuts.any { start in it } || fenced.any { start in it } || inCodeFence(s, start)) continue
+            val end = pyCallEndAt(s, m.range.last)
+            cuts += start until (if (end > 0) end else s.length)
         }
         for (m in LFM_CALL.findAll(s)) {
             if (m.groupValues[1].lowercase() in ROLE_NAMES || cuts.any { m.range.first in it }) continue

@@ -129,13 +129,25 @@ fun ModelConfigSheet(model: LocalModel, onDismiss: () -> Unit) {
             mmprojBusy = false
         }
     }
-    // projectors in the model's folder (GGUF vision through llama.cpp mtmd).
-    val mmprojSiblings = remember(model.path, pickMmproj, mmprojTick) {
-        if (model.format != ModelFormat.GGUF) emptyList()
-        else java.io.File(model.path).parentFile?.list()?.toList().orEmpty()
+    // projectors in the model's folder (GGUF same dir; MobiInfer bundle models/ + root, 3.7.91).
+    val mobiSpec = remember(model.path, model.format) {
+        if (model.format == ModelFormat.MOBI) com.iris.localai.engine.mobi.MobiBundle.specForDir(java.io.File(model.path)) else null
     }
-    val mmprojChoices = remember(mmprojSiblings) { MmprojPairing.candidates(java.io.File(model.path).name, mmprojSiblings) }
-    val mmprojAuto = remember(mmprojSiblings) { MmprojPairing.pick(java.io.File(model.path).name, mmprojSiblings) }
+    val mmprojSiblings = remember(model.path, model.format, pickMmproj, mmprojTick) {
+        when (model.format) {
+            ModelFormat.GGUF -> java.io.File(model.path).parentFile?.list()?.toList().orEmpty()
+            ModelFormat.MOBI -> com.iris.localai.engine.mobi.MobiBundle.mmprojChoices(java.io.File(model.path))
+            else -> emptyList()
+        }
+    }
+    val mmprojChoices = remember(mmprojSiblings, model.format, model.path) {
+        if (model.format == ModelFormat.MOBI) mmprojSiblings
+        else MmprojPairing.candidates(java.io.File(model.path).name, mmprojSiblings)
+    }
+    val mmprojAuto = remember(mmprojSiblings, model.format, model.path) {
+        if (model.format == ModelFormat.MOBI) com.iris.localai.engine.mobi.MobiBundle.mmprojAutoRelative(java.io.File(model.path))
+        else MmprojPairing.pick(java.io.File(model.path).name, mmprojSiblings)
+    }
     // MTP layers read from the GGUF header on IO; the switch only appears when present.
     val hasMtp by androidx.compose.runtime.produceState(false, model.path) {
         // every LiteRT-LM model gets the switch too (its drafter lives inside the file).
@@ -432,18 +444,55 @@ fun ModelConfigSheet(model: LocalModel, onDismiss: () -> Unit) {
                         OvSwitch(I18n.s(R.string.settings_475473), eff.useMmap, o.useMmap == null, subtitle = I18n.s(R.string.models_f1f0d5),
                             onChange = { on -> set { it.copy(useMmap = on) } }, onReset = { set { it.copy(useMmap = null) } })
                     }
-                    if (model.format == ModelFormat.GGUF) {
+                    if (model.format == ModelFormat.GGUF || model.format == ModelFormat.MOBI) {
                         Divider()
                         SettingsRow(
-                            // always offered for GGUF — 挂载视觉投影 (mmproj)
+                            // always offered for GGUF / MobiInfer — 挂载视觉投影 (mmproj)
                             I18n.s(R.string.mm235_attach),
                             subtitle = when (o.mmproj) {
-                                null -> I18n.s(R.string.models_a73152) + (mmprojAuto ?: I18n.s(R.string.models_a21729))
+                                null -> I18n.s(R.string.models_a73152) + (mmprojAuto ?: if (model.format == ModelFormat.MOBI && com.iris.localai.engine.mobi.MobiBundle.mmprojInvalid(java.io.File(model.path))) I18n.s(R.string.v393_mmproj_invalid) else I18n.s(R.string.models_a21729))
                                 MmprojPairing.OFF -> I18n.s(R.string.models_8bfbde)
                                 else -> o.mmproj
                             } + I18n.s(R.string.models_875dd5),
                             onClick = { pickMmproj = true },
                         )
+                        if (model.format == ModelFormat.MOBI && mobiSpec?.mmprojPath != null && o.mmproj != MmprojPairing.OFF &&
+                            com.iris.localai.engine.mobi.MobiBundle.resolveMmproj(java.io.File(model.path), o.mmproj) == null) {
+                            Divider()
+                            SettingsRow(
+                                I18n.s(R.string.v339_vision_dl),
+                                subtitle = visionNote ?: I18n.s(R.string.v339_vision_dl_sub),
+                                enabled = !visionBusy,
+                                onClick = {
+                                    visionBusy = true
+                                    visionNote = I18n.s(R.string.v339_vision_finding)
+                                    val spec = mobiSpec
+                                    if (spec?.mmprojPath != null) container.scope.launch {
+                                        val bundleDir = java.io.File(model.path)
+                                        val target = java.io.File(bundleDir, spec.mmprojPath)
+                                        val dir = target.parentFile ?: bundleDir
+                                        val local = target.name
+                                        // 旧文件大小不对（下载中断等）先删掉，避免把残缺文件当成已完成。
+                                        runCatching {
+                                            target.takeIf { it.isFile && it.length() != spec.mmprojBytes }?.delete()
+                                        }
+                                        val started = container.mnnHub.startProjector(
+                                            container.scope,
+                                            com.iris.localai.data.GgufSearch.RepoHit(spec.repo, com.iris.localai.data.GgufSearch.Site.MS),
+                                            spec.mmprojPath,
+                                            spec.mmprojBytes, dir, local, settings.downloadSource,
+                                        ) { _ ->
+                                            repo.update(model.id) { it.copy(mmproj = null) }
+                                            mmprojTick++
+                                        }
+                                        visionNote = if (started) I18n.s(R.string.v339_vision_started, local + " · " + com.iris.localai.data.Format.bytes(spec.mmprojBytes))
+                                        else I18n.s(R.string.v339_vision_busy)
+                                        visionBusy = false
+                                    }
+                                },
+                            )
+                        }
+                        if (model.format == ModelFormat.GGUF) {
                         // vc339「下载视觉投影」：没有配对投影时，从模型所在仓库只下载投影（优先 Q8）。
                         val selfName = java.io.File(model.path).name
                         val paired = remember(mmprojSiblings, o.mmproj) { MmprojPairing.pick(selfName, mmprojSiblings, o.mmproj) }
@@ -477,6 +526,7 @@ fun ModelConfigSheet(model: LocalModel, onDismiss: () -> Unit) {
                                     }
                                 },
                             )
+                        }
                         }
                     }
                     if (hasMtp) {

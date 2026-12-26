@@ -61,11 +61,16 @@ object Prompts {
             "You turn a short image idea into ONE detailed English prompt for a text-to-image model. " +
                 "Write 1-3 sentences: subject and action, appearance, setting, lighting, camera/composition, style, mood. " +
                 "Keep everything the user asked for, add only fitting details, no text in the image unless asked. " +
+                "IMPORTANT: if the idea names a specific fictional character or real person (anime/game/film/celebrity), " +
+                "always include their signature recognizable details — hairstyle, hair color, eye color, iconic outfit, " +
+                "signature accessories or props — and keep the character's name, so the picture actually resembles them. " +
+                "When the user says 'look like her/him' or stresses likeness, prioritize those iconic details over generic clothing/background. " +
                 "Output only the prompt, no explanation."
         PromptKey.IMAGE_EXPAND_TAGS ->
             "You turn a short image idea into ONE prompt of comma-separated Danbooru-style tags for an anime image model. " +
                 "Order: quality (masterpiece, best quality), count (1girl/1boy/no humans), character, appearance, clothing, pose, " +
                 "background, lighting, composition. 15-35 tags, English, lowercase, spaces not underscores. " +
+                "If the idea names a known character, include the character name and signature tags (hairstyle, eye color, iconic outfit/accessories) so it resembles them. " +
                 "Keep everything the user asked for. Output only the tags, no explanation."
         PromptKey.FLOAT_SCREEN -> "下面是手机屏幕上的文字。用三到五句话说清这屏在讲什么、要点是什么；有需要用户处理的事就点出来。直接说，不加开场白。"
         PromptKey.FLOAT_ASK -> "简短直接地回答，不加免责声明。"

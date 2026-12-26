@@ -19,9 +19,12 @@ class LlamaEngine {
 
     external fun init(nativeLibDir: String, allowHtp: Boolean, probePath: String?)
     external fun nativeSetCacheDir(cacheDir: String)
+    external fun nativeConfigureKvSnapshots(snapshotDir: String, enabled: Boolean, maxBytes: Long)
     external fun load(modelPath: String, expertsPath: String?, memoryBudgetMb: Int, contextSize: Int): Int
     external fun setElasticResizeEnabledNative(enabled: Boolean)
     external fun setImageTokenLimitsNative(minTokens: Int, maxTokens: Int)
+    external fun loadMmproj(mmprojPath: String, imageMaxSliceNums: Int): Int
+    external fun setMinicpmvVersionNative(version: Int)
     external fun setEnableThinkingNative(enable: Boolean)
     external fun setSamplingTemperatureNative(temp: Float)
     external fun prepare(): Int
@@ -32,6 +35,7 @@ class LlamaEngine {
         imageCounts: IntArray,
         images: Array<ByteArray>,
     ): Int
+    external fun processSystemPrompt(systemPrompt: String): Int
     external fun processUserPrompt(userPrompt: String, predictLength: Int): Int
     external fun generateNextToken(): String?
     external fun fullReset()
@@ -46,6 +50,10 @@ class LlamaEngine {
     external fun readPerformanceStatsNative(): DoubleArray
     external fun wasContextTruncatedNative(): Boolean
     external fun nativeIsLowVmem(): Boolean
+    external fun localApiInternalTokenNative(): String?
+    external fun rebindLocalApiNative(host: String, port: Int, key: String): Int
+    external fun localApiPortNative(): Int
+    external fun stopLocalApiNative()
 
     companion object {
         const val TAG = "IrisMobiInfer"

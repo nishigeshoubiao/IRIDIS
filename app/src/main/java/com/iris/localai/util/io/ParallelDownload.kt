@@ -68,6 +68,7 @@ object ParallelDownload {
             val code = probe.responseCode
             if (code == HttpURLConnection.HTTP_NOT_FOUND) throw DownloadSources.NotFound(I18n.s(R.string.util_89463f))
             if (code == 401 || code == 403) throw DownloadSources.NotFound(I18n.s(R.string.util_795bfa, code))
+            if (code >= 500) throw DownloadSources.NotFound("源服务器错误 HTTP $code")
             ranged = code == HttpURLConnection.HTTP_PARTIAL
             if (ranged) {
                 val total = HttpDownload.remoteTotal(probe.getHeaderField("Content-Range"), -1L, true, 0)
@@ -77,6 +78,10 @@ object ParallelDownload {
             probe.disconnect()
         }
         if (!ranged) { HttpDownload.fetchOnce(url0, target, expected, sha, onBytes); return }
+        // 3.7.121：大模型（>=512MB）用 8 路并发（测试比 4 路快约 2 倍），提前量保持同样 256MB 临时块上限。
+        val heavy = expected >= (512L shl 20)
+        val conns = if (heavy) maxOf(threads, 8) else threads
+        val aheadChunks = if (heavy) 2 else AHEAD
 
         val part = HttpDownload.partFile(target)
         if (part.exists() && part.length() > expected) part.delete()
@@ -162,12 +167,12 @@ object ParallelDownload {
         }
 
         coroutineScope {
-            repeat(minOf(threads, plan.size)) {
+            repeat(minOf(conns, plan.size)) {
                 launch {
                     while (true) {
                         val i = next.getAndIncrement()
                         if (i >= plan.size) break
-                        while (plan[i].first >= appended.get() + AHEAD * chunk * threads) delay(100)
+                        while (plan[i].first >= appended.get() + aheadChunks * chunk * conns) delay(100)
                         one(plan[i])
                         mutex.withLock { done[i] = true }
                         flush()

@@ -38,8 +38,15 @@ object PromptIntent {
     private val PROMPT_WORD = Regex("(?i)(提示词|提示语|prompt)")
     private val ASK_PROMPT = Regex("(?i)(写|生成|出|给|来|做|改|优化|润色|翻译|整理|列|提供|想|要|帮).{0,14}(提示词|提示语|prompt)|(提示词|提示语|prompt).{0,6}(吧|吗|呢|一下|$)")
     /** 明确要求真正产出一张图片（"用这个提示词生成一张图" 仍要允许生图工具）。 */
-    private val EXPLICIT_IMAGE = Regex("(?i)(生成图片|生成一张图|生成照片|画一张|画个|画一幅|画图|生图(?!提示词)|改图|修图|换背景|生成.{0,6}(图片|照片|插画|头像|壁纸|海报)|帮我画|给我画)")
+    private val EXPLICIT_IMAGE = Regex("(?i)(生成图片|生成一张图|生成照片|画一张|画个|画一幅|画一只|画一个|画图|生个?图|生一张图|改图|修图|换背景|生成[^，。,.!?！？\\n]{0,24}(图片|照片|插画|头像|壁纸|海报|写真|立绘|表情包)|帮我画|给我画|draw\\s+(?:me\\s+)?(?:a|an|some)|generate\\s+(?:an?\\s+)?(?:image|picture|photo|illustration|poster|avatar|wallpaper)|create\\s+(?:an?\\s+)?(?:image|picture|illustration|poster|avatar|wallpaper)|paint\\s+(?:a|an|me)|make\\s+(?:me\\s+)?(?:an?\\s+)?(?:image|picture|drawing|illustration))")
     private val VIDEO_WORD = Regex("(?i)(视频|短片|动画|运镜|镜头|vlog|sora|runway|可灵|kling|pika|ltx|[0-9]+\\s*(s|秒))")
+    private val IMAGE_PROMPT_WORD = Regex("(?i)(图片|照片|插画|头像|壁纸|海报).{0,3}(提示词|提示语|prompt)")
+    private val ASK_IMAGE_PROMPT = Regex("(?i)(写|生成|给|来|改|优化|润色|翻译|整理|列|提供).{0,10}(提示词|提示语|prompt)")
+    private val NOT_IMAGE = Regex("(?i)(不要|别|不用|停止|取消|不想).{0,8}(画|生图|生成图|生成图片|生成照片)|(怎么|如何|为什么|为啥|怎样|教程|步骤|方法|能不能|可不可以|可以吗).{0,12}(画|生图|生成图|生成图片|生成照片|生成一张|出图)")
+    /** 3.7.123：用户明确要求真正产出一段视频（"生成一段 3 秒的…跳舞视频"），不是写提示词/关键词或问怎么生成。 */
+    private val EXPLICIT_VIDEO = Regex("(?i)(生成|做|制作|拍|创作|来一段|来一个|出)[^，。,.!?！？\\n]{0,24}(视频|短片|动画)|(视频|短片)生成|文生视频|图生视频|generate\\s+(?:a\\s+|an\\s+|me\\s+)?(?:[0-9]+\\s*(?:s|sec|seconds?)\\s*)?video|make\\s+(?:me\\s+)?(?:a\\s+|an\\s+)?(?:[0-9]+\\s*(?:s|sec|seconds?)\\s*)?video")
+    private val NOT_VIDEO = Regex("(?i)(不要|别|不用|停止|取消|不想).{0,8}(视频|生成视频|做视频)|(怎么|如何|为什么|为啥|怎样|教程|步骤|方法|能不能|可不可以|可以吗).{0,12}(生成|做|制作|拍)视频")
+    private val ASK_VIDEO_PROMPT = Regex("(?i)(视频|短片).{0,4}(提示词|提示语|prompt|关键词)|(写|生成|给|来|改|优化|润色|翻译|整理|列|提供).{0,12}(视频提示词|视频关键词|分镜脚本|视频脚本)")
 
     /** 用户只是让写/改写/优化/翻译提示词（或视频提示词），不要求立即生图。 */
     fun isPromptWriting(text: String): Boolean {
@@ -47,11 +54,32 @@ object PromptIntent {
         if (t.isEmpty() || t.length > 240) return false
         if (!PROMPT_WORD.containsMatchIn(t)) return false
         if (!ASK_PROMPT.containsMatchIn(t)) return false
+        if (IMAGE_PROMPT_WORD.containsMatchIn(t)) return true
         if (EXPLICIT_IMAGE.containsMatchIn(t)) return false
         return true
     }
 
     fun isVideoRelated(text: String): Boolean = VIDEO_WORD.containsMatchIn(text)
+
+    /** 3.7.90：对话模式里直接说「画一张… / 生成图片…」时，这一轮临时带上 generate_image 走一次智能体。 */
+    fun isImageRequest(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty() || t.length > 500) return false
+        if (NOT_IMAGE.containsMatchIn(t)) return false
+        if (ASK_IMAGE_PROMPT.containsMatchIn(t)) return false
+        if (isPromptWriting(t)) return false
+        return EXPLICIT_IMAGE.containsMatchIn(t)
+    }
+
+    /** 3.7.123：和 isImageRequest 对齐——用户直接要求生成视频时，这一轮交给 generate_video 真正生成 MP4。 */
+    fun isVideoRequest(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty() || t.length > 500) return false
+        if (NOT_VIDEO.containsMatchIn(t)) return false
+        if (ASK_VIDEO_PROMPT.containsMatchIn(t)) return false
+        if (isPromptWriting(t)) return false
+        return EXPLICIT_VIDEO.containsMatchIn(t)
+    }
 
     /**
      * 3.7.59：用户在问「你能干嘛 / 你会什么 / 你有什么功能」——直接用文字介绍能力，绝不调用工具
@@ -83,4 +111,20 @@ object FastReply {
         if (t.length > 80) return false
         return IDENTITY.containsMatchIn(t) || SIMPLE_CMP.containsMatchIn(t)
     }
+}
+/**
+ * 3.7.104: `/goal` 长期任务模式。
+ * 用户的 `/goal ...` 或明确写了 goal 任务规则（不得随意结束 / 执行多轮 / 结束 goal 视为最终交付）时，
+ * AgentLoop 不再把一次「没有工具调用」的正文当成最终交付，而是自动推它继续做到全部完成并验证。
+ */
+object GoalIntent {
+    private val CMD = Regex("(?im)^\\s*/goal(?:\\s|$)")
+    private val RULES = Regex("(?i)(不得随意结束\\s*goal|结束\\s*goal\\s*视为最终交付|可以执行多轮.{0,40}(?:goal|任务))")
+    private val DONE = Regex("\\[GOAL_DONE]")
+
+    fun isGoal(text: String): Boolean = CMD.containsMatchIn(text) || RULES.containsMatchIn(text)
+
+    fun hasDone(text: String): Boolean = DONE.containsMatchIn(text)
+
+    fun stripDone(text: String): String = text.replace(DONE, "").trimEnd()
 }

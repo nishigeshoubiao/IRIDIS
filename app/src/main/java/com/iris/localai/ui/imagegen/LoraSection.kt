@@ -82,7 +82,7 @@ internal fun LoraSection(s: ImageGenUi, vm: ImageGenViewModel) {
     var deleting by remember { mutableStateOf<LoraEntry?>(null) }
     SettingsGroup {
         if (!s.loraSupported) {
-            val npu = s.model.backend == Backend.QNN || s.model.sdq
+            val npu = s.model.backend == Backend.QNN || s.npuActive
             Text(I18n.s(if (npu) R.string.ig271_lora_npu else R.string.ig271_lora_unsupported), style = IrisType.secondary, color = c.textSecondary,
                 modifier = Modifier.padding(horizontal = IrisDimens.rowPadding, vertical = IrisDimens.space12))
             return@SettingsGroup
