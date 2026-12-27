@@ -227,6 +227,8 @@ internal fun ActivityIndicator(
         AnimatedVisibility(visible = shown != null, enter = fadeIn(IrisMotion.enter()), exit = fadeOut(IrisMotion.standard())) {
             Row(
                 Modifier
+                    // 3.7.145：计划旁的状态胶囊占满剩余宽度，拉长后能显示当前正在使用的工具名/动作。
+                    .then(if (compact) Modifier.fillMaxWidth() else Modifier)
                     // RJ 23:24：叠在输入框左上时用实底+细边（不透出后面的聊天文字），和上下文胶囊同高
                     .then(
                         if (compact) Modifier.clip(IrisRadius.pillShape).background(c.surface).border(IrisDimens.hairline + 0.1.dp, c.outline.copy(alpha = 0.55f), IrisRadius.pillShape)
@@ -240,6 +242,7 @@ internal fun ActivityIndicator(
                 Spacer(Modifier.size(8.dp))
                 androidx.compose.animation.AnimatedContent(
                     targetState = last.orEmpty(),
+                    modifier = Modifier.weight(1f),
                     transitionSpec = { fadeIn(IrisMotion.enter()) togetherWith fadeOut(IrisMotion.standard()) using androidx.compose.animation.SizeTransform(clip = false) },
                     label = "activityLabel",
                 ) { l -> Text(l, style = tnum, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }

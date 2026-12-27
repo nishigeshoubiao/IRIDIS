@@ -6,6 +6,7 @@ import com.iris.localai.agent.tools.*
 import com.iris.localai.agent.web.*
 import com.iris.localai.agent.workspace.*
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -125,11 +126,25 @@ object ToolCallParser {
         "list" to listOf("list", "list_dir"), "web" to listOf("web", "web_fetch", "web_search"), "tidy" to listOf("tidy", "delete_file"),
         "history" to listOf("recall"), "remember" to listOf("memory"), "note" to listOf("memory"),
     )
+    /** 3.7.147：模型偶尔把 XML 片段（arg_function> / <arg_value>）当成参数值或工具名，执行前清掉。 */
+    private val JUNK_ARG = Regex("(?i)^<?\\s*/?\\s*(arg_function|arg_value|function_calls?|parameter|arg)\\s*>?$")
+    private val JUNK_TAG = Regex("(?i)<\\s*/?\\s*arg_(function|value)\\s*>")
+    fun isJunkArgValue(v: String): Boolean {
+        val t = v.trim()
+        return t.isEmpty() || JUNK_ARG.matches(t) || JUNK_TAG.containsMatchIn(t)
+    }
+    fun cleanJunkArgs(args: JsonObject): JsonObject {
+        if (args.isEmpty()) return args
+        val kept = args.filterNot { (_, v) -> (v as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { isJunkArgValue(it) } == true }
+        return if (kept.size == args.size) args else JsonObject(kept)
+    }
+
     /** Map a misnamed call to a real tool name; null when nothing plausibly matches. */
     fun canonicalizeName(raw: String, available: Set<String>): String? {
-        val key = raw.trim().lowercase().replace(RX_1, "")
+        val cleanedRaw = raw.trim().replace(Regex("^[<\\s]+|[>\\s]+$"), "")
+        val key = cleanedRaw.lowercase().replace(RX_1, "")
         if (key.isEmpty()) return null
-        available.firstOrNull { it.lowercase() == raw.trim().lowercase() }?.let { return it }
+        available.firstOrNull { it.lowercase() == cleanedRaw.lowercase() }?.let { return it }
         available.firstOrNull { it.lowercase().replace(RX_1, "") == key }?.let { return it }
         ALIASES[key]?.firstOrNull { a -> available.any { it == a } }?.let { return it }
         // one edit away (case/typo): "readflle" → "read_file". 3.7.1：只对 5 个字母以上的工具名（list/read/edit/tidy/web
@@ -179,6 +194,8 @@ object ToolCallParser {
     private val NOT_NAMES = setOf("tool_call", "arg_key", "arg_value", "function", "parameter")
     /** markup that only ever appears in a tool call; never left as the visible answer. */
     private val CALL_MARKUP = Regex("(?i)</?arg_key>|</?arg_value>|</?tool_call>|<function\\s*=|<parameter\\s*=|<function\\s+name\\s*=")
+    /** 3.7.143：Qwen4-35 有时输出 OpenAI 嵌套式工具调用 `{"type":"tool_call","arguments":{"function_calls":[{"function":{"name":"read"},"arguments":{...}}]}}`。 */
+    private val NESTED_CALL_START = Regex("(?s)\\{\\s*\"type\"\\s*:\\s*\"tool_call\"\\s*,\\s*\"(?:arguments|args)\"|\\{\\s*\"function_calls\"\\s*:")
 
     internal fun glmArgs(s: String): JsonObject = buildJsonObject {
         ARG_PAIR.findAll(s).forEach { m ->
@@ -765,7 +782,9 @@ object ToolCallParser {
     /** 正文里有 `{"name"|"tool"|"function": "<已注册工具名>"` 的 JSON 对象。 */
     internal fun inlineJsonCall(reply: String): Boolean {
         val names = known()
-        return INLINE_JSON_CALL.findAll(outsideThink(reply)).any { it.groupValues[1] in names }
+        val body = outsideThink(reply)
+        if (NESTED_CALL_START.containsMatchIn(body)) return true
+        return INLINE_JSON_CALL.findAll(body).any { it.groupValues[1] in names }
     }
 
     private fun readAny(body: String): Pair<ToolCall, Int>? {
@@ -1016,6 +1035,7 @@ object ToolCallParser {
         // GLM / stray call markup (no open tag) is hidden from where the call starts.
         glmStart(streamed, from)?.let { cut = minOf(cut, it.first) }
         CALL_MARKUP.find(streamed, from)?.let { cut = minOf(cut, it.range.first) }
+        NESTED_CALL_START.find(streamed, from)?.let { cut = minOf(cut, it.range.first) }
         bareMcpmStart(streamed, from).let { if (it >= 0) cut = minOf(cut, it) }
         streamed.indexOf("<|tool_call>", from).let { if (it >= 0) cut = minOf(cut, it) }
         for (m in FENCE_OPEN.findAll(streamed, from)) {
@@ -1206,12 +1226,54 @@ object ToolCallParser {
         }
     }
 
+    /**
+     * 3.7.143: OpenAI/Qwen nested form
+     * `{"type":"tool_call","arguments":{"function_calls":[{"function":{"name":"read"},"arguments":{"path":"..."}}]}}`
+     * (also `tool_calls`, JSON-string arguments, and `{"type":"tool_call","arguments":{"name":"read",...}}`).
+     * Returns null when not this form, so the normal parser still handles the canonical shapes.
+     */
+    private fun nestedFunctionCall(obj: JsonObject, format: CallFormat): Result? {
+        val type = (obj["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.lowercase()
+        val argEl = obj["arguments"] ?: obj["args"]
+        val argObj = when (val a = argEl) {
+            is JsonObject -> a
+            is JsonPrimitive -> if (a.isString) JsonRepair.parse(a.content.trim().ifEmpty { "{}" }, json) as? JsonObject else null
+            else -> null
+        }
+        val arr = (argObj?.get("function_calls") as? JsonArray)
+            ?: (argObj?.get("tool_calls") as? JsonArray)
+            ?: (obj["function_calls"] as? JsonArray)
+            ?: (obj["tool_calls"] as? JsonArray)
+        if (arr != null) {
+            val first = arr.firstOrNull() as? JsonObject ?: return Result.Err("function_calls 为空")
+            val fn = first["function"] as? JsonObject
+            val name = ((fn?.get("name") ?: first["name"] ?: first["tool"]) as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+                ?: return Result.Err("工具调用缺少 name")
+            if (!TOOL_NAME.matches(name)) return Result.Err("工具名无效：${name.take(40)}")
+            val rawArgs = fn?.get("arguments") ?: fn?.get("args") ?: first["arguments"] ?: first["args"] ?: first["parameters"] ?: first["input"]
+            val args: JsonObject = when (rawArgs) {
+                null, is JsonNull -> JsonObject(first.filterKeys { it != "function" && it !in NAME_KEYS })
+                is JsonObject -> rawArgs
+                is JsonPrimitive -> if (rawArgs.isString) {
+                    (JsonRepair.parse(rawArgs.content.trim().ifEmpty { "{}" }, json) as? JsonObject)
+                        ?: return Result.Err("function_calls.arguments 必须是 JSON 对象")
+                } else return Result.Err("function_calls.arguments 必须是 JSON 对象")
+                else -> return Result.Err("function_calls.arguments 必须是 JSON 对象")
+            }
+            return Result.Ok(ToolCall(name, args, format))
+        }
+        // {"type":"tool_call","arguments":{"name":"read","path":"..."}} — arguments is the inner call object itself.
+        if (type == "tool_call" && argObj != null && (argObj["name"] != null || argObj["tool"] != null)) return toCall(argObj, format)
+        return null
+    }
+
     private sealed interface Result {
         data class Ok(val call: ToolCall) : Result
         data class Err(val message: String) : Result
     }
 
     private fun toCall(obj: JsonObject, format: CallFormat): Result {
+        nestedFunctionCall(obj, format)?.let { return it }
         var nameEl: JsonElement? = NAME_KEYS.firstNotNullOfOrNull { obj[it] }
         var argsEl: JsonElement? = ARG_KEYS.firstNotNullOfOrNull { obj[it] }
         // OpenAI style: {"function": {"name": …, "arguments": "…"}}

@@ -96,6 +96,9 @@ class IdleReleaser(
     private fun doRelease() { runCatching(release) }
 
     companion object {
-        const val DEFAULT_TIMEOUT_MS = 60_000L
+        // 3.7.138：MOSS-Image NPU 重新加载权重约 3 分钟；原来空闲 60 秒就释放，用户留在生图页看结果、
+        // 改提示词时也会被卸载，下次生成又从头加载。离开生图页时 releaseWhenIdle() 仍立即释放，
+        // 只有一直留在生图页才保留 10 分钟。
+        const val DEFAULT_TIMEOUT_MS = 10 * 60_000L
     }
 }

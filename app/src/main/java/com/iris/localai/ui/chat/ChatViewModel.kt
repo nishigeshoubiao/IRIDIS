@@ -688,6 +688,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         c.settings.update { it.copy(thinkLevel = level.coerceIn(1, 3)) }
         setDeepThinking(true)
     }
+    /** 3.7.134：长按思考档位条选「持续」/切回其他档：开启时自动切到智能体模式；关闭时保留当前思考设置。 */
+    fun setContinuousMode(on: Boolean) {
+        if (on) {
+            c.agent.settings.update { it.copy(continuousMode = true, agentMode = true) }
+            notice.value = I18n.s(R.string.b37134_continuous_on)
+        } else {
+            if (!c.agent.settings.current.continuousMode) return
+            c.agent.settings.update { it.copy(continuousMode = false) }
+            notice.value = I18n.s(R.string.b37134_continuous_off)
+        }
+    }
     /**
      * 输入框「思考」按钮。2.7.0：模板强制思考的模型关不掉推理，关闭后只隐藏思考过程，并提示一句。
      */

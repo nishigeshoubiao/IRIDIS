@@ -38,7 +38,7 @@ object PromptIntent {
     private val PROMPT_WORD = Regex("(?i)(提示词|提示语|prompt)")
     private val ASK_PROMPT = Regex("(?i)(写|生成|出|给|来|做|改|优化|润色|翻译|整理|列|提供|想|要|帮).{0,14}(提示词|提示语|prompt)|(提示词|提示语|prompt).{0,6}(吧|吗|呢|一下|$)")
     /** 明确要求真正产出一张图片（"用这个提示词生成一张图" 仍要允许生图工具）。 */
-    private val EXPLICIT_IMAGE = Regex("(?i)(生成图片|生成一张图|生成照片|画一张|画个|画一幅|画一只|画一个|画图|生个?图|生一张图|改图|修图|换背景|生成[^，。,.!?！？\\n]{0,24}(图片|照片|插画|头像|壁纸|海报|写真|立绘|表情包)|帮我画|给我画|draw\\s+(?:me\\s+)?(?:a|an|some)|generate\\s+(?:an?\\s+)?(?:image|picture|photo|illustration|poster|avatar|wallpaper)|create\\s+(?:an?\\s+)?(?:image|picture|illustration|poster|avatar|wallpaper)|paint\\s+(?:a|an|me)|make\\s+(?:me\\s+)?(?:an?\\s+)?(?:image|picture|drawing|illustration))")
+    private val EXPLICIT_IMAGE = Regex("(?i)(生成图片|生成一张图|生成照片|画一张|画个|画一幅|画一只|画一个|画图|生个?图|生一张图|改图|修图|换背景|以[^，。,.!?！？\\n]{0,24}(素材|图片|参考图|图)[^，。,.!?！？\\n]{0,20}(为|作为|当做)?[^，。,.!?！？\\n]{0,8}(底图|参考图|原图)|(编辑|修改|重绘|风格化|换画风|改画风)[^，。,.!?！？\\n]{0,10}(图片|照片|插画|立绘|图|海报)|生成[^，。,.!?！？\\n]{0,36}(图片|照片|插画|头像|壁纸|海报|写真|立绘|表情包)|帮我画|给我画|draw\\s+(?:me\\s+)?(?:a|an|some)|generate\\s+(?:an?\\s+)?(?:image|picture|photo|illustration|poster|avatar|wallpaper)|create\\s+(?:an?\\s+)?(?:image|picture|illustration|poster|avatar|wallpaper)|paint\\s+(?:a|an|me)|make\\s+(?:me\\s+)?(?:an?\\s+)?(?:image|picture|drawing|illustration))")
     private val VIDEO_WORD = Regex("(?i)(视频|短片|动画|运镜|镜头|vlog|sora|runway|可灵|kling|pika|ltx|[0-9]+\\s*(s|秒))")
     private val IMAGE_PROMPT_WORD = Regex("(?i)(图片|照片|插画|头像|壁纸|海报).{0,3}(提示词|提示语|prompt)")
     private val ASK_IMAGE_PROMPT = Regex("(?i)(写|生成|给|来|改|优化|润色|翻译|整理|列|提供).{0,10}(提示词|提示语|prompt)")
@@ -64,7 +64,9 @@ object PromptIntent {
     /** 3.7.90：对话模式里直接说「画一张… / 生成图片…」时，这一轮临时带上 generate_image 走一次智能体。 */
     fun isImageRequest(text: String): Boolean {
         val t = text.trim()
-        if (t.isEmpty() || t.length > 500) return false
+        // 3.7.139: 详细构图/风格描述很容易超过 500 字（电影海报提示词常见 600~1500 字），
+        // 以前直接判否会让长海报请求落入持续模式拆批，生图被拆成多轮重复执行、聊天来回跳。
+        if (t.isEmpty() || t.length > 8000) return false
         if (NOT_IMAGE.containsMatchIn(t)) return false
         if (ASK_IMAGE_PROMPT.containsMatchIn(t)) return false
         if (isPromptWriting(t)) return false
@@ -74,7 +76,7 @@ object PromptIntent {
     /** 3.7.123：和 isImageRequest 对齐——用户直接要求生成视频时，这一轮交给 generate_video 真正生成 MP4。 */
     fun isVideoRequest(text: String): Boolean {
         val t = text.trim()
-        if (t.isEmpty() || t.length > 500) return false
+        if (t.isEmpty() || t.length > 8000) return false
         if (NOT_VIDEO.containsMatchIn(t)) return false
         if (ASK_VIDEO_PROMPT.containsMatchIn(t)) return false
         if (isPromptWriting(t)) return false
@@ -119,10 +121,13 @@ object FastReply {
  */
 object GoalIntent {
     private val CMD = Regex("(?im)^\\s*/goal(?:\\s|$)")
+    private val CONTINUOUS = Regex("(?im)^\\s*/(持续|持续模式|continuous)(?:\\s|$)")
     private val RULES = Regex("(?i)(不得随意结束\\s*goal|结束\\s*goal\\s*视为最终交付|可以执行多轮.{0,40}(?:goal|任务))")
     private val DONE = Regex("\\[GOAL_DONE]")
 
     fun isGoal(text: String): Boolean = CMD.containsMatchIn(text) || RULES.containsMatchIn(text)
+    /** 3.7.133：消息里输入 /持续 或 /持续模式，开启单轮持续模式。 */
+    fun isContinuousCommand(text: String): Boolean = CONTINUOUS.containsMatchIn(text)
 
     fun hasDone(text: String): Boolean = DONE.containsMatchIn(text)
 

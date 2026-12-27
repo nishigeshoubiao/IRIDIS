@@ -24,26 +24,24 @@ internal object WebBuild {
     val STAGES: List<Stage> = listOf(
         Stage(
             "页面骨架（HTML/CSS/脚本）",
-            "建立可直接打开的 HTML 骨架：<!DOCTYPE html>、<head>、<style>、<body> 容器，以及一个 <script type=\"module\"> 入口。" +
-                "如果用 Three.js，直接 `import * as THREE from 'three';`，不要 CDN；初始化渲染器、场景、相机和基础灯光。" +
-                "在 </script> 前单独留一行标记 `$MARKER`，后面每个阶段都用 edit 把新代码插在这一行标记前。" +
-                "第一次用 write(path=\"...\", content=\"...\") 新建文件；骨架不要一次写几百行，可多次 write(append=true) 追加，但标记和 </script></body></html> 只保留一份。",
+            "建立可直接打开的 HTML 最小骨架：用一次 write(path=\"目标文件\", content=\"...\") 写完整闭合的 <!DOCTYPE html> ... </html>，包含 <head>、<style>、<body>、一个 <script type=\"module\"> 入口、Three.js 的 `import * as THREE from 'three';`（不要 CDN）、渲染器/场景/相机/基础灯光初始化，并在 </script> 前单独留一行标记 `$MARKER`。" +
+                "这次 write 必须控制在 20–35 行以内（单次输出含思考只有约 1400 token，写 60 行以上会被截断导致写入失败）；如果骨架内容还放不下，先用 edit(path=\"目标文件\", old=\"$MARKER\", new=\"<补充代码>\\n$MARKER\") 插到标记前，不要用 write(append=true) 往闭合标签后追加。import、<script>、</script></body></html> 只保留一份。",
         ),
         Stage(
             "主体结构（核心场景/内容）",
-            "只做页面主体：例如场景地面/道路、建筑或店铺主体、墙体、屋顶、门窗等核心结构；用 edit(path=\"...\", old=\"$MARKER\", new=\"<本阶段代码>\\n$MARKER\") 把代码插到标记前，new 的末尾保留标记。每次 40–80 行左右，内容长就分多次 edit；不要重复文件里已有的代码。",
+            "只做页面主体：例如场景地面/道路、建筑或店铺主体、墙体、屋顶、门窗等核心结构；用 edit(path=\"...\", old=\"$MARKER\", new=\"<本阶段代码>\\n$MARKER\") 把代码插到标记前，new 的末尾保留标记。每次只写 20–35 行（不要超过 35 行），内容长就分 2–4 次以上 edit 把本阶段写完整再结束本阶段；不要重复文件里已有的代码。",
         ),
         Stage(
             "主要物件（货架/陈设）",
-            "只做主要物件与内容：例如店内货架、饮料柜、便当区、收银台、咖啡机、冰柜等陈设（或页面核心内容区块）；同样用 edit 插到 `$MARKER` 前，分批写入，不要重复已有代码。",
+            "只做主要物件与内容：例如店内货架、饮料柜、便当区、收银台、咖啡机、冰柜等陈设（或页面核心内容区块）；同样用 edit 插到 `$MARKER` 前，每次 20–35 行，分多次 edit 把本阶段写完整再结束，不要重复已有代码。",
         ),
         Stage(
             "细节配饰（街角/装饰）",
-            "只做细节配饰：例如自动贩卖机、自行车、雨伞架、垃圾桶、路灯、路牌、招牌文字、材质和装饰细节；同样用 edit 插到 `$MARKER` 前，分批写入，不要重复已有代码。",
+            "只做细节配饰：例如自动贩卖机、自行车、雨伞架、垃圾桶、路灯、路牌、招牌文字、材质和装饰细节；同样用 edit 插到 `$MARKER` 前，每次 20–35 行，分多次 edit 把本阶段写完整再结束，不要重复已有代码。",
         ),
         Stage(
             "灯光动效（雨夜/交互）",
-            "只做灯光、氛围和动效：灯光系统、霓虹招牌、雨滴/雨夜粒子、地面反光、招牌闪烁、开关门、红绿灯变化、动画循环等（或页面的动效/交互）；用 edit 插到 `$MARKER` 前。本阶段结束前保留这一行注释标记，不需要删除。",
+            "只做灯光、氛围和动效：灯光系统、霓虹招牌、雨滴/雨夜粒子、地面反光、招牌闪烁、开关门、红绿灯变化、动画循环等（或页面的动效/交互）；用 edit 插到 `$MARKER` 前，每次 20–35 行，分多次 edit 把本阶段写完整再结束。本阶段结束前保留这一行注释标记，不需要删除。",
         ),
         Stage(
             "自检修复（浏览器验证）",
@@ -51,18 +49,28 @@ internal object WebBuild {
         ),
     )
 
-    private val WEB_TOPIC = Regex("(?i)(\\.html?\\b|<!doctype|<html|\\bhtml5?\\b|网页|页面|网站|h5|three\\.?js|webgl|web端|前端|浏览器.*(打开|运行)|小游戏|可视化)")
-    private val CREATE_VERB = Regex("做|制作|生成|写|创建|搭建|开发|实现|设计|构建|整一|来一|搞一|克隆|仿|重做|重新做|重写|补上|加上")
+    /**
+     * 3.7.135：识别长任务提示（几百到几千字的需求+评分细则）和 3D/微缩场景类需求；
+     * 之前长度超过 2500 或没有出现「网页」就跳过 6 阶段分批制作，模型会尝试一次写完整页导致写入失败、也没有进度条。
+     */
+    const val MAX_TASK_CHARS = 16000
+    private val WEB_TOPIC = Regex("(?is)(\\.html?\\b|<!doctype|<html|\\bhtml5?\\b|网页|页面|网站|h5|three\\.?js|webgl|web端|前端|浏览器.*(打开|运行)|小游戏|可视化|三维|3d|微缩|canvas)")
+    private val CREATE_VERB = Regex("做|制作|生成|写|创建|搭建|开发|实现|设计|构建|整一|来一|搞一|克隆|仿|重做|重新做|重写|补上|加上|绘制|渲染")
     private val EDIT_ONLY = Regex("^\\s*(帮我|请|给我)?\\s*(修改|修复|改一下|改下|改一改|优化|调整|完善|补全|修正|更新|继续)")
     private val FILE_NAME = Regex("(?i)([A-Za-z0-9_\\-\\u4e00-\\u9fa5][A-Za-z0-9_\\-./\\u4e00-\\u9fa5]{0,60}\\.html?)")
+    private val REBUILD = Regex("(?i)(重做|重新做|重写|重新写|重新生成|新建|全新|全新任务|从零|从头|重新搭|重新开始|不能用已有|不能用已有的文件|不能使用已有|不使用已有|不用已有|remake|rewrite)")
+
+    /** 3.7.135：内置技能「分批次开发」是否被选中（也兼容脚本/英文别名）。 */
+    fun isBatchSkillSelected(names: List<String>): Boolean =
+        names.any { n -> n.contains("分批次", true) || n.contains("分批", true) || n.equals("batch-build", true) || n.contains("batch", true) }
 
     /**
      * 识别“新建网页/HTML”任务；修改已有页面的请求返回 null，交给普通智能体用 edit 修。
      * 需要 write + edit 工具，且当前工作区可用。
      */
-    fun detect(userText: String, root: File, toolNames: Set<String>): Spec? {
+    fun detect(userText: String, root: File, toolNames: Set<String>, forceNew: Boolean = false): Spec? {
         val t = userText.trim()
-        if (t.isEmpty() || t.length > 2500) return null
+        if (t.isEmpty() || t.length > MAX_TASK_CHARS) return null
         if ("write" !in toolNames || "edit" !in toolNames) return null
         if (!WEB_TOPIC.containsMatchIn(t)) return null
         if (EDIT_ONLY.containsMatchIn(t)) return null
@@ -73,13 +81,13 @@ internal object WebBuild {
             ?.replace(Regex("[^A-Za-z0-9_\\-\\u4e00-\\u9fa5.]"), "_")
             ?.takeIf { it.length >= 5 && it.contains('.') }
         val preferred = raw?.let { if (it.endsWith(".htm", true)) it else if (it.endsWith(".html", true)) it else "$it.html" } ?: "index.html"
-        // 3.7.127：目标文件已存在且内容非空时，除非用户明确说重做/重写/新建，否则这是「改/补已有页面」而不是新建；
-        // 否则「把缺失的 greenLightGeo 补上」会被误判成新建 rainy_convenience_store-2.html 并跑 6 阶段重写。
+        // 3.7.127：目标文件已存在且内容非空时，除非用户明确说重做/重写/新建/全新任务，否则这是「改/补已有页面」而不是新建；
+        // 3.7.135：选中「分批次开发」技能时 forceNew=true，总是新建一个干净的 unique 目标文件，避免复用旧坏文件。
         val existing = File(root, preferred)
-        val rebuild = Regex("(?i)(重做|重新做|重写|重新写|重新生成|新建|从头|重新搭|remake|rewrite)").containsMatchIn(t)
-        if (existing.isFile && existing.length() > 0L && !rebuild) return null
+        val rebuild = REBUILD.containsMatchIn(t)
+        if (!forceNew && existing.isFile && existing.length() > 0L && !rebuild) return null
         val target = uniqueTarget(root, preferred)
-        return Spec(target, "制作网页 · $target", t.take(600))
+        return Spec(target, "分批次制作 · $target", t.take(600))
     }
 
     /** 3.7.127：修复已有网页任务的 4 阶段进度（只用于界面进度条/驱动提示，不改动模型原有的修错流程）。 */
@@ -98,7 +106,7 @@ internal object WebBuild {
      */
     fun detectFix(userText: String, root: File, toolNames: Set<String>): Spec? {
         val t = userText.trim()
-        if (t.isEmpty() || t.length > 2500) return null
+        if (t.isEmpty() || t.length > MAX_TASK_CHARS) return null
         if ("edit" !in toolNames) return null
         if (!FIX_VERB.containsMatchIn(t)) return null
         fun nonEmptyHtml(f: File): Boolean = f.isFile && f.length() > 0L && (f.name.endsWith(".html", true) || f.name.endsWith(".htm", true))
@@ -155,9 +163,9 @@ internal object WebBuild {
     }
 
     fun baseNote(spec: Spec): String =
-        "\n\n<web_build>\n这是一个网页/HTML 制作任务，App 已把任务固定分为 ${spec.stages.size} 个阶段并按阶段推进：目标文件是工作区里的 ${spec.target}。" +
-            "所有代码必须通过 write/edit 写进这个文件，禁止在聊天正文里贴整页代码；" +
-            "第 1 阶段用 write 新建，后续阶段都用 edit 把代码插到 `$MARKER` 标记前（不要整页覆盖），每个阶段写完后 App 会自动进入下一阶段并推进总进度，不需要问用户要不要继续。" +
+        "\n\n<web_build>\n这是一个网页/HTML 制作任务，App 已把任务拆成 ${spec.stages.size} 个批次（阶段）并按批次推进并显示进度条：目标文件是工作区里的 ${spec.target}。" +
+            "所有代码必须通过 write/edit 写进这个文件，路径必须原样使用 ${spec.target}，禁止改用其他文件名或另建 .html；禁止在聊天正文里贴代码；单次 write/edit 只写 20–35 行，太长会被截断导致失败。" +
+            "第 1 阶段用一次 write 写完整闭合的最小骨架，后续阶段都用 edit 把代码插到 `$MARKER` 标记前（不要整页覆盖），每个阶段写完后 App 会自动进入下一阶段并推进总进度，不需要问用户要不要继续。" +
             "当前阶段的具体要求见随后附加的「网页制作 · 第 N 阶段」提示。\n</web_build>"
 
     fun stagePrompt(spec: Spec, index: Int, info: FileInfo?, retry: Boolean): String {
@@ -169,9 +177,9 @@ internal object WebBuild {
             append("目标文件：").append(spec.target).append("（工作区相对路径；所有代码只写进这个文件）\n")
             append("本阶段任务：").append(stage.focus).append("\n")
             append("硬性规则：\n")
-            append("1) 禁止在聊天正文里输出整页或大段代码；所有代码必须通过 write/edit 工具写进 ").append(spec.target).append("。\n")
-            append("2) 已有文件禁止用 write 整页覆盖（会被拒绝）；后续阶段一律用 edit 把代码插到 `").append(MARKER).append("` 标记前，new 的末尾保留这一行标记。\n")
-            append("3) 每次写入 40–80 行左右；内容多就分多次 edit，每次只改标记附近；不要重复文件里已有的代码，也不要停下来问用户「要继续吗」——App 会自动推进下一阶段。\n")
+            append("1) 禁止在聊天正文里输出代码；所有代码必须通过 write/edit 工具写进 ").append(spec.target).append("；路径必须原样使用这个文件名，禁止自己换名；单次写入 20–35 行，绝对不要超过 35 行（输出上限约 1400 token，太长会被截断导致失败）。\n")
+            append("2) 已有文件禁止用 write 整页覆盖（会被拒绝）；后续阶段一律用 edit 把代码插到 `").append(MARKER).append("` 标记前，new 的末尾保留这一行标记；不要用 write(append=true)。\n")
+            append("3) 每次 edit 只在标记前插入 20–35 行；本阶段要求的内容没写完就继续调用 edit（通常 2–4 次以上），不要只写一次就输出总结结束本阶段；不要重复文件里已有的代码，也不要问用户「要继续吗」——App 会自动推进下一阶段。\n")
             if (index > 0) {
                 if (info != null) {
                     append("文件现状：共 ").append(info.lines).append(" 行，末尾内容是：\n```\n").append(info.tail).append("\n```\n")

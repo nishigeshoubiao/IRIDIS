@@ -146,6 +146,10 @@ class ToolEnv(
 ) {
     /** 3.7.1 第二包：这次任务里每个文件被 read 了几次（同一个 ToolEnv = 同一次回复），用来提示读到哪了。 */
     internal val reads: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
+    /** 3.7.147：其中「explicit offset + limit<=40」的定向小读取次数（每个文件最多 2 次）。 */
+    internal val smallReads: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
+    /** 3.7.147：距离上一次成功 edit 后连续 read 该文件的次数；达到 2 次就禁止继续 read。 */
+    internal val readsSinceEdit: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
 }
 
 /** one stand-alone model call (no chat history), used by process_file. */
@@ -441,6 +445,8 @@ object EditFileTool : AgentTool {
             if (env.external?.write(rel, out.toByteArray(Charsets.UTF_8)) != true)
                 return ToolResult(false, "Error: no write access to $rel" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
         }
+        // 3.7.147：成功修改后允许再定向读取新内容，但总读取次数上限仍保留。
+        env.readsSinceEdit.remove(rel)
         return ToolResult(true, okText, okSummary)
     }
 }
@@ -601,7 +607,7 @@ object GenerateImageTool : SuspendTool {
     override val label = "生图"
     override val description = "用本机模型生成或修改图片（约 1 分钟），保存到工作区 images/"
     // negative_prompt, seed, strength, width, height, steps, cfg are accepted but not advertised (prompt budget).
-    override val promptLine = "generate_image(prompt, image?): on-device STILL IMAGE only; call ONLY when the user explicitly asks to generate/draw/edit a picture (omit image for new; to edit an attached/named image pass image=\"@attachment_path:1\" or its name/workspace path — omitting image with an image attachment also auto-uses this turn's first image; list_tags=true returns tags). Write prompt as a rich, concrete visual description (subject, action, scene, composition, lighting, style, quality) — expand a short user request instead of copying it verbatim. NEVER call for video requests or when the user only asks you to write a prompt — then just write the prompt text."
+    override val promptLine = "generate_image(prompt, image?, negative_prompt?): on-device STILL IMAGE only; call ONLY when the user explicitly asks to generate/draw/edit a picture (omit image for new; to edit an attached/named image pass image=\"@attachment_path:1\" or its name/workspace path — omitting image with an image attachment also auto-uses this turn's first image; list_tags=true returns tags). Write prompt as a rich, concrete visual description (subject, action, scene, composition, lighting, style, quality) — expand a short user request instead of copying it verbatim. When editing a reference image (image=...), ALWAYS preserve the source image's art style and character design: if the source is anime/illustration, explicitly write that it must stay 2D anime / cel-shaded / illustration style, NOT photorealistic, NOT 3D render, NOT a real person, and pass negative_prompt=\"3D render, CGI, photorealistic, realistic skin, real person, semi-realistic\". NEVER let words like 电影海报/硬光/写实/大片 turn an anime source into a 3D or realistic person; NEVER call for video requests or when the user only asks you to write a prompt — then just write the prompt text."
     /** 角色卡: the card's image style, put in front of the prompt in that card's chats ("" = none). */
     @Volatile var imageStyle: String = ""
     fun withStyle(p: Parsed, style: String): Parsed =
@@ -686,6 +692,34 @@ object GenerateImageTool : SuspendTool {
     /** list_tags=true（或 prompt 为空且要标签）→ 返回标签库，供模型挑选。 */
     fun wantsTags(args: JsonObject): Boolean =
         Args.str(args, "list_tags", "tags")?.trim()?.lowercase() in setOf("true", "1", "yes", "list")
+
+    private val ANIME_CUE = Regex("(?i)(二次元|动漫|动画|漫画|插画|卡通|立绘|赛璐璐|手绘|anime|manga|illustration|cartoon|cel.?shad|chibi|2d\\b|key visual)")
+    private val STYLE_CHANGE_ASK = Regex("(?i)(真人化|真人版|变成真人|变成真实|转真人|写实化|改成写实|改成真人|3d化|三维化|次世代建模|photoreal|realistic|live.?action|turn.{0,12}(?:into|to).{0,8}real)")
+
+    /**
+     * 3.7.139：参考图编辑的画风锁。MOSS-Image 在「电影海报 / 硬光 / 冷灰 / 强风格化」这类词下很容易把
+     * 二次元底图重绘成半写实 3D/CG（豆包会自己看图保画风，本地 35B 写 prompt 时经常不写“保持二次元”）。
+     * 只要用户没有明确要求真人化/3D 化，就在 app 层强制补一句保持参考图原画风；识别到二次元线索时
+     * 再加 2D 赛璐璐正向标签与反 3D/写实负面词，不依赖模型自觉。
+     */
+    fun guardRefStyle(p: Parsed, userText: String): Parsed {
+        val askStyleChange = STYLE_CHANGE_ASK.containsMatchIn(userText)
+        // 3.7.141：不管是否允许改画风，参考图编辑都必须保持同一个角色身份，防止小模型被识图结果/泛化描述带成别的角色。
+        val identity = "必须是参考图中的同一角色：保持原发型、发色、瞳色、发饰、服装和配饰（眼罩/耳机/吉他等）与参考图一致，不要换成其他角色，不要改成泛化的黑长直校服少女"
+        var prompt = p.prompt
+        if (!prompt.contains("同一角色")) prompt = prompt.trimEnd('，', ',', '。', ' ') + "。" + identity
+        if (askStyleChange) return p.copy(prompt = prompt)
+        val keep = "严格保持参考图原有画风、上色方式与角色设计，不要改变成与参考图不同的画风（二次元/动漫/插画参考图保持2D赛璐璐动漫画风，禁止变成3D渲染或写实真人）"
+        if (!prompt.contains("保持参考图原有画风")) prompt = prompt.trimEnd('，', ',', '。', ' ') + "。" + keep
+        val animeCue = ANIME_CUE.containsMatchIn(userText) || ANIME_CUE.containsMatchIn(p.prompt)
+        var negative = p.negative
+        if (animeCue) {
+            if (!prompt.contains("2D动漫插画风格")) prompt += "，2D动漫插画风格，赛璐璐上色，清晰线稿，二次元立绘，anime illustration, 2D anime style, cel shading"
+            val lockNeg = "3D render, CGI, photorealistic, realistic skin, real person, semi-realistic, 3d model, plastic doll"
+            if (!negative.contains("3D render", true)) negative = if (negative.isBlank()) lockNeg else negative + ", " + lockNeg
+        }
+        return p.copy(prompt = prompt, negative = negative)
+    }
 
     /** 扩写开时，短提示词补质量词（标签风格模型用 Danbooru 写法）。 */
     fun expand(p: Parsed, model: ImageModel, on: Boolean): Parsed {
@@ -774,7 +808,9 @@ object GenerateImageTool : SuspendTool {
                 if (env.imageExpand && it.negative.isBlank()) it.copy(negative = PromptExpand.negative("", model.tagStyle)) else it
             }
         }
-        val req = request(expanded, model, init?.path, env.imageLowMem, env.imageWidth, env.imageHeight)
+        // 3.7.139：参考图编辑强制保画风（二次元不再被“电影海报/硬光”带成 3D 半写实）。
+        val finalParsed = if (init != null) guardRefStyle(expanded, env.userText) else expanded
+        val req = request(finalParsed, model, init?.path, env.imageLowMem, env.imageWidth, env.imageHeight)
         // 3.7.90：不管内存够不够，开始生图都先卸聊天模型，生图完释放生图模型再切回聊天模型。
         val restore = runCatching { backend.makeRoomAlways() }.getOrNull()
         if (restore != null) progress(YIELDED)

@@ -47,8 +47,10 @@ data class AgentSettings(
     val enabled: Map<String, Boolean> = emptyMap(),
     /** Tool name → "ALLOW" / "ASK" / "DENY"; missing = [PermissionPolicy.defaultFor]. */
     val permissions: Map<String, String> = emptyMap(),
-    /** Tool calls per reply before the agent must answer. */
+    /** Tool calls per reply before the agent must answer (legacy setting; runtime now runs unlimited). */
     val maxSteps: Int = DEFAULT_MAX_STEPS,
+    /** 3.7.133：持续模式：自动多轮执行直到任务完成；普通模式也已不限制工具调用次数，只在检测到重复死循环/无法解决时停。 */
+    val continuousMode: Boolean = false,
     /** workspace location, [WorkspaceLocation] name (default 下载/IRISLocalAI). */
     val workspace: String = WorkspaceLocation.DOWNLOADS.name,
     /** persisted SAF grant of Download/IRISLocalAI (read files the app did not create); null = none. */

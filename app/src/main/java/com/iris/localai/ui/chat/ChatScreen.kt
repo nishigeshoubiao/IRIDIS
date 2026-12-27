@@ -16,6 +16,7 @@ import com.iris.localai.data.TurnRefs
 import com.iris.localai.ui.agent.AgentPermissionDialog
 import com.iris.localai.ui.agent.AgentPermissionPill
 import com.iris.localai.ui.agent.PlanCard
+import com.iris.localai.ui.agent.PlanChip
 import com.iris.localai.ui.character.CharacterAvatar
 import com.iris.localai.ui.components.Adaptive
 import com.iris.localai.ui.components.ConfirmDialog
@@ -231,6 +232,9 @@ private fun ChatScreenContent(
         }
     }
     val currentPlan by vm.plan.collectAsStateWithLifecycle()
+    // 3.7.142：计划栏收成「第 N 轮」旁边的小胶囊；点一下在上方放大显示完整计划卡。
+    var planExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(currentPlan == null) { if (currentPlan == null) planExpanded = false }
     val summaries by vm.summaries.collectAsStateWithLifecycle()
     val customOrder by vm.customOrder.collectAsStateWithLifecycle()
     val models by vm.pickerModels.collectAsStateWithLifecycle()
@@ -896,8 +900,18 @@ private fun ChatScreenContent(
                 SlowLoadBanner(ui.engine, backdrop = backdrop, onUseCpu = vm::switchLoadingModelToCpu)
                 NoticeBanner(ui.notice, backdrop = backdrop, onDismiss = vm::dismissNotice)
                 ModelRestoreBanner(vm.modelRestore.collectAsState().value, backdrop, onBack = vm::acceptModelRestore, onDismiss = vm::dismissModelRestore)
-                // 计划卡片 (kept until the plan is done or cleared).
-                PlanCard(currentPlan, backdrop, onClear = vm::clearPlan)
+                // 3.7.142：完整计划卡只在点开小胶囊时放大显示（平时收在第 N 轮旁边的小胶囊里）。
+                val planNow = currentPlan
+                AnimatedVisibility(
+                    visible = planExpanded && planNow != null && planNow.steps.isNotEmpty(),
+                    enter = IrisMotion.expand(), exit = IrisMotion.collapse(),
+                ) {
+                    if (planNow != null) PlanCard(
+                        planNow, backdrop,
+                        onClear = { vm.clearPlan(); planExpanded = false },
+                        expanded = true, onExpandedChange = { planExpanded = it },
+                    )
+                }
                 // 3.5.4 第 2 包（RJ 22:37）：状态胶囊与上下文胶囊都放左边、上下叠；右边专门给附件耳朵。
                 // 加载时先只有状态（「加载中…」），加载完上下文胶囊出来，把状态胶囊顶到上面。
                 val showMeter = messages.isNotEmpty() && ui.context.limit > 0
@@ -907,15 +921,18 @@ private fun ChatScreenContent(
                 } else warming
                 val trayStart: @Composable () -> Unit = {
                     // RJ 23:50：两颗不叠——上下文胶囊出现在左边，把状态胶囊挤到它右边
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // 3.7.145：生成时临时收起上下文胶囊，把计划旁边的状态胶囊拉长显示当前工具/思考状态。
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.animation.AnimatedVisibility(
-                            visible = showMeter && ui.engine !is EngineState.Loading,
+                            visible = showMeter && ui.engine !is EngineState.Loading && ui.streamingId == null,
                             enter = androidx.compose.animation.expandHorizontally() + androidx.compose.animation.fadeIn(),
                             exit = androidx.compose.animation.shrinkHorizontally() + androidx.compose.animation.fadeOut(),
                         ) {
                             ContextMeter(ui.context, onClick = { showContext = true }, modifier = Modifier.clip(IrisRadius.pillShape).background(Iris.colors.surface).border(IrisDimens.hairline + 0.1.dp, Iris.colors.outline.copy(alpha = 0.55f), IrisRadius.pillShape).heightIn(min = TrayCapsule.HEIGHT_DP.dp))
                         }
-                        ActivityIndicator(ui.engine, act, backdrop, onCancelLoad = vm::cancelLoad, compact = true)
+                        // 3.7.142：计划胶囊放在「第 N 轮」状态胶囊旁边，点一下放大完整计划。
+                        PlanChip(planNow, backdrop, expanded = planExpanded, onClick = { planExpanded = !planExpanded })
+                        ActivityIndicator(ui.engine, act, backdrop, onCancelLoad = vm::cancelLoad, compact = true, modifier = Modifier.weight(1f))
                     }
                 }
                 // 3.5.4（RJ 12-13 00:20「碍眼，去掉」）：输入框上方的剪贴板提示条不再显示。
@@ -935,6 +952,7 @@ private fun ChatScreenContent(
                         resourceTier = settings.resourceTier,
                         resourceNote = vm.resourceStatus(tierApply, ui.engine),
                         agentMode = agentSettings.agentMode,
+                        continuousMode = agentSettings.continuousMode,
                         attachments = pending,
                         refs = refs,
                     ),
@@ -998,6 +1016,7 @@ private fun ChatScreenContent(
                     onCancelEdit = { editingId = null; input = "" },
                     onToggleThinking = { vm.toggleThinking(!vm.state.value.deepThinking) },
                     onThinkLevel = { vm.setThinkLevel(it) },
+                    onContinuousMode = { on -> vm.setContinuousMode(on) },
                     onHoldToTalkStart = { /* keep the keyboard (user: 语音输入会中断键盘) */ withMic { listening = true; dictBase = input; vm.dictation.warmLanguage = settings.asrLanguage; vm.dictation.start() } },
                     onHoldToTalkEnd = {
                         if (listening) {

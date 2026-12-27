@@ -115,7 +115,7 @@ import java.io.File
 fun ImageGenScreen(onBack: () -> Unit, onSendToChat: (String) -> Unit, vm: ImageGenViewModel = viewModel()) {
     val s by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    // Leaving 生图 frees the NPU graphs (≈1.1 GB); generate_image keeps its own 60 s idle release.
+    // Leaving 生图 frees the NPU graphs (≈1.1 GB); staying on the page keeps them loaded for 10 min.
     androidx.compose.runtime.DisposableEffect(Unit) {
         com.iris.localai.service.ImageGenMonitor.pageVisible = true
         onDispose { com.iris.localai.service.ImageGenMonitor.pageVisible = false; vm.onLeave() }

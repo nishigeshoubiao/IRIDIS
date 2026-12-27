@@ -87,8 +87,9 @@ internal fun levelAtBar(x: Float, segmentPx: Float, count: Int): Int =
     if (count <= 0 || segmentPx <= 0f) 1 else (x / segmentPx).toInt().coerceIn(0, count - 1) + 1
 
 /**
- * 思考 pill: tap = on / off (as before); long-press opens 低 中 高 above it, slide to choose,
- * release to apply ([onPick] gets 1..3, which also turns thinking on).
+ * 思考 pill: tap = on / off (as before); long-press opens 关 低 中 高 持续 above it, slide to choose,
+ * release to apply ([onPick] gets 1..3, which also turns thinking on). 3.7.134: 末尾新增「持续」档，
+ * 选中开启智能体持续模式（同时自动切到智能体）；切回其他档会关闭持续模式。
  */
 @Composable
 internal fun ThinkPill(
@@ -102,15 +103,28 @@ internal fun ThinkPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector?,
     modifier: Modifier = Modifier,
     showText: Boolean = true,
-) = LevelPill(
-    text, selected = thinking, current = ThinkLevelBar.barCurrent(thinking, level), labels = ThinkLevelBar.barLabels(),
-    enabled = enabled, onClick = onClick, onDisabledClick = onDisabledClick,
-    onPick = { i ->
-        val lv = ThinkLevelBar.barPick(i)
-        if (lv == 0) { if (thinking) onClick() } // 滑到「关」= 关掉思考（已关就不动）
-        else ThinkToggle.onRelease(true, lv)?.let(onPick)
-    }, icon = icon, modifier = modifier, showText = showText,
-)
+    continuous: Boolean = false,
+    onContinuous: (Boolean) -> Unit = {},
+) {
+    val labels = ThinkLevelBar.barLabels() + I18n.s(R.string.think_lv_continuous)
+    val continuousIndex = labels.size
+    LevelPill(
+        text, selected = thinking || continuous,
+        current = if (continuous) continuousIndex else ThinkLevelBar.barCurrent(thinking, level),
+        labels = labels,
+        enabled = enabled, onClick = onClick, onDisabledClick = onDisabledClick,
+        onPick = { i ->
+            if (i >= continuousIndex) {
+                if (!continuous) onContinuous(true)
+            } else {
+                if (continuous) onContinuous(false)
+                val lv = ThinkLevelBar.barPick(i)
+                if (lv == 0) { if (thinking) onClick() } // 滑到「关」= 关掉思考（已关就不动）
+                else ThinkToggle.onRelease(true, lv)?.let(onPick)
+            }
+        }, icon = icon, modifier = modifier, showText = showText,
+    )
+}
 
 /**
  * 3.2.0: one pill with a long-press 档位条 (思考 and 速度 share it). Tap = [onClick]; long-press shows

@@ -14,6 +14,7 @@ import com.iris.localai.agent.core.AgentStep
 import com.iris.localai.agent.core.AgentStop
 import com.iris.localai.agent.core.GenuiNative
 import com.iris.localai.agent.core.Args
+import com.iris.localai.agent.core.BatchPlanner
 import com.iris.localai.agent.core.ModelTurn
 import com.iris.localai.agent.core.PermissionPolicy
 import com.iris.localai.agent.core.StepStatus
@@ -93,6 +94,30 @@ import com.iris.localai.ui.chat.ChatViewModel.AgentTranscript
 
 // split out of ChatViewModel.kt unchanged (extensions on ChatViewModel) — 智能体 turns: the agent loop, tool previews, continued transcripts, queued notes.
 
+
+// 3.7.142：流式提前拦截「write 整页重写已有网页文件」——以前模型会把 4000~6000 字整页内容全生成完，
+// 到工具执行时才被 webOverwriteGuard 拒绝，白算一遍（用户看到「写失败」前已经浪费几分钟）。
+// 在生成到 write 调用的 path 参数时就能判断目标是否是已存在的 .html/.js/.css：是则立刻取消本次生成，
+// 合成一个空的 write 调用交给 webOverwriteGuard 返回「改用 edit」的提示，模型下一轮直接 edit 原文件。
+private val EARLY_WRITE_CALL = Regex("(?s)(?:\"(?:tool|name|tool_name)\"\\s*:\\s*\"(?:write|write_file)\"|\\bwrite(?:_file)?\\s*\\()")
+private val EARLY_JSON_PATH = Regex("\"path\"\\s*:\\s*\"([^\"]{1,240})\"")
+private val EARLY_PY_PATH = Regex("[,({\\s]\\s*(?:path|file|file_path|filename)\\s*=\\s*[\"']([^\"']{1,240})[\"']")
+private val EARLY_APPEND = Regex("\"(?:append|mode)\"\\s*:\\s*(?:true|\"append\")|\\bappend\\s*=\\s*(?:true|True)")
+
+private fun earlyBlockedWebWrite(raw: String, root: java.io.File): String? {
+    val m = EARLY_WRITE_CALL.find(raw) ?: return null
+    val from = m.range.first
+    val seg = raw.substring(from, minOf(raw.length, from + 420))
+    if (EARLY_APPEND.containsMatchIn(seg)) return null
+    val path = EARLY_JSON_PATH.find(seg)?.groupValues?.get(1) ?: EARLY_PY_PATH.find(seg)?.groupValues?.get(1) ?: return null
+    val clean = path.trim().trim('"', '\'', '`').removePrefix("./").removePrefix("/")
+    if (clean.isEmpty() || clean.contains("..")) return null
+    val ext = clean.substringAfterLast('.', "").lowercase()
+    if (ext !in setOf("html", "htm", "xhtml", "js", "css")) return null
+    val f = java.io.File(root, clean)
+    return if (f.isFile && f.length() > 0L) clean else null
+}
+
 internal fun ChatViewModel.agentPreview(tool: AgentTool, call: ToolCall): String {
     val a = call.args
     val path = Args.str(a, "path", "file", "file_path", "filename")
@@ -166,6 +191,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     streamingId.value = reply.id
     val timer = ReplyTimer().also { liveTimer = it }
     var steps: List<AgentStep> = emptyList()
+    /** 3.7.139：分批执行时前面批次已经展示过的步骤；回调里用 stepBase + steps 累计显示，避免新批次把旧卡片整块抽掉导致聊天列表上下猛跳。 */
+    var stepBase: List<AgentStep> = emptyList()
+    /** 3.7.139：分批执行时前面批次的文字报告，流式输出始终接在它后面，不再每批从头清空。 */
+    var agentTextPrefix = ""
     var agentCalls = 0
     /** 3.7.123：分阶段制作网页时，状态胶囊显示当前阶段（而不是第 N 轮）。 */
     var webStagePrefix: String? = null
@@ -187,20 +216,30 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     }
     fun setSteps(list: List<AgentStep>) {
         steps = list
-        conversation.update { conv -> conv.copy(messages = conv.messages.map { if (it.id == reply.id) it.copy(agentSteps = list) else it }) }
+        val raw = if (stepBase.isEmpty()) list else stepBase + list
+        // 3.7.140：累计显示后，同一个计划（plan/todo）被模型反复 set/done 时会叠出多张同名“计划·分批次开发”卡片。
+        // 同名计划只保留最后一张（里面是它最新的勾选状态），其余普通工具步骤原样累计。
+        val lastPlan = HashMap<String, Int>()
+        raw.forEachIndexed { i, s -> if (s.tool == "plan" || s.tool == "todo") lastPlan[s.title.ifBlank { s.tool }] = i }
+        val shown = raw.filterIndexed { i, s ->
+            val isPlan = s.tool == "plan" || s.tool == "todo"
+            !isPlan || lastPlan[s.title.ifBlank { s.tool }] == i
+        }
+        conversation.update { conv -> conv.copy(messages = conv.messages.map { if (it.id == reply.id) it.copy(agentSteps = shown) else it }) }
     }
     val model = object : AgentModel {
       override suspend fun complete(messages: List<PromptMessage>, onText: (String) -> Unit): ModelTurn {
         val sb = StringBuilder()
         val stopFilter = StopTokenFilter()
         var cut = false
+        var earlyBlockedPath: String? = null
         var done: GenEvent.Done? = null
         var lastPub = 0L
         var lastPhaseAt = 0L
         promptLog.record(reply.id, messages)
         agentCalls++
         voiceStream?.startTurn()
-        val stepTag = webStagePrefix ?: if (agentCalls > 1) I18n.s(R.string.chat_e04ec0, agentCalls) else ""
+        val stepTag = webStagePrefix.orEmpty()
         act(stepTag + I18n.s(R.string.chat_8a3813))
         replyWatchdog?.prompt(messages.sumOf { TokenEstimator.message(it.content) })
         // 3.7.1 read 图片：只留最新一张、缩到识图尺寸（外部模型给原图）；看不了图的模型去掉
@@ -221,9 +260,17 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     if (clean.isNotEmpty()) {
                         timer.onText(clean)
                         sb.append(clean)
+                        val fullSoFar = prefix + sb
+                        // 3.7.142：一旦看到 write 调用的 path 指向已存在的网页源文件，立刻停住（不等几千字正文生成完）。
+                        if (earlyBlockedPath == null) earlyBlockedWebWrite(fullSoFar, c.agent.sandbox.root)?.let { p ->
+                            earlyBlockedPath = p
+                            cut = true
+                            c.engine.cancel(engineOwner)
+                            android.util.Log.i(GEN_TAG, "early block whole-page write: $p (${sb.length} chars streamed)")
+                        }
                         // A complete call: stop here, the rest would be the model inventing the result.
                         // 只有新片段可能闭合调用（含 > ) } ] ` 或换行）时才扫描整段，避免每个 token 都 O(n) 重扫。
-                        if (clean.any { it in CALL_END_CHARS }) ToolCallParser.callEnd(prefix + sb)?.let { end ->
+                        if (!cut && clean.any { it in CALL_END_CHARS }) ToolCallParser.callEnd(prefix + sb)?.let { end ->
                             sb.setLength((end - prefix.length).coerceIn(0, sb.length)); cut = true; c.engine.cancel(engineOwner)
                         }
                         val now = System.currentTimeMillis()
@@ -250,6 +297,16 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         }
         onText(prefix + sb)
         voiceStream?.update(ThinkParser.parse(prefix + sb, expectThinking = prefix.isNotEmpty()).answer)
+        // 3.7.142：提前拦截时把流式内容替换成一个极小的 write(path, content="") 调用，让 webOverwriteGuard
+        // 立刻回「禁止整页覆盖，请用 edit/read」；原调用里 4000+ 字正文不再生成。
+        earlyBlockedPath?.let { p ->
+            val before = ToolCallParser.visibleText(prefix + sb).trim()
+            val q = p.replace("\\", "\\\\").replace("\"", "\\\"")
+            val synth = (if (before.isNotEmpty()) before + "\n" else "") +
+                "```tool\n{\"tool\":\"write\",\"args\":{\"path\":\"$q\",\"content\":\"\"}}\n```"
+            android.util.Log.i(GEN_TAG, "whole-page write aborted early: $p saved ${sb.length} chars")
+            return ModelTurn(synth, truncated = false)
+        }
         val d = done
         // first-token diagnostics — prefill is everything before the first token.
         android.util.Log.i("IrisAgent", "turn done: prefill=${lastStats?.prefillMs ?: -1}ms gen=${lastStats?.generateMs ?: -1}ms len=${sb.length}")
@@ -284,12 +341,12 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 val label = AgentTools.all.firstOrNull { it.name == st.tool }?.label ?: st.tool
                 when (st.status) {
                     StepStatus.ASKING -> act(I18n.s(R.string.chat_f2aede, label))
-                    StepStatus.RUNNING -> act(I18n.s(R.string.chat_10df0b, label) + st.result.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
+                    StepStatus.RUNNING -> act(st.title.ifBlank { label } + st.result.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
                     else -> {}
                 }
             }
         }
-        override fun onText(text: String) { _stream.value = StreamingText(reply.id, text) }
+        override fun onText(text: String) { _stream.value = StreamingText(reply.id, agentTextPrefix + text) }
         override fun onAlwaysAllowCall(tool: AgentTool, call: ToolCall) {
             // 总是允许 on an MCP tool trusts its whole server.
             if (tool is McpTool) c.agent.mcp.allowAlways(tool.server.id) else onAlwaysAllow(tool)
@@ -347,14 +404,17 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         val userTextNow = lastUserMsg?.content.orEmpty().trim()
         // 3.7.104: `/goal` 长期任务（用户要求可多轮、不得随意结束）→ 自动续轮，直到模型明确 [GOAL_DONE]。
         val goalMode = com.iris.localai.agent.core.GoalIntent.isGoal(userTextNow)
+        // 3.7.133：持续模式（设置开关或 /持续 命令）自动多轮推进到真正完成；普通模式也已不限制工具调用次数。
+        val continuousMode = goalMode || com.iris.localai.agent.core.GoalIntent.isContinuousCommand(userTextNow) || ag.continuousMode
         // 3.7.18：只是让写/改提示词（特别是视频提示词）时，本轮直接隐藏 generate_image 工具，避免模型反复纠结要不要生图。
         if (com.iris.localai.agent.core.PromptIntent.isPromptWriting(userTextNow)) {
             tools = tools.filterNot { it.name == GenerateImageTool.name || it.name == com.iris.localai.agent.tools.GenerateVideoTool.name }
         }
         // 3.7.59：问「你能干嘛 / 有什么功能」时直接用文字介绍，本轮禁用全部工具（避免乱调 image_search 回「请上传图片」）。
         val capabilityQuestion = com.iris.localai.agent.core.PromptIntent.isCapabilityQuestion(userTextNow)
+        val progressQuestion = BatchPlanner.isProgressQuestion(userTextNow)
         val toolsForCapability = tools
-        if (capabilityQuestion) tools = emptyList()
+        if (capabilityQuestion || progressQuestion) tools = emptyList()
         // 3.7.59：用户已经发了网址/链接时，直接用 browser 打开这个网址（不再先拿去 web_search）。
         val directUrl = directUrlFor(conversation.value.messages, userTextNow)
         if (directUrl != null && !explicitSearchWanted(userTextNow)) {
@@ -373,7 +433,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             (remoteKey == null || !com.iris.localai.engine.remote.RemoteIds.isRemote(remoteKey) ||
                 com.iris.localai.engine.remote.RemoteVision.ok(getApplication(), remoteKey))
         val imageTextOnly = userAttachments.any { it.kind == AttachmentKind.IMAGE } && ImageSearchTool.looksLikeTextTask(userTextNow)
-        val imageOriginFirst = userAttachments.any { it.kind == AttachmentKind.IMAGE } &&
+        // 3.7.141：生图/改图请求绝不能先走「识图出处」。用户写「电影海报 / 图中人物 / 角色」时会误命中出处关键词，
+        // 先跑 360 识图不但多等很久，还会把参考图错认成别的角色（Bocchi 被认成 Another 的黑长直），模型再按错角色写生图提示词。
+        val imageOriginFirst = !imgRequestNow && !videoRequestNow &&
+            userAttachments.any { it.kind == AttachmentKind.IMAGE } &&
             !imageTextOnly && tools.any { it.name == ImageSearchTool.name } && ImageSearchTool.looksLikeOriginQuestion(userTextNow)
         val ocrDirectNote = if (!imageTextOnly) "" else if (visionModel) {
             "\n\n<must_ocr_direct>\n用户发图只是让你识别/提取/翻译图片上的文字，不是查图片出处。即使只说「翻译一下」「翻一下」「提取下文字」也要当作读图 OCR：先提取图片里的原始文字，再按用户要求翻译或回答。当前模型能直接看见图片，禁止调用 image_search、firecrawl_scrape、firecrawl_search、web_search 或任何搜索/抓取工具。\n</must_ocr_direct>"
@@ -381,6 +444,34 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             "\n\n<must_ocr_direct>\n用户发图只是让你识别/提取/翻译图片上的文字，不是查图片出处。当前是纯文本模型，不能直接看见图片：App 已用内置「图片理解」把图片内容转写在本轮消息的 <image_understanding> 里。请直接依据其中的图中文字完成识别/提取/翻译；若转写不完整，可调用 read_image(prompt=\"提取并完整转写图中文字\") 重新识别。禁止调用 image_search、firecrawl_scrape、firecrawl_search、web_search 或任何搜索/抓取工具。\n</must_ocr_direct>"
         }
         val selectedSkillNames = lastUserMsg?.refs.orEmpty().filter { it.kind == TurnRefKind.SKILL }.map { it.name }
+        // 3.7.144：续做/问进度时用户往往只发「继续吧」。先找回上一轮真正的用户任务和最近一次进度说明，
+        // 否则拆批规划器只能看到「继续吧」，会输出「明确目标/梳理结构/核心内容/最终验证」这类通用模板。
+        val priorMessagesNow = conversation.value.messages.let { list ->
+            val idx = list.indexOfLast { it.id == lastUserMsg?.id }
+            if (idx >= 0) list.subList(0, idx) else if (list.isNotEmpty()) list.dropLast(1) else list
+        }
+        val shortContinueNow = BatchPlanner.isShortContinue(userTextNow)
+        val recoveredTaskNow = if (!shortContinueNow) "" else {
+            val priorUser = priorMessagesNow.takeLast(40).filter { it.role == Role.USER && !BatchPlanner.isShortContinue(it.content) }
+            (priorUser.lastOrNull { it.content.trim().length >= 24 } ?: priorUser.lastOrNull { it.content.trim().length >= 8 })
+                ?.content?.trim()?.take(2500).orEmpty()
+        }
+        val lastAssistantReportNow = priorMessagesNow.lastOrNull { m ->
+            // 3.7.150：跳过 App 生成的进度直答，找最近一次真正的批次汇报，避免进度回复互相套娃/缺“还剩什么”。
+            m.role == Role.ASSISTANT && m.content.isNotBlank() &&
+                !BatchPlanner.isProgressAnswer(ThinkParser.parse(m.content, expectThinking = false).answer)
+        }?.let { ThinkParser.parse(it.content, expectThinking = false).answer.trim() }?.takeLast(1000).orEmpty()
+        // 3.7.147：用户只问「还差多少/进度/做完了吗」时，直接用已有计划和上一轮汇报回答，不调用任何工具、不读整份 HTML。
+        val progressQuestionNow = BatchPlanner.isProgressQuestion(userTextNow)
+        val progressOutcomeNow: AgentOutcome? = if (progressQuestionNow)
+            buildProgressOutcome(c, convId, userTextNow, lastAssistantReportNow) else null
+        // 3.7.135：内置技能「分批次开发」→ 网页/3D 任务强制新建干净目标文件并走分阶段进度条；
+        // 3.7.136：持续模式自动启用同一套任务拆解/分批执行，像 GPT 持续执行那样先分析再分批推进。
+        val explicitBatchSkill = WebBuild.isBatchSkillSelected(selectedSkillNames)
+        val taskForComplexity = if (BatchPlanner.isResumeCommand(userTextNow) && recoveredTaskNow.isNotBlank()) recoveredTaskNow else userTextNow
+        val autoBatchByContinuous = continuousMode && !capabilityQuestion && tools.isNotEmpty() &&
+            !imgRequestNow && !videoRequestNow && !imageOriginFirst && !imageTextOnly && BatchPlanner.isComplex(taskForComplexity)
+        val batchWanted = !progressQuestion && (explicitBatchSkill || autoBatchByContinuous)
         // 用户用 @ 指定技能时把技能正文直接放进本轮提示（小模型调 skill 工具常漏参数；这样即使不调用也能照做）。
         val selectedSkillBodies = if (selectedSkillNames.isEmpty()) emptyList() else withContext(Dispatchers.IO) {
             selectedSkillNames.map { n ->
@@ -408,14 +499,14 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 (if (userAttachments.any { it.kind == com.iris.localai.data.AttachmentKind.IMAGE }) ", image=\"@attachment_path:1\"" else "") +
                 ") 生图，不要只输出英文提示词或 JSON 数组。" +
                 (if (userAttachments.any { it.kind == com.iris.localai.data.AttachmentKind.IMAGE }) "本轮带了图片，修改/重绘/以图生图必须把它当底图传入，不能从零文生图。" else "") +
-                "\n</must_generate_image>" else ""
+                "\n如果本轮带参考图/附件图（image=\"@attachment_path:1\"），提示词里必须明确保持参考图原有画风：参考图是二次元动漫/插画就写「严格保持二次元动漫画风、2D平涂赛璐璐、线条清楚，不要真人化、不要写实、不要3D渲染」，绝不能让本地生图模型把二次元洗成真人/3D。" +
+                "\n更重要的是必须保持参考图里同一个角色的身份与造型：发色、发型、瞳色、发饰、服装、配饰（眼罩/耳机/吉他/领结等）全部照参考图写，绝不能换成另一个角色，也不要自己改成泛化的黑长直校服少女；只按用户要求改构图、背景、光线和文字。不要调用 image_search/识图出处。\n</must_generate_image>" else ""
         // 3.7.123：用户明确要生成视频时，强提示模型直接调用 generate_video，而不是回答「我无法生成视频」或只给提示词。
         val videoDirectNote = if (videoRequestNow && tools.any { it.name == com.iris.localai.agent.tools.GenerateVideoTool.name })
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频（例如「生成一段 3 秒的…视频」），不是让你写提示词/关键词，也绝不能回答「我无法生成视频」。第一步必须直接调用 generate_video(prompt=\"完整的视频画面描述（主体+动作+场景+镜头+光线风格）\", duration=3) 真正生成 MP4；用户说几秒就填 duration=几秒（默认 3）。App 会自动短暂卸载聊天模型、用本机 AI 视频模型生成并保存到工作区 videos/，完成后切回聊天模型。\n</must_generate_video>" else if (videoRequestNow)
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频，但当前没有可用的本机视频模型（或未启用 generate_video 工具）。请如实告诉用户：请先到侧栏「AI 视频」下载 MiniMax H3（带声音）或 Wan 2.2 Turbo 5B，下载完成后在聊天里直接说「生成…视频」即可生成；不要回答「我无法生成视频」，也不要只给关键词。\n</must_generate_video>" else ""
-        val goalBlock = if (goalMode) "\n\n<goal_mode>\n你正在执行 /goal 长期任务：可以并且必须执行多轮，直到 task.md / 用户要求全部完成并实际验证。每轮只做一个工具调用；不要在中途写总结、状态汇报或结束语。只有全部要求都完成、并经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]。未完成前禁止输出 [GOAL_DONE]。\n</goal_mode>" else ""
         // 3.7.123：新建网页/HTML 任务 → App 固定拆成 6 个阶段并显示总进度；模型只负责每阶段写文件。
-        val webBuild = if (goalMode || tools.isEmpty()) null else WebBuild.detect(userTextNow, c.agent.sandbox.root, tools.map { it.name }.toSet())
+        val webBuild = if (goalMode || tools.isEmpty()) null else WebBuild.detect(userTextNow, c.agent.sandbox.root, tools.map { it.name }.toSet(), forceNew = explicitBatchSkill)
         // 3.7.127：修复已有 HTML → 4 阶段进度条（定位报错 / 修改原文件 / 验证页面 / 收尾）。
         // 短回复「继续 / 修复吧 / 接着修」继承上文最近提到的已有 html，避免只说「继续」时看不到进度条。
         val fixRootNow = c.agent.sandbox.root
@@ -436,6 +527,21 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             }
         }
         val fixBuild = if (goalMode || webBuild != null || tools.isEmpty()) null else WebBuild.detectFix(fixInput, fixRootNow, tools.map { it.name }.toSet())
+        // 3.7.136：非网页/非修复任务在开启持续模式或「分批次开发」技能时，由 App 先分析拆批，再逐批执行并更新进度条。
+        // 3.7.140：/goal（goalMode）的复杂任务也走 BatchRunner。以前 goalMode 让它跳过 BatchRunner，退回模型自己调
+        // plan 拆 7~8 批，模型反复 plan(set) 把进度重置回 0/8，还在累计步骤里叠出一串同名“计划·分批次开发”卡片。
+        val useBatchRunner = batchWanted && webBuild == null && fixBuild == null
+        // 3.7.137：分批执行时进度完全由 App 的 BatchPlanner 维护，移除 plan 工具防止模型调用 plan
+        // 把 App 拆好的批次覆盖成一条（或把 steps 写成字符串变成 0/1 进度）。
+        if (useBatchRunner) tools = tools.filterNot { it.name == com.iris.localai.agent.tools.PlanTool.name }
+        // 3.7.141：明确生图/改图时移除识图出处工具，避免小模型先 360 识图再被错误识别结果带偏。
+        if (imgRequestNow || videoRequestNow) tools = tools.filterNot { it.name == ImageSearchTool.name }
+        // 持续模式：要求模型不要在取得成果前停下写总结；web 6 阶段制作 / 分批执行由 App 自己推进，不叠加 [GOAL_DONE] 约束。
+        // 3.7.139：明确生图/生视频是单次工具任务，完成后直接收尾，不走 [GOAL_DONE] 续轮（否则小模型会在出图后再来几轮“好的，我将…”并重复生图）。
+        val directMediaTask = imgRequestNow || videoRequestNow
+        val goalBlock = if (continuousMode && webBuild == null && !useBatchRunner && !directMediaTask && !progressQuestion)
+            "\n\n<goal_mode>\n你正在执行持续模式/长期任务：可以并且必须执行多轮，直到 task.md / 用户要求全部完成并实际验证。每轮只做一个工具调用；不要在中途写总结、状态汇报或结束语，也不要问用户要不要继续。只有全部要求都完成、并经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]。未完成前禁止输出 [GOAL_DONE]。\n</goal_mode>"
+        else ""
         if (webBuild != null) {
             c.agent.plans.put(convId, WebBuild.plan(webBuild, 0))
             // 进度计划由 App 维护，避免模型调用 plan 覆盖掉 6 阶段。
@@ -479,9 +585,19 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             }
         }
         val webBuildNote = (webBuild?.let { WebBuild.baseNote(it) } ?: fixBuild?.let { WebBuild.fixNote(it) }).orEmpty()
+        // 3.7.136：App 已经接管拆批与进度（BatchPlanner），模型只需要专注当前批次；
+        // 若以后有其他非网页场景显式选技能但不走 BatchRunner，仍保留按 plan 推进的提示。
+        val batchNote = if (batchWanted && webBuild == null && fixBuild == null)
+            if (useBatchRunner)
+                "\n\n<batch_skill>\n已开启「分批次开发」/持续模式：App 会先让规划模型分析需求并拆成 3–6 个批次，写入进度卡片后逐批把「【分批次执行 · 第 N/M 批：…】」提示交给你。" +
+                    "每批只完成当前批次，完成并验证后用 1–3 句话汇报本批结果；进度由 App 自动推进，不要调用 plan 工具，不要输出 [GOAL_DONE]，不要一次做完全部批次，也不要问用户要不要继续。" +
+                    "网页/3D 任务由 App 固定 6 阶段推进，仍然按「网页制作 · 第 N 阶段」提示逐阶段写。\n</batch_skill>"
+            else
+                "\n\n<batch_skill>\n用户已开启「分批次开发」技能。开始前先调用 plan(action=\"set\", title=\"分批次开发\", steps=[...]) 拆分批次并逐批执行，每批完成并验证后用 plan(action=\"done\", step=N) 推进进度；不要问用户要不要继续。\n</batch_skill>"
+        else ""
         val attachBlock = com.iris.localai.util.io.Attachments.agentBlock(
             userAttachments, com.iris.localai.agent.mcp.McpAttachHints.build(tools),
-        ) + skillBlock + GenuiNative.turnBlock(userTextNow) + webBuildNote + (if (imageOriginFirst) "\n\n<must_use_image_search>\n用户发了图片并问的是图片本身（出处 / 动漫 / 电影 / 电视剧 / 综艺 / 明星 / 演员 / 歌手 / 人物 / 画师 / 画手 / 插画师 / 作者 / 同款 / 地点 / 商品等任何类型）：第一步直接调用 image_search()（无参数，App 会自动按问题选图库：电影/明星/演员/人物/真人优先 360/百度通用识图，动漫/插画/画师才先查 SauceNAO / trace.moe / ascii2d / IQDB）。第一步只输出 image_search() 调用，不要先写答案/猜测；在 image_search 返回之前禁止调用 firecrawl_scrape、firecrawl_search、web_search、skill、浏览器或任何其他工具，等结果返回后再回答。\n</must_use_image_search>" else "") + ocrDirectNote + visionBrowserBlock + lookupNudge(userTextNow, tools) + capabilityNote + directUrlNote + imageDirectNote + videoDirectNote + goalBlock
+        ) + skillBlock + GenuiNative.turnBlock(userTextNow) + webBuildNote + batchNote + (if (imageOriginFirst) "\n\n<must_use_image_search>\n用户发了图片并问的是图片本身（出处 / 动漫 / 电影 / 电视剧 / 综艺 / 明星 / 演员 / 歌手 / 人物 / 画师 / 画手 / 插画师 / 作者 / 同款 / 地点 / 商品等任何类型）：第一步直接调用 image_search()（无参数，App 会自动按问题选图库：电影/明星/演员/人物/真人优先 360/百度通用识图，动漫/插画/画师才先查 SauceNAO / trace.moe / ascii2d / IQDB）。第一步只输出 image_search() 调用，不要先写答案/猜测；在 image_search 返回之前禁止调用 firecrawl_scrape、firecrawl_search、web_search、skill、浏览器或任何其他工具，等结果返回后再回答。\n</must_use_image_search>" else "") + ocrDirectNote + visionBrowserBlock + lookupNudge(userTextNow, tools) + capabilityNote + directUrlNote + imageDirectNote + videoDirectNote + goalBlock
         val history = if (attachBlock.isEmpty()) history0 else history0.toMutableList().also { h ->
             val i = h.indexOfLast { it.role == PromptMessage.USER && !it.content.startsWith("<tool_response>") }
             if (i >= 0) h[i] = h[i].copy(content = h[i].content + attachBlock)
@@ -503,7 +619,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 3.7.1 第二包：完整清单放系统提示末尾（标明仅供参考），变化单独一段；不再挂在用户消息上
         val runBase = com.iris.localai.agent.core.WorkspaceNotes.apply(runBase0, wsNote)
         android.util.Log.i("IrisAgent", "base: ${if (runBase0 === base) "rebuilt" else "continued"} msgs=${runBase.size} prompt~${runBase.sumOf { com.iris.localai.util.TokenEstimator.message(it.content) }}tok")
-        val loop = AgentLoop(
+        fun buildLoop(goalModeOn: Boolean, fixTaskOn: Boolean) = AgentLoop(
             model = model, tools = tools,
             permissionOf = { t -> c.agent.settings.current.permission(t) },
             env = c.agent.env(convId, setOfNotNull(conversation.value.messages.lastOrNull { it.role == Role.USER }?.id, reply.id),
@@ -511,12 +627,9 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             llm = chunkLlm, chunkTokens = chunkIn, enabledTools = tools,
             outputTokens = if (mobiAgent) minOf(AgentOutput.toolTokens(ctxTokens), 1400) else AgentOutput.toolTokens(ctxTokens),
                 attachments = userAttachments, selectedSkills = selectedSkillNames, vision = browserVision, userText = userTextNow),
-            callbacks = callbacks, maxSteps = when {
-                goalMode -> maxOf(ag.stepLimit, 60)
-                webBuild != null -> 10
-                fixBuild != null -> minOf(ag.stepLimit, 24)
-                else -> ag.stepLimit
-            },
+            // 3.7.133：普通模式 / 修复网页 / 持续模式都不再限制工具调用次数（原固定 8/10/24/60 步上限会
+            // 让修复任务在还没改完时就被迫停下）；循环和无解由 AgentLoop 的重复调用/连续失败检测负责收尾。
+            callbacks = callbacks, maxSteps = Int.MAX_VALUE,
             contextBudget = budget,
             answerOf = { ThinkParser.parse(it, expectThinking = prefix.isNotEmpty()).answer },
             // 可取消：停止生成时中断工具线程（浏览器等待、网络读取会立即抛出），不再空等到 sleep 结束。
@@ -528,12 +641,161 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             userTask = userTextNow,
             imageSearchFirst = imageOriginFirst,
             ocrDirect = imageTextOnly,
-            goalMode = goalMode,
-            fixTask = fixBuild != null,
+            goalMode = goalModeOn,
+            fixTask = fixTaskOn,
         )
+        val loop = buildLoop(continuousMode && webBuild == null && !useBatchRunner && !directMediaTask, fixBuild != null)
         agentTranscript = null
         val o: AgentOutcome
-        if (webBuild == null) {
+        if (progressOutcomeNow != null) {
+            // 3.7.147：进度提问直接返回计划/上一轮汇报，不进入任何模型/工具循环。
+            o = progressOutcomeNow
+        } else if (webBuild == null && useBatchRunner) {
+            // 3.7.136：GPT 式持续执行：先分析拆批（PlanCard 立即显示总进度），再逐批在干净上下文里执行。
+            val existingPlan = c.agent.plans.get(convId)
+            // 3.7.144：工作区扫描提前到规划前，规划器能看到已有 HTML/JS/CSS，只规划还没做完的内容。
+            val existingWebFiles = webFileSummary(c)
+            val batchTask = if (BatchPlanner.isShortContinue(userTextNow) && recoveredTaskNow.isNotBlank())
+                recoveredTaskNow + "\n\n用户当前消息：" + userTextNow
+            else userTextNow
+            val planContext = buildString {
+                if (lastAssistantReportNow.isNotBlank()) append("最近一次助手进度说明：\n").append(lastAssistantReportNow).append("\n")
+                if (existingWebFiles.isNotEmpty()) append("工作区已有文件（不要整页重写，只增量修改）：").append(existingWebFiles.joinToString("、")).append("\n")
+                append("用户当前消息：").append(userTextNow)
+            }.trim()
+            val existingStepTexts = existingPlan?.steps?.map { it.text }.orEmpty()
+            // 旧计划如果是「明确目标/梳理结构/…」通用模板，而且现在能找回原任务，就不继续用它，改为按原任务重新规划具体内容批次。
+            val genericOldPlan = BatchPlanner.looksGeneric(existingStepTexts)
+            val resumePlan = existingPlan != null && !existingPlan.finished && existingStepTexts.isNotEmpty() &&
+                BatchPlanner.isResumeCommand(userTextNow) && !(genericOldPlan && recoveredTaskNow.isNotBlank())
+            val planSteps: List<String>
+            val planTitle: String
+            val startAt: Int
+            if (resumePlan) {
+                val oldSteps = existingStepTexts
+                // 3.7.137：修复旧版本模型调用 plan 留下的「1 个步骤 = 整段 JSON 数组字符串」的坏计划：
+                // 例如 steps 显示成 ["批次1:...","批次2:..."]，恢复时自动展开成真正多个批次。
+                val rawJoined = oldSteps.joinToString("\n")
+                val expanded = if (oldSteps.size <= 1 || oldSteps.any { it.trimStart().startsWith("[") && it.contains("批次") })
+                    BatchPlanner.parseSteps(rawJoined) else emptyList()
+                planSteps = (if (expanded.size >= 2 && (oldSteps.size < 2 || expanded.size > oldSteps.size)) expanded else oldSteps)
+                    .take(BatchPlanner.MAX_STEPS)
+                planTitle = existingPlan!!.title.ifBlank { BatchPlanner.title(batchTask) }
+                val open = BatchPlanner.firstOpen(existingPlan)
+                // 3.7.140：旧计划被展开/截断时不再粗暴从第 1 批重来：已完成批次数能对上就接着下一个未完成批次。
+                startAt = when {
+                    // 旧版把整段 JSON 数组塞进 1 个步骤：展开后没有任何一批真正做完，从第 1 批开始。
+                    oldSteps.size < 2 && expanded.size >= 2 -> 0
+                    planSteps == oldSteps.take(BatchPlanner.MAX_STEPS) -> open.coerceIn(0, planSteps.size)
+                    else -> minOf(open, planSteps.size)
+                }
+                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, startAt))
+                android.util.Log.i(GEN_TAG, "batch resume: ${startAt + 1}/${planSteps.size} steps=${planSteps}")
+            } else {
+                act(I18n.s(R.string.b37136_planning))
+                // 3.7.144：规划输入必须是原任务 + 最近进度/已有文件，不能只传「继续吧」。
+                val planInputTask = when {
+                    BatchPlanner.isShortContinue(userTextNow) && recoveredTaskNow.isNotBlank() -> batchTask
+                    BatchPlanner.isShortContinue(userTextNow) && lastAssistantReportNow.isNotBlank() ->
+                        "根据下面的进度说明继续完成原任务：\n" + lastAssistantReportNow + "\n用户当前消息：" + userTextNow
+                    else -> userTextNow
+                }
+                val planRaw = runCatching { chunkLlm.complete(BatchPlanner.PLAN_SYSTEM, BatchPlanner.planningPrompt(planInputTask, planContext)) }.getOrDefault("")
+                var parsedPlan = BatchPlanner.parseSteps(planRaw)
+                // 3.7.144：只回「继续吧」时模型容易给通用流程模板；检测到就再规划一次，要求落到具体内容块。
+                if (BatchPlanner.looksGeneric(parsedPlan) && planInputTask.length >= 24) {
+                    val retryRaw = runCatching {
+                        chunkLlm.complete(BatchPlanner.PLAN_SYSTEM,
+                            BatchPlanner.planningPrompt(planInputTask, planContext) +
+                                "\n\n上一次输出太笼统。禁止「明确目标/梳理结构/执行核心内容/最终验证」这类通用步骤；请按这个任务的具体内容、场景元素或功能模块重新拆成 3–8 批，只输出 JSON 字符串数组：")
+                    }.getOrDefault("")
+                    val retrySteps = BatchPlanner.parseSteps(retryRaw)
+                    if (!BatchPlanner.looksGeneric(retrySteps)) parsedPlan = retrySteps
+                    android.util.Log.i(GEN_TAG, "batch plan retry generic=${BatchPlanner.looksGeneric(parsedPlan)} steps=$parsedPlan")
+                }
+                planSteps = parsedPlan
+                planTitle = BatchPlanner.title(if (BatchPlanner.isShortContinue(userTextNow) && recoveredTaskNow.isNotBlank()) recoveredTaskNow else planInputTask)
+                startAt = 0
+                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, 0))
+                android.util.Log.i(GEN_TAG, "batch plan: ${planSteps.size} steps=$planSteps input=${planInputTask.take(120).replace('\n', ' ')} raw=${planRaw.take(300).replace('\n', ' ')}")
+            }
+            // 3.7.142：把工作区已有网页文件写进每批提示，提前禁止 write 整页覆盖，避免模型写出 4000+ 字才被拒绝白算。
+            // 3.7.146：附上 HTML/JS 关键行号索引，模型可直接 edit 指定行，不再为找位置把 500 行文件分段读满 5 次被拒后绕浏览器。
+            val existingOutline = webOutline(c)
+            val existingWebNote = if (existingWebFiles.isEmpty()) "" else
+                "\n\n<existing_files>\n工作区已有文件：${existingWebFiles.joinToString("、")}。这些文件已存在：只能用 read/edit 修改，禁止调用 write 重写或整页覆盖它们（write 会被拒绝，还会白生成几千字）；缺 import/缺一行用 edit(path=\"文件名\", line=1, new=\"要插入的代码\") 插入，不要重建整个文件，也不要新建变体。只有工作区里不存在的新文件才用 write。" +
+                    (if (existingOutline.isNotBlank()) "\n\n<file_outline>\n$existingOutline\n</file_outline>\n需要改哪里就 read(offset=目标行-5, limit<=30) 看附近并 edit；不要整份分段读完。" else "") +
+                    "\n</existing_files>"
+            val allSteps = ArrayList<AgentStep>()
+            val reports = ArrayList<String>()
+            var completed = startAt
+            var lastOutcome: AgentOutcome? = null
+            var failReason: String? = null
+            var prevReport = ""
+            var batchIdx = startAt
+            while (batchIdx < planSteps.size) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, batchIdx))
+                act(I18n.s(R.string.b37136_batch, (batchIdx + 1).toString(), planSteps.size.toString(), planSteps[batchIdx]))
+                var batchDone = false
+                var batchError: String? = null
+                var attempt = 0
+                while (attempt < 2 && !batchDone) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    // 3.7.139：每批从已完成批次的内容后面继续显示，旧步骤/旧文字不再整块消失再长出来（聊天界面就不会一批一跳）。
+                    stepBase = allSteps.toList()
+                    agentTextPrefix = if (reports.isEmpty()) "" else reports.joinToString("\n\n") + "\n\n"
+                    val prompt = BatchPlanner.batchPrompt(batchTask, planSteps, batchIdx, prevReport, if (attempt > 0) batchError else null) + existingWebNote
+                    val bout = buildLoop(false, false).run(runBase + PromptMessage(PromptMessage.USER, prompt))
+                    lastOutcome = bout
+                    // 3.7.146：去掉模型复述的批次提示词，再累计展示。
+                    val cleanedSteps = bout.steps.map { if (it.lead.isBlank()) it else it.copy(lead = BatchPlanner.stripEcho(it.lead)) }
+                    allSteps.addAll(cleanedSteps)
+                    val toolOk = bout.steps.any { it.status == StepStatus.OK && it.tool != "格式错误" }
+                    batchDone = bout.stop == AgentStop.DONE && toolOk
+                    if (!batchDone) {
+                        batchError = when (bout.stop) {
+                            AgentStop.REPEATED -> "同一工具/参数重复循环"
+                            AgentStop.STUCK -> "同一错误连续失败"
+                            else -> bout.error ?: if (!toolOk) "没有产生有效的工具调用" else "执行未正常结束"
+                        }
+                        attempt++
+                        android.util.Log.w(GEN_TAG, "batch ${batchIdx + 1}/${planSteps.size} attempt $attempt failed: stop=${bout.stop} err=$batchError")
+                    }
+                }
+                if (!batchDone) {
+                    failReason = batchError ?: "本批未完成"
+                    break
+                }
+                completed = batchIdx + 1
+                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, completed))
+                prevReport = lastOutcome?.finalText?.let { ThinkParser.parse(it, expectThinking = prefix.isNotEmpty()).answer.trim() }
+                    .orEmpty().let { BatchPlanner.stripEcho(com.iris.localai.agent.core.GoalIntent.stripDone(it).trim()) }
+                // 3.7.144：模型有时把上一批的汇报原样复述一遍，避免聊天里同一段“本批完成”连续出现两次。
+                val reportKey = prevReport.replace(Regex("\\s+"), "")
+                if (reportKey.isNotBlank() && reports.none { it.replace(Regex("\\s+"), "") == reportKey }) reports.add(prevReport)
+                batchIdx = completed
+            }
+            stepBase = emptyList()
+            agentTextPrefix = ""
+            steps = allSteps.toList()
+            setSteps(steps)
+            if (completed < planSteps.size) {
+                val msg = "分批执行停在第 ${completed + 1}/${planSteps.size} 批「${planSteps[completed]}」：${failReason ?: "未完成"}。\n" +
+                    "已完成 $completed 批，进度卡片保留在工作区；回复「继续」会从这一批接着做。"
+                o = AgentOutcome(msg, allSteps.toList(), AgentStop.STUCK, failReason, transcript = lastOutcome?.transcript ?: runBase)
+            } else {
+                val lastText = lastOutcome?.finalText?.let { ThinkParser.parse(it, expectThinking = prefix.isNotEmpty()).answer.trim() }.orEmpty()
+                // 3.7.139：把各批次的简短汇报合并成最终回复（上限 1800 字），过程文字不会在最后收尾时突然被替换成另一段。
+                val joined = reports.joinToString("\n\n").trim()
+                val summary = when {
+                    joined.isNotBlank() && !AgentOutput.looksLikeHtmlOrSceneCode(joined) -> joined.takeLast(1800)
+                    lastText.isNotBlank() && !AgentOutput.looksLikeContinueAsk(lastText) && !AgentOutput.looksLikeHtmlOrSceneCode(lastText) -> lastText.takeLast(800)
+                    else -> "已按 ${planSteps.size} 个批次完成：${planTitle}。"
+                }
+                o = AgentOutcome(summary, allSteps.toList(), AgentStop.DONE, transcript = lastOutcome?.transcript ?: runBase)
+            }
+        } else if (webBuild == null) {
             o = loop.run(runBase)
             if (fixBuild != null) {
                 fixProgressHook = null
@@ -611,6 +873,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         android.util.Log.i(GEN_TAG, "agent: stop=${o.stop} steps=${o.steps.size} tools=${tools.size}" + (o.error?.let { " error=$it" } ?: ""))
         if (o.stop == AgentStop.MAX_STEPS && !ag.unlimitedSteps) notice.value = I18n.s(R.string.chat_18bd6b, ag.maxSteps)
         if (o.stop == AgentStop.REPEATED) notice.value = I18n.s(R.string.b364_agent_repeat) // 3.6.4
+        if (o.stop == AgentStop.STUCK) notice.value = I18n.s(R.string.b37133_stuck) // 3.7.133：连续相同失败/无法解决
     } catch (e: kotlinx.coroutines.CancellationException) {
         cancelled = true
         throw e
@@ -624,7 +887,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         timer.finish()
         val o = outcome
         // 生图结果只在工具卡片里显示一次（不再追加到回复正文，避免同一张图出现两次）。
-        val finalText = (o?.finalText ?: (_stream.value?.text ?: "")).let { if (disableThinking) com.iris.localai.engine.ThinkSwitch.hideThinking(it) else it }.trim()
+        val finalText = (o?.finalText ?: (_stream.value?.text ?: "")).let { if (disableThinking) com.iris.localai.engine.ThinkSwitch.hideThinking(it) else it }
+            .let { com.iris.localai.agent.core.GoalIntent.stripDone(it) }.trim()
         val finalSteps = steps.map { st ->
             if (st.status == StepStatus.RUNNING || st.status == StepStatus.ASKING)
                 st.copy(status = StepStatus.ERROR, result = if (cancelled) I18n.s(R.string.chat_829778) else I18n.s(R.string.chat_cf0a3e))
@@ -761,3 +1025,102 @@ private fun directUrlFor(messages: List<ChatMessage>, userTextNow: String): Stri
 }
 private fun explicitSearchWanted(text: String): Boolean =
     Regex("搜一下|搜搜|搜索|搜网页|上网搜|网上搜|查资料|百度一下|谷歌一下|百度搜|必应搜").containsMatchIn(text)
+
+
+/** 3.7.151：从 runAgentReply 拆出来的进度直答构造逻辑（避免巨型 suspend 方法触发 R8/ART VerifyError）。 */
+private fun buildProgressOutcome(c: com.iris.localai.AppContainer, convId: String, userTextNow: String, lastAssistantReportNow: String): AgentOutcome? {
+    val stepsNow = c.agent.plans.get(convId)?.steps.orEmpty()
+    val ps = com.iris.localai.agent.tools.PlanStatus.DONE
+    val sk = com.iris.localai.agent.tools.PlanStatus.SKIPPED
+    val progressReportNow = BatchPlanner.extractProgressReport(lastAssistantReportNow)
+    val wantsProject = userTextNow.contains("项目") || userTextNow.contains("总进度") || userTextNow.contains("整体") || userTextNow.contains("完成多少")
+    val projectFilesNow = runCatching {
+        c.agent.sandbox.root.walkTopDown().maxDepth(2)
+            .filter { it.isFile && it.length() > 0 && it.extension.lowercase() in setOf("html", "htm", "js", "css") && !it.name.startsWith(".") }
+            .take(6).map { f ->
+                val rel = f.relativeTo(c.agent.sandbox.root).path
+                val n = runCatching { f.readLines().size }.getOrDefault(0)
+                "$rel（${n} 行）"
+            }.joinToString("、")
+    }.getOrDefault("")
+    val doneRaw = if (progressReportNow.contains("剩余")) progressReportNow.substringBefore("剩余").trim().trimEnd('。', '，', ',') else progressReportNow
+    val doneText = doneRaw.replace(Regex("^(本批任务完成|本批完成|已完成)[：:]\\s*"), "").lines()
+        .filterNot { it.trim().removePrefix("- ").startsWith("还剩") }.joinToString(" ").trim()
+    val remainText = if (progressReportNow.contains("剩余")) progressReportNow.substringAfter("剩余").trim()
+        .replace(Regex("留到后续批次.*$"), "").trim().trimEnd('。', '，', ',') else ""
+    val itemCount = { t: String ->
+        t.replace(Regex("（[^）]*）|\\([^)]*\\)"), "")
+            .split(Regex("[、，,；;]|以及|和|与")).map { it.trim() }.count { it.length >= 2 }
+    }
+    val doneUnits = itemCount(doneText)
+    val remainUnits = itemCount(remainText)
+    val donePct = when {
+        remainUnits == 0 && doneUnits > 0 -> 100
+        doneUnits + remainUnits > 0 -> (((doneUnits * 100f) / (doneUnits + remainUnits) / 5f).toInt() * 5).coerceIn(0, 95)
+        else -> -1
+    }
+    val remainPct = if (donePct >= 0) 100 - donePct else -1
+    val doneCount = stepsNow.count { it.status == ps || it.status == sk }
+    val nextIdx = stepsNow.indexOfFirst { it.status != ps && it.status != sk }
+    val body = if (stepsNow.isNotEmpty() && !wantsProject) {
+        buildString {
+            append("目前进度：$doneCount/${stepsNow.size} 批已完成。\n")
+            stepsNow.forEachIndexed { i, st ->
+                val mark = when (st.status) {
+                    ps -> "✅"; com.iris.localai.agent.tools.PlanStatus.DOING -> "🔨"; sk -> "⏭"
+                    else -> "⬜"
+                }
+                append("- $mark ${i + 1}. ${st.text}\n")
+            }
+            if (nextIdx >= 0) append("下一批：第 ${nextIdx + 1} 批「${stepsNow[nextIdx].text}」\n") else append("所有批次已完成。\n")
+            if (progressReportNow.isNotBlank()) append("\n最近进度说明：\n").append(progressReportNow.takeLast(600)).append("\n")
+            if (nextIdx >= 0) append("回复「继续」我会从第 ${nextIdx + 1} 批接着做。")
+        }.trim()
+    } else if (stepsNow.isNotEmpty() || progressReportNow.isNotBlank() || projectFilesNow.isNotBlank()) {
+        buildString {
+            append("项目总进度（按最新汇报估算）：\n")
+            if (doneText.isNotBlank()) {
+                append("- 已完成")
+                if (donePct >= 0) append("约 ").append(donePct).append("%")
+                append("：").append(doneText.takeLast(400)).append("\n")
+            } else if (remainText.isNotBlank()) {
+                append("- 已完成：暂无新的完成汇报\n")
+            }
+            if (remainText.isNotBlank()) {
+                append("- 还没做")
+                if (remainPct >= 0) append("约 ").append(remainPct).append("%")
+                append("：").append(remainText.take(400)).append("\n")
+            } else if (doneText.isNotBlank()) {
+                append("- 还没做：无，按最新汇报已全部完成\n")
+            }
+            if (stepsNow.isNotEmpty()) {
+                append("- 分批进度：").append(doneCount).append("/").append(stepsNow.size).append(" 批已完成")
+                if (nextIdx >= 0) append("，下一批：第 ${nextIdx + 1} 批「${stepsNow[nextIdx].text}」")
+                append("\n")
+            }
+            if (projectFilesNow.isNotBlank()) append("- 工作区文件：").append(projectFilesNow).append("\n")
+            if (doneText.isBlank() && remainText.isBlank()) append("- 进度说明：暂无新的完成汇报，目前只有工作区文件。\n")
+            append("百分比按最近一次汇报里的已完成项数 / 剩余项数估算；下一步：回复「继续」我会接着把剩余部分做完。")
+        }.trim()
+    } else ""
+    return if (body.isNotBlank()) AgentOutcome(body, emptyList(), AgentStop.DONE) else null
+}
+
+
+/** 3.7.151：已有网页文件的关键行号索引（从 runAgentReply 拆出，减小方法体积）。 */
+private fun webOutline(c: com.iris.localai.AppContainer): String = runCatching {
+    c.agent.sandbox.root.walkTopDown().maxDepth(2)
+        .filter { it.isFile && it.length() in 1..400_000 && it.extension.lowercase() in setOf("html", "htm", "js", "css") && !it.name.startsWith(".") }
+        .take(2)
+        .mapNotNull { f ->
+            val rel = f.relativeTo(c.agent.sandbox.root).path
+            BatchPlanner.fileOutline(rel, f.readLines()).takeIf { it.isNotBlank() }
+        }.joinToString("\n")
+}.getOrDefault("")
+
+/** 3.7.151：工作区已有网页文件摘要（从 runAgentReply 拆出）。 */
+private fun webFileSummary(c: com.iris.localai.AppContainer): List<String> = runCatching {
+    c.agent.sandbox.root.walkTopDown().maxDepth(2)
+        .filter { it.isFile && it.length() > 0 && it.extension.lowercase() in setOf("html", "htm", "js", "css") && !it.name.startsWith(".") }
+        .take(8).map { it.relativeTo(c.agent.sandbox.root).path + "（${it.length()} 字节）" }.toList()
+}.getOrDefault(emptyList())

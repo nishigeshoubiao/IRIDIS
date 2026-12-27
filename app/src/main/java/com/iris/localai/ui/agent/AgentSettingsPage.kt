@@ -94,6 +94,7 @@ object AgentText {
     val NAV: String get() = I18n.s(R.string.agent_7b8eeb)
     val MODE: String get() = I18n.s(R.string.agent_7228e9)
     val STEPS: String get() = I18n.s(R.string.agent_171de9)
+    val CONTINUOUS: String get() = I18n.s(R.string.b37133_continuous_sub)
     val PERMISSION_NOTE: String get() = I18n.s(R.string.agent_08d02e)
     val TOOLS: String get() = I18n.s(R.string.agent_82e503)
     val WORKSPACE_NOTE: String get() = I18n.s(R.string.agent_3c92e3)
@@ -239,11 +240,10 @@ fun AgentSettingsPage(
                     agent.settings.update { it.copy(agentMode = on) }
                 }
                 Divider()
-                SliderRow(
-                    I18n.s(R.string.agent_c3e1c1), s.maxSteps.toFloat(), AgentSettings.MIN_STEPS.toFloat()..AgentSettings.UNLIMITED.toFloat(),
-                    if (s.unlimitedSteps) I18n.s(R.string.b363_unlimited) else I18n.s(R.string.agent_8fdb54, s.maxSteps), subtitle = AgentText.STEPS,
-                    steps = AgentSettings.UNLIMITED - AgentSettings.MIN_STEPS - 1,
-                ) { v -> agent.settings.update { it.copy(maxSteps = v.toInt()) } }
+                // 3.7.133：工具调用次数已默认不设上限；持续模式负责多轮自动继续直到真正完成。
+                SwitchRow(I18n.s(R.string.b37133_continuous_title), s.continuousMode, subtitle = AgentText.CONTINUOUS, icon = IrisIcons.Agent) { on ->
+                    agent.settings.update { it.copy(continuousMode = on) }
+                }
                 // 2.0.x: the less-used switches fold away.
                 Divider()
                 // 先问清楚（默认开）

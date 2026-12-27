@@ -190,8 +190,11 @@ class SdCppEngine(
     /** True when the next generation runs on the CPU (crash marker or the user's choice). */
     val usesCpu: Boolean get() = SdRules.backends(gpuCrashedBefore, preferCpu()).first() == SdRules.CPU
 
-    override suspend fun generate(req: ImageRequest, model: ImageModel, onProgress: (step: Int, total: Int) -> Unit): Result<ByteArray> {
-        val npu = model.mossNpu && MossNpuNative.ready
+    override suspend fun generate(req0: ImageRequest, model: ImageModel, onProgress: (step: Int, total: Int) -> Unit): Result<ByteArray> {
+        val npuReady = model.mossNpu && MossNpuNative.ready
+        // 3.7.139：图生图自动保护参考图画风（二次元→保持2D动漫画风，避免被重绘成写实/3D）。
+        val req = if (npuReady && req0.initImagePath != null) runCatching { StyleGuard.apply(req0) }.getOrDefault(req0) else req0
+        val npu = npuReady
         val ready = when { model.sdq -> SdqNative.loaded; npu -> true; else -> SdNative.loaded }
         if (!ready) return Result.failure(IllegalStateException(I18n.s(R.string.imagegen_sd240_nolib)))
         if ((model.sdq || npu) && htpCrashedBefore) return Result.failure(IllegalStateException(SDQ_CRASHED))

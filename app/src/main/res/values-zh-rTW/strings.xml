@@ -3037,4 +3037,12 @@
     <string name="v3755_genui_source">原始碼</string>
     <string name="v3755_genui_copy">複製</string>
     <string name="v3755_genui_copied">已複製</string>
+    <string name="b37133_continuous_title">持續模式</string>
+    <string name="b37133_continuous_sub">自動持續呼叫工具直到任務真正完成；普通模式也已不限制工具呼叫次數，僅在偵測到重複死循環或無法解決時自動停止。</string>
+    <string name="b37133_stuck">偵測到重複失敗或無法解決，已停止呼叫工具</string>
+    <string name="think_lv_continuous">持續</string>
+    <string name="b37134_continuous_on">已開啟持續模式：長按思考可切回一般檔位</string>
+    <string name="b37134_continuous_off">已關閉持續模式</string>
+    <string name="b37136_planning">分析任務並拆分批次…</string>
+    <string name="b37136_batch">第 %1$s/%2$s 批 · %3$s</string>
 </resources>

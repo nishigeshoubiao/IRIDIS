@@ -2,6 +2,126 @@
 
 发布版本记录见 [GitHub Releases](https://github.com/WWRJ3321/IRIDIS/releases)。本文件从开源首个版本开始记录。
 
+## 3.7.151
+
+- 修复 Android 17 / SM8850 真机启动智能体回复时 `java.lang.VerifyError: Verifier rejected class c4.p6 ... runAgentReply ... copy-reference type=Undefined` 闪退：
+  - 把进度直答的整段构造逻辑（计划状态、文件扫描、百分比估算）从巨型 suspend 方法 `runAgentReply` 拆成独立 `buildProgressOutcome`，并把工作区文件扫描拆成 `webOutline` / `webFileSummary`，显著缩小方法体积和寄存器数；
+  - 在 `gradle.properties` 关闭 R8 full mode（`android.enableR8.fullMode=false`），避免 R8 在超大方法上生成 ART 验证器拒绝的字节码。
+
+## 3.7.150
+
+- 找「最近一次真实汇报」时跳过 App 生成的进度直答（`BatchPlanner.isProgressAnswer`），彻底避免进度回复互相套娃。
+- 项目总进度改为明确列出：已完成（约 xx%）、还没做（约 xx%）、剩余内容、分批进度和工作区文件；百分比按最近一次汇报里的已完成项数与剩余项数估算并标明。
+- 清理汇报里残留的「- 还剩：」空行和重复列表，不再出现空白「还剩：」项目。
+
+## 3.7.149
+
+- 修复进度直答越问越嵌套：`BatchPlanner.extractProgressReport` 递归剥离「目前进度 / 没有进行中的分批计划 / 上一轮进度 / 最近进度说明」外壳，只保留真正的汇报正文，连续追问不再把上一轮的整段进度重复套进去。
+- 「项目总进度 / 总进度还差多少 / 整体进度 / 完成多少」改为项目视角回答：列出工作区已有网页文件及行数、分批进度（若有）、最近完成内容、还剩什么，不再只回「目前没有进行中的分批计划」。
+
+## 3.7.148
+
+- 修复进度直答重复粘贴整段进度：上一轮助手回复本身是「目前进度…/下一批…」时，只提取其中真正的「最近进度说明」正文，不再把完整的进度列表再贴一遍。
+- 续做命令补齐「继续做吧 / 继续写吧 / 接着弄吧」等写法，能被识别为继续命令并找回原任务，避免拿「继续做吧」重新规划出 4 步通用模板。
+
+## 3.7.147
+
+- 收紧 `read` 上限：同一文件本轮最多读取 4 次（其中「offset + limit<=40」的定向小读取最多 2 次）；连续读取同一文件 2 次且期间没有任何成功 `edit` 就禁止继续 `read`，直接提示立即用已读内容 `edit` 或回答用户，不再允许 12 次小读取被当成整份文件分段读的通道。
+- 用户问「还差多少 / 进度 / 做完了吗」时走进度直答：有分批计划就直接返回各批完成状态 + 下一批 + 上一轮进度说明，没有计划就用上一轮汇报回答；不进入模型/工具循环，不再去读整份 HTML，也不触发 `goal_mode` 续做。
+- 如果没有计划也没有历史汇报，进度类提问仍禁用全部工具并按 `<goal_mode>` 直接文字回答。
+- 清理模型误塞进参数里的 XML 片段（如 `path="arg_function>"`），并规范化工具名首尾的 `<>`，避免出现「列出 arg_function>` 不是文件夹」的无效失败卡。
+
+## 3.7.146
+
+- 修复分批执行时 Qwen4-35 每个工具步骤前都复述一遍「【分批次执行 · 第 3/3 批…】本批任务要求…」：AgentLoop 生成工具卡 `lead` 前用 `BatchPlanner.stripEcho` 去掉批次提示词回声，并记录上一条 lead，连续相同的开场白不再在每张卡片上方重复显示。
+- 给已有 HTML/JS 文件在 `<existing_files>` 里附上 `<file_outline>` 关键行号索引（HTML 注释、function/const/let/var、script/style、id 等），模型可以直接 `read(offset=目标行-5, limit<=30)` + `edit(line=...)`，不用把 508 行文件分段读满 5 次。
+- `BatchPlanner.batchPrompt` 明确要求：不要复述任务提示词、不要整份分段读完；改完所有 edit 后直接汇报，不要为了验证反复整页读取或重开页面。
+- `FileTools371` 读取上限报错补充：禁止用 browser 打开本地文件、下载 page_source、搜索 127.0.0.1 绕过读取保护，必须定向 read + edit。
+
+## 3.7.145
+
+- 去掉 3.7.144 新增的输入框上方大横条 `LiveStepStrip`；改为把「计划」旁边的状态胶囊拉长：生成时临时收起上下文胶囊，状态胶囊占满剩余宽度并省略显示当前批次/工具标题（如「写入 rainy_night_scene.html」「思考中」）。
+- 状态胶囊不再拼「第 N 轮 ·」前缀，运行工具时直接显示步骤标题（不再只写「运行工具：写入文件」），长文件名自动省略，避免在窄屏被压成一个蓝点。
+
+## 3.7.144
+
+- 修复只回复「继续吧」时，App 把「继续吧」当成完整任务重新拆批，进度计划变成「明确目标与前置需求分析 / 梳理结构与拆分内容块 / 执行第一批核心内容处理 / 后续内容补充与细化 / 整合结果并进行最终验证」通用模板的问题。
+- 续做（继续/接着做/重试等）且当前会话没有可恢复计划时，`ChatViewModelAgent` 先从历史消息找回最近一条完整的用户任务原文，并把最近一次助手进度说明、工作区已有 `.html/.js/.css` 文件一起作为规划上下文；每批执行时也使用找回的原任务作为总目标，而不是「继续吧」。
+- `BatchPlanner.planningPrompt` 增加具体内容拆分要求和 `<已有进度>` 上下文；新增 `looksGeneric()` 检测通用流程模板并自动重试规划一次；`isShortContinue()` 识别进度询问以避免误导规划，`isResumeCommand()` 只把真正的续做命令当作恢复/继续分批。
+- 旧计划若本身是通用模板且能找回原任务，不再沿用，按原任务重新规划具体内容批次。
+- 生成中在状态胶囊里显示当前工具/批次（3.7.145 起改用「计划」旁拉长的状态胶囊，不再新增横条）。
+- 分批汇报去重：相邻批次模型复述完全相同的“本批完成”时只保留一份，避免同一段汇报在聊天里显示两遍。
+
+## 3.7.143
+
+- `ToolCallParser.toCall` 新增 `nestedFunctionCall`：支持 Qwen4-35 的嵌套格式 `{"type":"tool_call","arguments":{"function_calls":[{"function":{"name":"read"},"arguments":{...}}]}}`（以及 `tool_calls`、JSON 字符串 arguments、`{"type":"tool_call","arguments":{"name":...}}`），不再把它当正文文字。
+- `ToolCallParser.visibleText` 增加 `NESTED_CALL_START` 截断，流式输出到该调用开头即隐藏原始 JSON，避免聊天里闪出代码/旧式调用。
+- 修复现象：上面是正常批次汇报、下面突然显示 raw JSON/HTML，状态在“思考中/生成/读取”之间反复跳。
+
+## 3.7.142
+
+- 计划栏 UI：`PlanCard` 支持外部控制 `expanded/onExpandedChange`，新增 `PlanChip` 小胶囊放在 `ChatScreen` 输入框上方 `trayStart` 的上下文/第 N 轮状态胶囊旁；点击 `planExpanded` 在输入框上方放大显示完整计划卡（含步骤树、进度条、清除）。
+- 防浪费：`ChatViewModelAgent` 分批执行前扫描工作区已有 `.html/.htm/.js/.css` 文件，向每批 prompt 追加 `<existing_files>` 提示；`BatchPlanner.batchPrompt` 改成已存在文件只能用 read/edit、禁止 write 覆盖重写，缺 import/一行用 `edit(line=1, new=...)` 插入。
+- 流式提前拦截：`ChatViewModelAgent` 的流式适配器新增 `earlyBlockedWebWrite`——看到 write 调用的 path 指向工作区已有网页源文件（且非 append）时立即 `cancel` 生成，并将本次 turn 替换为极小的 `write(path, content="")` 交给 `webOverwriteGuard` 返回改用 edit 的提示，避免把 4000–6000 字整页内容生成完才被拒绝。
+
+## 3.7.141
+
+- `ChatViewModelAgent.imageOriginFirst`：增加 `!imgRequestNow && !videoRequestNow`，生图/改图/生视频请求不再先走「识图出处」；`imgRequestNow || videoRequestNow` 时从本轮 tools 移除 `image_search`，避免出现 360 识图步骤和长时间思考。
+- `imageDirectNote` 增加角色身份约束：保持参考图同一角色的发色、发型、瞳色、发饰、服装、配饰，禁止换成其他角色/泛化黑长直校服少女，只改构图、背景、光线和文字。
+- `GenerateImageTool.guardRefStyle` 与 `StyleGuard.ANIME_SUFFIX/NEUTRAL_SUFFIX` 追加「同一角色」身份锁，修复 360 识图错认角色导致输出换人的问题。
+
+## 3.7.140
+
+- `ChatViewModelAgent.useBatchRunner`：去掉 `&& !goalMode`，`/goal` 的复杂任务也走 App 侧 `BatchRunner`，不再退回模型自己 `plan(set)` 拆 7–8 批导致进度反复重置 `0/8`。
+- `ChatViewModelAgent.setSteps`：累计显示时按 `tool+title` 去重 plan/todo 计划卡，同名计划只保留最新一张，其余工具步骤不变。
+- `BatchPlanner.MAX_STEPS` 6 → 12（规划提示仍建议 3–8 批），`resumePlan` 展开/截断旧计划时用已完成批次 `firstOpen` 接着走，不再从 0 开始。
+
+## 3.7.139
+
+- 新增 `imagegen/StyleGuard.kt`：MOSS NPU `img2img` 请求在 `SdCppEngine.generate` 入口自动保护参考图画风——按提示词关键词 + 参考图像素启发式（平涂比例/鲜艳比例/颜色数量）识别二次元插画，自动追加 2D anime/cel shading 约束和写实负面词（photorealistic/3D render/CGI/真人/cosplay 等），默认 strength 0.75→0.68；非动漫参考图追加通用保持原画风约束。
+- `GenerateImageTool.promptLine`、`ChatViewModelAgent.imageDirectNote` 要求聊天模型在 `generate_image(image=...)` 提示词里明确保留参考图画风（二次元必须写 2D 动漫/赛璐璐/不要写实 3D）。
+- `ChatViewModelAgent` 显示最终回复前用 `GoalIntent.stripDone` 去掉 `[GOAL_DONE]`。
+- `PromptIntent.isImageRequest` / `isVideoRequest`：长度上限 500 → 8000，`EXPLICIT_IMAGE` 补充「以素材N为目标底图 / 参考图」「编辑/重绘/风格化」以及更长的「生成…海报」距离，详细构图长提示词不再漏判。以前漏判后持续模式会把生图任务交给 BatchRunner 拆成多批，反复输出「好的，我将根据…」并执行多次 `generate_image`。
+- `ChatViewModelAgent`：`imgRequestNow || videoRequestNow` 时 `goalMode=false` 且不放 `<goal_mode>` 块，生图/生视频单次完成后直接收尾，不再被 `[GOAL_DONE]` 续轮逼出重复生图。
+- `ChatViewModelAgent` 分批执行：新增 `stepBase` / `agentTextPrefix` / `reports`，每批在已完成批次的文字和步骤后面继续显示（流式回调 `onText` / `onSteps` 累计），收尾合并各批汇报（≤1800 字），修复新批次清空旧内容造成聊天列表一批一跳。
+- `GenerateImageTool.guardRefStyle`：参考图编辑且用户未要求真人化/3D 化时，在工具层补通用「保持参考图原有画风」约束；提示词/用户话里出现二次元线索时追加 2D 赛璐璐正向标签与反 3D/写实负面词。与 `StyleGuard`（按参考图像素启发式识别二次元 + 0.68 strength）双重保护。
+
+## 3.7.138
+
+- 生图空闲释放：`IdleReleaser.DEFAULT_TIMEOUT_MS` 从 60 秒改为 10 分钟（`ImageGenScreen` 注释同步）；停留在生图页不再 60 秒后 nativeFree MOSS-Image NPU 权重，离开生图页仍立即 `releaseWhenIdle()`；智能体 `generate_image` 完成后 `releaseNowAndWait()` 逻辑不变。
+- 更新 3.7.137 的说明保留：`PlanTool.stepsOf` / `BatchPlanner.parseSteps` 支持 JSON 字符串数组，BatchRunner 移除 `plan` 工具，旧 1 步 JSON 坏计划回复「继续」自动展开。
+
+## 3.7.137
+
+- 修复 `PlanTool.stepsOf`：支持 `steps` 传入 JSON 字符串数组（`"[\"批次1\",\"批次2\"]"`）时先用 `Json.parseToJsonElement` 解析，失败再按 `","`/`],[` 拆分并清理引号/编号；避免整段 JSON 变成 1 个步骤（进度 0/1）。多行文本/分号分隔行为保持不变。
+- `BatchPlanner.parseSteps` 同步增加单行 JSON/截断 JSON 的 `","` 拆分兜底；`cleanup` 去除首尾方括号/引号。
+- `ChatViewModelAgent`：`useBatchRunner` 时从工具列表移除 `PlanTool`，防止模型调用 plan 覆盖 App 拆好的进度；`resumePlan` 遇到 1 步且内容是 JSON 数组字符串的旧坏计划时，自动调用 `BatchPlanner.parseSteps` 展开成多个批次并从第 1 批执行。
+
+## 3.7.136
+
+- 新增 `BatchPlanner`（`agent/core/BatchPlanner.kt`）：持续模式/「分批次开发」技能下，先用 `chunkLlm` 让模型分析需求并输出 3–6 个批次（JSON 数组容错解析，失败则 4 批兜底），写入 `PlanStore` 立即显示进度卡片；每批生成 `【分批次执行 · 第 N/M 批】` 提示并在干净的 `runBase` 上下文里新建 `AgentLoop` 执行，只完成当前批；完成后自动推进 Plan 进度，失败只重试当前批一次，停下时保留进度并支持短回复「继续」从失败批次恢复。
+- `ChatViewModelAgent`：`explicitBatchSkill` 与 `autoBatchByContinuous`（`continuousMode && BatchPlanner.isComplex && 非生图/视频/识图/OCR`）合并为 `batchWanted`；非网页/非修复任务走 BatchRunner，网页/3D 走 6 阶段，修复走 4 阶段；`buildLoop(goalModeOn, fixTaskOn)` 工厂化，BatchRunner 每批使用独立循环；新增字符串 `b37136_planning`、`b37136_batch`。
+- 持续模式不再只靠 `[GOAL_DONE]` 空转：普通复杂任务由 App 驱动拆批/推进/停止；`goalMode` 仅保留给 `/goal`、持续修复和简单持续任务。
+
+## 3.7.135
+
+- 新增内置技能 `app/src/main/assets/skills/batch-build/SKILL.md`（名称「分批次开发」）：需求拆成 4–8 个批次、逐批写入/验证、每批 20–35 行（输出上限约 1400 token，太长会截断）、禁止一次输出完整项目；若 App 已给出网页阶段提示则按当前阶段执行、不调用 plan。
+- `WebBuild.detect`：任务长度上限 2500 → `MAX_TASK_CHARS = 16000`；`WEB_TOPIC` 增加三维/3d/微缩/canvas 并启用 DOTALL；新增 `REBUILD` 识别「全新/全新任务/不能用已有文件/从零/不使用已有」；`detect` 新增 `forceNew`，选中「分批次开发」技能时强制新建 unique 目标文件；UI 计划标题改为「分批次制作 · 目标文件」。
+- `ChatViewModelAgent`：新增 `batchSkill = WebBuild.isBatchSkillSelected(selectedSkillNames)`，`WebBuild.detect(..., forceNew = batchSkill)`；非网页且非修复任务启用该技能时注入 `<batch_skill>` 提示，强制先调用 `plan(action=set, steps=[...])` 拆批次，再逐批完成并 `plan(action=done, step=N)` 推进进度条。
+- `WebBuild.baseNote` / `stagePrompt` / 第一阶段说明强化「分批次」「单次写入 20–35 行」：第一次 write 写完整闭合的最小骨架，后续只用 edit 插到 `// __IRIDIS_NEXT_PART__` 标记前，禁止 append 到闭合标签后；强制使用 App 指定的目标文件名，避免一次 write 被 1400 token 输出上限截断导致失败。
+- `UpdateNotes`、README、英文 README 版本号更新为 3.7.135。
+
+## 3.7.134
+
+- 输入框「思考」长按档位条在「关 / 低 / 中 / 高」后新增「持续」档（`think_lv_continuous`）；`ThinkPill` 新增 `continuous` / `onContinuous`，选中「持续」调用 `ChatViewModel.setContinuousMode(true)`，自动把 `agentMode` 设为 true 并提示已开启；切回关/低/中/高时关闭 `continuousMode` 并恢复原思考档位逻辑。
+- `ComposerState` 增加 `continuousMode`，`ChatScreen` 用 `agentSettings.continuousMode` 驱动并把 `onContinuousMode` 接到 ViewModel；持续模式下思考按钮高亮（图标按开启状态显示），设置 › 智能体开关与此入口共用 `AgentSettings.continuousMode`。
+- 新增中/英/繁中文案 `think_lv_continuous`、`b37134_continuous_on`、`b37134_continuous_off`。
+
+## 3.7.133
+
+- 新增「持续模式」：`AgentSettings.continuousMode` 开关（设置 › 智能体）或消息命令 `/持续`、`/持续模式`、`/continuous`；`ChatViewModelAgent` 对持续模式传入 `goalMode=true` 并添加 `<goal_mode>` 提示，自动多轮执行到模型输出 `[GOAL_DONE]` 且完成验证；`webBuild` 6 阶段任务仍由 App 推进，不叠加 goal 约束。
+- 普通模式和修复网页不再限制工具调用次数：`ChatViewModelAgent` 统一传 `maxSteps = Int.MAX_VALUE`，移除普通 `ag.stepLimit`、修复 24 步、`/goal` 60 步、网页 6 阶段 10 步的固定上限；设置页移除「最大步数」滑块，改为「持续模式」开关。
+- `AgentLoop` 增加循环/无解检测：除同一工具同样参数连续 `REPEAT_STOP` 次（browser 12 次）外，检测最近 12 次调用的重复次数和周期 2–4 的 A-B-A-B/A-B-C 循环；同一工具连续返回相同失败摘要（非 browser 3 次、browser 6 次）时返回 `AgentStop.STUCK`，追加 `AgentPrompt.stuckNote` 让模型说明无法继续的原因后收尾；`AgentPrompt.goalContinue` 改为持续模式/长期任务表述。
 ## 3.7.132
 
 - `ChatViewModelAgent` 新增 `runStats` 累计整个智能体任务的所有生成回合（`runStats.plusPass(ev.stats)`），消息底部 `stats` 改用 `runStats ?: lastStats`，使 `tok/s` 与 `ReplyTimer` 的 `outputChars/outputMs` 同口径；`lastStats` 继续用于 usage 记账。

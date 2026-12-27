@@ -11,6 +11,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,12 +71,18 @@ import com.iris.localai.ui.theme.IrisType
  * finished ones drawing their check. Finishing the whole plan gives a success haptic.
  */
 @Composable
-fun PlanCard(plan: Plan?, backdrop: GlassBackdrop, onClear: () -> Unit, modifier: Modifier = Modifier) {
+fun PlanCard(
+    plan: Plan?, backdrop: GlassBackdrop, onClear: () -> Unit, modifier: Modifier = Modifier,
+    /** 3.7.142：可从外部控制展开（点上方计划胶囊放大显示）；null 时沿用卡片内部点击切换。 */
+    expanded: Boolean? = null, onExpandedChange: ((Boolean) -> Unit)? = null,
+) {
     AnimatedVisibility(plan != null && plan.steps.isNotEmpty(), enter = IrisMotion.expand(), exit = IrisMotion.collapse(), modifier = modifier) {
         val p = plan ?: return@AnimatedVisibility
         val c = Iris.colors
         val haptic = com.iris.localai.ui.feedback.rememberIrisFeedback()
-        var open by rememberSaveable { mutableStateOf(false) }
+        var openState by rememberSaveable { mutableStateOf(false) }
+        val open = expanded ?: openState
+        val setOpen: (Boolean) -> Unit = { v -> if (onExpandedChange != null) onExpandedChange(v) else openState = v }
         val turn by animateFloatAsState(if (open) 180f else 0f, IrisMotion.Snappy.float(), label = "planChevron")
         val progress by animateFloatAsState(if (p.steps.isEmpty()) 0f else p.done.toFloat() / p.steps.size, IrisMotion.Gentle.float(), label = "planProgress")
         var lastDone by remember { mutableStateOf(p.done) }
@@ -91,7 +98,7 @@ fun PlanCard(plan: Plan?, backdrop: GlassBackdrop, onClear: () -> Unit, modifier
                 .clip(IrisRadius.mediumShape),
         ) {
             Row(
-                Modifier.fillMaxWidth().clickable(onClickLabel = if (open) I18n.s(R.string.agent_f31259) else I18n.s(R.string.agent_8ef0f6)) { open = !open }
+                Modifier.fillMaxWidth().clickable(onClickLabel = if (open) I18n.s(R.string.agent_f31259) else I18n.s(R.string.agent_8ef0f6)) { setOpen(!open) }
                     .padding(start = IrisDimens.space12, end = IrisDimens.space4, top = IrisDimens.space4, bottom = IrisDimens.space4),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -137,6 +144,36 @@ fun PlanCard(plan: Plan?, backdrop: GlassBackdrop, onClear: () -> Unit, modifier
                 }
             }
         }
+    }
+}
+
+/**
+ * 3.7.142：输入框上方「第 N 轮」旁边的小计划胶囊：只显示进度环 + 计划 x/y，点一下把完整计划卡放大显示。
+ */
+@Composable
+fun PlanChip(plan: Plan?, backdrop: GlassBackdrop, expanded: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    if (plan == null || plan.steps.isEmpty()) return
+    val c = Iris.colors
+    val progress by animateFloatAsState(if (plan.steps.isEmpty()) 0f else plan.done.toFloat() / plan.steps.size, IrisMotion.Gentle.float(), label = "planChipProgress")
+    val turn by animateFloatAsState(if (expanded) 180f else 0f, IrisMotion.Snappy.float(), label = "planChipChevron")
+    val shape = IrisRadius.pillShape
+    Row(
+        modifier
+            .clip(shape)
+            .background(c.surface)
+            .border(IrisDimens.hairline + 0.1.dp, c.outline.copy(alpha = 0.55f), shape)
+            .clickable(onClickLabel = if (expanded) I18n.s(R.string.agent_f31259) else I18n.s(R.string.agent_8ef0f6), onClick = onClick)
+            .heightIn(min = 28.dp)
+            .padding(start = 6.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ProgressRing(progress, done = plan.finished, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(
+            if (plan.finished) I18n.s(R.string.agent_bb6f66, plan.steps.size) else I18n.s(R.string.agent_678b16, plan.done, plan.steps.size),
+            style = IrisType.labelSmall, color = if (plan.finished) c.success else c.text, maxLines = 1, softWrap = false,
+        )
+        Icon(Icons.Outlined.KeyboardArrowDown, null, tint = c.glyph, modifier = Modifier.size(14.dp).graphicsLayer { rotationZ = 180f - turn })
     }
 }
 

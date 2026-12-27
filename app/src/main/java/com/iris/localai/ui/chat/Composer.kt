@@ -131,6 +131,8 @@ data class ComposerState(
     val resourceNote: String? = null,
     /** 智能体 mode (tools on); false = 对话. */
     val agentMode: Boolean = false,
+    /** 3.7.134：持续模式（长按思考选「持续」开启；智能体自动多轮执行直到完成/检测到死循环）。 */
+    val continuousMode: Boolean = false,
     /** files / pictures waiting to be sent with the next message. */
     val attachments: List<Attachment> = emptyList(),
     /** 2.2 「技能」: skills / tools picked for the next message (chips above the text). */
@@ -232,6 +234,8 @@ fun Composer(
     onToggleThinking: () -> Unit,
     /** long-press 思考 → 0 关, 1 低, 2 中, 3 高. */
     onThinkLevel: (Int) -> Unit = {},
+    /** 3.7.134：长按思考档位条最右侧「持续」：true 开启持续模式，false 关闭。 */
+    onContinuousMode: (Boolean) -> Unit = {},
     onHoldToTalkStart: () -> Unit,
     onHoldToTalkEnd: () -> Unit,
     onVoiceMode: () -> Unit,
@@ -366,7 +370,9 @@ fun Composer(
                         onClick = onToggleThinking,
                         onDisabledClick = onThinkingUnsupported,
                         onPick = onThinkLevel,
-                        icon = IrisIcons.think(state.deepThinking && state.thinkingSupported, state.thinkLevel),
+                        icon = IrisIcons.think((state.deepThinking && state.thinkingSupported) || state.continuousMode, state.thinkLevel),
+                        continuous = state.continuousMode,
+                        onContinuous = onContinuousMode,
                         modifier = Modifier.tourTarget(TourId.THINK),
                     )
                     // 3.7.44: 「观看」紧挨着「思考」—— 看智能体操控浏览器（点按小窗 / 长按选小窗或全屏）。
@@ -557,8 +563,10 @@ fun Composer(
                                 ComposerText.THINK, thinking = state.deepThinking, level = state.thinkLevel,
                                 enabled = state.thinkingSupported, onClick = onToggleThinking,
                                 onDisabledClick = onThinkingUnsupported, onPick = onThinkLevel,
-                                icon = IrisIcons.think(state.deepThinking && state.thinkingSupported, state.thinkLevel), modifier = grow.tourTarget(TourId.THINK),
+                                icon = IrisIcons.think((state.deepThinking && state.thinkingSupported) || state.continuousMode, state.thinkLevel), modifier = grow.tourTarget(TourId.THINK),
                                 showText = false,
+                                continuous = state.continuousMode,
+                                onContinuous = onContinuousMode,
                             )
                             HomeItem.SKILLS -> ComposerPill(
                                 ComposerText.SKILLS, selected = state.refs.isNotEmpty(), toggle = false,

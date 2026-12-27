@@ -3056,4 +3056,12 @@
     <string name="ig311_i2i_need">Choose a reference image first</string>
     <string name="ig311_i2i_unsupported">This model does not support image-to-image (MOSS-Image NPU required)</string>
     <string name="ig311_i2i_hint">Repaints the reference image; lower strength stays closer to the original</string>
+    <string name="b37133_continuous_title">Continuous mode</string>
+    <string name="b37133_continuous_sub">Keep calling tools until the task is actually complete. Normal mode is also unlimited now and only stops on repeated loops or unsolvable failures.</string>
+    <string name="b37133_stuck">Repeated failures or unsolvable problem detected; tool calls stopped</string>
+    <string name="think_lv_continuous">Continuous</string>
+    <string name="b37134_continuous_on">Continuous mode on: long-press Think to switch back</string>
+    <string name="b37134_continuous_off">Continuous mode off</string>
+    <string name="b37136_planning">Analyzing task into batches…</string>
+    <string name="b37136_batch">Batch %1$s/%2$s · %3$s</string>
 </resources>

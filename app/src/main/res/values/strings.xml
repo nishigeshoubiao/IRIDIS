@@ -3059,4 +3059,12 @@
     <string name="ig311_i2i_need">请先选择一张参考图</string>
     <string name="ig311_i2i_unsupported">当前模型暂不支持以图生图（需 MOSS-Image NPU）</string>
     <string name="ig311_i2i_hint">使用参考图重绘，重绘强度越低越接近原图</string>
+    <string name="b37133_continuous_title">持续模式</string>
+    <string name="b37133_continuous_sub">自动持续调用工具直到任务真正完成；普通模式也已不限制工具调用次数，仅在检测到重复死循环或无法解决时自动停止。</string>
+    <string name="b37133_stuck">检测到重复失败或无法解决，已停止调用工具</string>
+    <string name="think_lv_continuous">持续</string>
+    <string name="b37134_continuous_on">已开启持续模式：长按思考可切回普通档位</string>
+    <string name="b37134_continuous_off">已关闭持续模式</string>
+    <string name="b37136_planning">分析任务并拆分批次…</string>
+    <string name="b37136_batch">第 %1$s/%2$s 批 · %3$s</string>
 </resources>

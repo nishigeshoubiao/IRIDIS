@@ -339,11 +339,21 @@ fun retryHint(error: String): String =
             "补缺失代码用 read 定向看附近原文 + edit(old,new)，或 edit(path, line=N, new=\"...\") 行号插入；" +
             "每次 edit 后必须用 browser(action=open, url=\"目标文件.html\") 重开验证，直到输出里不再有 [页面脚本错误] / [脚本错误] 才可收尾。\n</tool_response>"
 
-    /** 3.7.104: `/goal` 长期任务：模型提前写总结/交付时推它继续，直到它明确 [GOAL_DONE]。 */
+    /** 3.7.104: 持续模式/`/goal` 长期任务：模型提前写总结/交付时推它继续，直到它明确 [GOAL_DONE]。 */
     fun goalContinue(): String =
-        "goal 还没有结束：不要写总结、状态汇报或最终交付，也不要停下来。请继续执行 task.md / 用户要求里尚未完成的部分，" +
+        "持续模式/长期任务还没有结束：不要写总结、状态汇报或最终交付，也不要停下来。请继续执行 task.md / 用户要求里尚未完成的部分，" +
             "查看当前工作区和上一步工具结果，下一步立刻只输出一个需要的工具调用（写文件、改文件、浏览器验证等）。" +
             "只有在全部要求都完成并且经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]；未完成前禁止写 [GOAL_DONE]。"
+
+    /** 3.7.133：检测到重复调用/死循环时收尾的提示。 */
+    fun repeatStopNote(): String =
+        "检测到重复调用/死循环，已自动停止继续调用工具。请不要再调用工具，用中文简短告诉用户：" +
+            "卡在哪一步、重复了什么、需要用户补充什么信息或怎么处理；不要编造已完成或未完成。"
+
+    /** 3.7.133：同一工具连续返回相同错误，判断为暂时无法解决，收尾说明。 */
+    fun stuckNote(tool: String, why: String): String =
+        "<tool_response>\n检测到无法解决的重复失败：工具 $tool 连续返回相同错误（${why.take(120)}），已自动停止继续调用工具。" +
+            "请不要再调用工具，用中文简短说明卡在哪里、为什么无法继续、需要用户怎么处理；不要编造已完成。\n</tool_response>"
 
     /** 3.7.123：模型停在“还要继续补充…要继续推进吗？”时，自动催它做完，不再让用户点继续。 */
     fun continueTaskHint(): String =
@@ -382,7 +392,7 @@ interface AgentCallbacks {
     suspend fun beforeTool(tool: AgentTool, call: ToolCall) {}
 }
 
-enum class AgentStop { DONE, MAX_STEPS, ERROR, /** 3.6.4：同一工具同样参数反复调用而停下。 */ REPEATED }
+enum class AgentStop { DONE, MAX_STEPS, ERROR, /** 3.6.4：同一工具同样参数反复调用而停下。 */ REPEATED, /** 3.7.133：同一工具连续返回相同错误，判断为无法解决。 */ STUCK }
 
 data class AgentOutcome(
     /** Raw text of the final turn (think tags kept; the UI parses them). */
@@ -442,6 +452,8 @@ class AgentLoop(
      * 的 lead 上或并入最终回答。
      */
     private var carry = ""
+    /** 3.7.146：上一张工具卡已经显示过的 lead，避免同一段任务复述每步重复一遍。 */
+    private var lastLeadKey = ""
 
     suspend fun run(base: List<PromptMessage>): AgentOutcome {
         val msgs = base.toMutableList()
@@ -449,6 +461,10 @@ class AgentLoop(
         var calls = 0
         // 3.6.4（审查 16）：步数设「无限」时的熔断——同一工具、同样参数连续 [AgentSettings.REPEAT_STOP] 次就收尾
         var lastSig = ""; var repeats = 0
+        // 3.7.133：普通模式也无限调用工具，靠真正的循环/无解检测收尾：
+        // 最近 12 次调用签名（检测重复与 A-B-A-B 循环）、连续相同失败（无法解决）。
+        val recentSigs = ArrayList<String>()
+        var failSig = ""; var failRepeats = 0
         var imageSearchPending = imageSearchFirst
         var ocrBlocks = 0
         var retried = false
@@ -568,7 +584,7 @@ class AgentLoop(
                             msgs += PromptMessage(PromptMessage.USER, AgentPrompt.promisedCallHint(promiseTool, tools.map { it.name }))
                             continue
                         }
-                        if (goalMode && calls < maxSteps && goalNudges < 10) {
+                        if (goalMode && calls < maxSteps && goalNudges < 4) {
                             goalNudges++
                             android.util.Log.w(AGENT_TAG, "goal: stop-promise without call (goal nudge $goalNudges, calls=$calls)")
                             msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
@@ -593,7 +609,7 @@ class AgentLoop(
                             nudge(msgs, AgentPrompt.ANSWER_NOW)
                             continue
                         }
-                        if (goalMode && calls < maxSteps && goalNudges < 10) {
+                        if (goalMode && calls < maxSteps && goalNudges < 4) {
                             goalNudges++
                             android.util.Log.w(AGENT_TAG, "goal: empty answer (goal nudge $goalNudges, calls=$calls)")
                             msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
@@ -616,7 +632,7 @@ class AgentLoop(
                         ))
                     val continueAsk = fileTask && AgentOutput.looksLikeContinueAsk(answer)
                     val truncatedHtml = fileTask && turn.truncated && AgentOutput.looksLikeHtmlOrSceneCode(answer)
-                    if ((continueAsk || truncatedHtml) && calls < maxSteps && taskContinues < 8) {
+                    if ((continueAsk || truncatedHtml) && calls < maxSteps && taskContinues < 4) {
                         taskContinues++
                         android.util.Log.w(AGENT_TAG, "unfinished final (auto-continue $taskContinues, html=$truncatedHtml)")
                         msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
@@ -626,7 +642,7 @@ class AgentLoop(
                     }
                     val kept = carry.trim(); carry = ""
                     val goalDone = goalMode && GoalIntent.hasDone(answer) && (steps.isNotEmpty() || calls > 0)
-                    if (goalMode && !goalDone && calls < maxSteps && goalNudges < 10) {
+                    if (goalMode && !goalDone && calls < maxSteps && goalNudges < 4) {
                         goalNudges++
                         android.util.Log.w(AGENT_TAG, "goal: premature final without [GOAL_DONE] (nudge $goalNudges, calls=$calls)")
                         msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
@@ -657,7 +673,7 @@ class AgentLoop(
                     android.util.Log.w(AGENT_TAG, "malformed call (retry): ${p.error}")
                     // 2.7.4：调用标记前的正文留在卡片上方（lead），不再随重试消失。
                     AgentStep(tool = FORMAT_ERROR, title = "第 1 次输出（格式无法识别）", result = "工具格式不对，正在重试…",
-                        status = StepStatus.ERROR, detail = turn.text.trim(), lead = AgentCarry.join(carry, ToolCallParser.stripCalls(p.before)).trim())
+                        status = StepStatus.ERROR, detail = turn.text.trim(), lead = BatchPlanner.stripEcho(AgentCarry.join(carry, ToolCallParser.stripCalls(p.before))).trim())
                         .let { carry = ""; retryStep = it; publish(it) }
                     msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim())
                     msgs += PromptMessage(PromptMessage.USER, AgentPrompt.retryHint(p.error))
@@ -680,12 +696,19 @@ class AgentLoop(
                     retried = false
                     failedRaw.clear()
                     goalNudges = 0
+                    taskContinues = 0
                     if (calls >= maxSteps) return finishAtLimit(msgs, fixed, p)
                     val sig = p.call.name + "|" + p.call.args.toString()
                     repeats = if (sig == lastSig) repeats + 1 else 1; lastSig = sig
                     // 3.7.52: browser 的同一动作重复几次可能是页面慢/元素刚出现——给更多次数再判重复停止。
                     val repeatLimit = if (p.call.name == "browser") 12 else AgentSettings.REPEAT_STOP
-                    if (repeats >= repeatLimit) return finishAtLimit(msgs, fixed, p, AgentStop.REPEATED)
+                    recentSigs.add(sig); while (recentSigs.size > 12) recentSigs.removeAt(0)
+                    val recentSame = recentSigs.count { it == sig }
+                    val cycling = p.call.name != "browser" && hasRepeatingCycle(recentSigs)
+                    if (repeats >= repeatLimit || cycling || (p.call.name != "browser" && recentSame > repeatLimit)) {
+                        android.util.Log.w(AGENT_TAG, "loop detected: tool=${p.call.name} repeats=$repeats recentSame=$recentSame cycling=$cycling calls=$calls")
+                        return finishAtLimit(msgs, fixed, p, AgentStop.REPEATED)
+                    }
                     if (ocrDirect && ocrBlocks < 2) {
                         val availNames = tools.map { it.name }.toSet()
                         val n = ToolCallParser.canonicalizeName(p.call.name, availNames) ?: p.call.name
@@ -732,6 +755,14 @@ class AgentLoop(
                         android.util.Log.i(AGENT_TAG, "skill as tool: ${call.name} -> skill")
                         call = call.copy(name = SkillTool.name, args = kotlinx.serialization.json.buildJsonObject { put("name", kotlinx.serialization.json.JsonPrimitive(call.name)) })
                     }
+                    // 3.7.147：清掉模型误塞进参数里的 XML 片段（如 path="arg_function>"），避免 "列出 arg_function> 不是文件夹" 这种无效失败卡。
+                    run {
+                        val cleaned = ToolCallParser.cleanJunkArgs(call.args)
+                        if (cleaned != call.args) {
+                            android.util.Log.i(AGENT_TAG, "junk args cleaned: ${call.name} ${call.args.toString().take(160)} -> ${cleaned.toString().take(160)}")
+                            call = call.copy(args = cleaned)
+                        }
+                    }
                     val tool = tools.firstOrNull { it.name == call.name }
                     if (tool != null && call.name in disabledTools) {
                         val note = if (call.name == "browser" && call.name in loginBlocked)
@@ -766,7 +797,12 @@ class AgentLoop(
                     }
                     // 3.7.62: 第一轮识图调用前模型常先写一句猜测答案（如“根据图片识别结果，是某某”）当 lead 显示在工具卡上方；
                     // 识图结果还没回来，这句是瞎猜——首轮 image_search 不显示 lead，等工具结果回来再回答。
-                    val leadNow = if (firstImageLookup) "" else AgentCarry.join(carry, ToolCallParser.visibleText(turn.text)).trim()
+                    val leadClean = BatchPlanner.stripEcho(AgentCarry.join(carry, ToolCallParser.visibleText(turn.text))).trim()
+                    val leadKey = leadClean.replace(Regex("\\s+"), " ")
+                    val leadNow = if (firstImageLookup || leadKey.isBlank() || leadKey == lastLeadKey) "" else {
+                        lastLeadKey = leadKey
+                        leadClean
+                    }
                     var step = AgentStep(tool = call.name, args = Args.summary(call.args), lead = leadNow,
                         title = StepTitle.of(call.name, call.args))
                     val stepStart = System.currentTimeMillis()
@@ -843,6 +879,7 @@ class AgentLoop(
                                 ToolResult(false, "Error: ${t.message ?: t.javaClass.simpleName}$usage", (t.message ?: "执行失败").take(40))
                             }
                             status = if (result.ok) StepStatus.OK else StepStatus.ERROR
+                            if (result.ok) { failSig = ""; failRepeats = 0 }
                             android.util.Log.i(AGENT_TAG, "step $calls: tool=${call.name} ok=${result.ok} ${System.currentTimeMillis() - stepStart}ms")
                             if (result.ok && tool.risk in CHANGES) callbacks.onWorkspaceChanged()
                             if (result.ok && tool.risk == ToolRisk.MEMORY) callbacks.onMemoryChanged()
@@ -861,6 +898,9 @@ class AgentLoop(
                     if (!result.ok && tool != null) {
                         val n = (failedToolCount[call.name] ?: 0) + 1
                         failedToolCount[call.name] = n
+                        val fSig = call.name + "|" + result.summary.take(80)
+                        failRepeats = if (fSig == failSig) failRepeats + 1 else 1
+                        failSig = fSig
                         val err = result.output
                         // 3.7.52: 以前用 err.contains("429") 判断限流，结果页面上的「4294 点赞」也会命中 429，
                         // 第一次「找不到元素」就被当硬失败立刻停用 browser。现在只认真正的 HTTP 状态码/限流文案。
@@ -904,6 +944,12 @@ class AgentLoop(
                         for (k in 0 until msgs.size) if (msgs[k].images.isNotEmpty()) msgs[k] = msgs[k].copy(images = emptyList())
                     }
                     msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(call.name, shown), images = vis)
+                    val failLimit = if (call.name == "browser") 6 else 3
+                    if (!result.ok && failRepeats >= failLimit) {
+                        android.util.Log.w(AGENT_TAG, "unrecoverable repeated failure: tool=${call.name} repeats=$failRepeats summary=${result.summary}")
+                        injectNote(msgs, AgentPrompt.stuckNote(call.name, result.summary.ifBlank { "连续失败 $failRepeats 次" }))
+                        return finishAfterPrompt(msgs, fixed, AgentStop.STUCK)
+                    }
                 }
             }
         }
@@ -934,10 +980,16 @@ class AgentLoop(
         return kotlinx.serialization.json.JsonObject(args.filterKeys { it !in drop })
     }
 
-    /** Step limit hit: one last turn without tools for a summary (a stray call in it is dropped). */
+    /** Step limit / loop hit: one last turn without tools for a summary (a stray call in it is dropped). */
     private suspend fun finishAtLimit(msgs: MutableList<PromptMessage>, fixed: Int, p: ParsedReply.Call, stop: AgentStop = AgentStop.MAX_STEPS): AgentOutcome {
         msgs += PromptMessage(PromptMessage.ASSISTANT, p.call.canonical())
-        msgs += PromptMessage(PromptMessage.USER, AgentPrompt.STEP_LIMIT)
+        val note = if (stop == AgentStop.REPEATED) AgentPrompt.repeatStopNote() else AgentPrompt.STEP_LIMIT
+        msgs += PromptMessage(PromptMessage.USER, note)
+        return finishAfterPrompt(msgs, fixed, stop)
+    }
+
+    /** Final summary turn after a stop note has already been appended to [msgs]. */
+    private suspend fun finishAfterPrompt(msgs: MutableList<PromptMessage>, fixed: Int, stop: AgentStop): AgentOutcome {
         fit(msgs, fixed)
         val turn = model.complete(msgs.toList()) { callbacks.onText(AgentCarry.join(carry, ToolCallParser.visibleText(it))) }
         val r = ToolCallParser.parse(answerOf(turn.text))
@@ -1149,6 +1201,18 @@ object AgentCarry {
 
 /** 3.7.105: 写/改代码的工具卡片展开后直接显示写入的代码（而不是只显示 OK: created ...），最多保留 6000 字预览。 */
 /** 3.7.109：流式写文件时只展示一张临时 RUNNING 卡；正式步骤解析出来后会被替换。 */
+/** 3.7.133：最近调用签名尾部是否出现周期 2–4 的重复循环（例如 A,B,A,B,A,B 或 A,B,C,A,B,C,A,B,C）。 */
+private fun hasRepeatingCycle(sigs: List<String>): Boolean {
+    for (p in 2..4) {
+        if (sigs.size < p * 3) continue
+        val tail = sigs.takeLast(p * 3)
+        var ok = true
+        for (i in p until tail.size) if (tail[i] != tail[i - p]) { ok = false; break }
+        if (ok) return true
+    }
+    return false
+}
+
 private fun liveWriteStep(raw: String, stepIndex: Int): AgentStep? {
     val parsed = runCatching { ToolCallParser.parse(raw) }.getOrNull() as? ParsedReply.Call
     // 3.7.123：裸 Python 风格 `write(path="…", content="…` 还没闭合时 parse 会当正文，

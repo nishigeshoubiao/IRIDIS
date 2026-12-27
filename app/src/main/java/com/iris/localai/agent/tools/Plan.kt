@@ -121,10 +121,38 @@ object PlanTool : AgentTool {
     private fun show(p: Plan): ToolResult =
         ToolResult(true, p.promptBlock() + if (p.finished) "\nAll steps done." else "", if (p.finished) "全部完成" else "${p.done}/${p.steps.size} 完成", plan = p)
 
-    internal fun stepsOf(args: JsonObject): List<String>? = (args["steps"] ?: args["items"] ?: args["todos"])?.let { el ->
-        (el as? JsonArray)?.mapNotNull { e ->
-            ((e as? JsonPrimitive)?.content ?: (e as? JsonObject)?.let { o -> Args.str(o, "text", "step", "title", "content") })?.trim()?.takeIf(String::isNotEmpty)
-        } ?: (el as? JsonPrimitive)?.content?.split('\n', ';', '；')?.map { it.trim().trimStart('-', '*', ' ').replace(Regex("^\\d+[.)、]\\s*"), "") }?.filter { it.isNotEmpty() }
+    internal fun stepsOf(args: JsonObject): List<String>? {
+        val el = args["steps"] ?: args["items"] ?: args["todos"] ?: return null
+        fun clean(raw: String): String? {
+            var t = raw.trim().trim('[', ']', '"', '\'', ',', '，', ' ')
+            t = t.trimStart('-', '*', '•', ' ', '\t').replace(Regex("^\\d+[.)、]\\s*"), "").trim().trim('"', '\'', ',', '，')
+            return t.takeIf { it.isNotEmpty() }
+        }
+        fun fromArray(a: JsonArray): List<String> = a.mapNotNull { e ->
+            val raw = (e as? JsonPrimitive)?.content?.takeIf { it != "null" }
+                ?: (e as? JsonObject)?.let { o -> Args.str(o, "text", "step", "title", "content") }
+            raw?.let(::clean)
+        }
+        (el as? JsonArray)?.let { return fromArray(it).takeIf { it.isNotEmpty() } }
+        val raw = (el as? JsonPrimitive)?.content ?: return null
+        val t = raw.trim()
+        // 3.7.137：模型经常把 steps 写成 JSON 字符串 `["批次1","批次2"]`（而不是数组），
+        // 之前只按换行/分号切，导致整个 JSON 字符串变成 1 个步骤（进度条 0/1）。
+        if (t.startsWith("[")) {
+            runCatching { Json.parseToJsonElement(t) as? JsonArray }.getOrNull()?.let { arr ->
+                fromArray(arr).takeIf { it.isNotEmpty() }?.let { return it }
+            }
+            val inner = t.removePrefix("[").trim().removeSuffix("]").trim()
+            val parts = inner.split(Regex("\"\\s*,\\s*\"|\\]\\s*,\\s*\\[")).mapNotNull(::clean).filter { it.isNotEmpty() }
+            if (parts.size >= 2) return parts
+        }
+        val lines = t.split('\n', ';', '；').mapNotNull(::clean).filter { it.isNotEmpty() }
+        if (lines.size >= 2) return lines
+        if (t.contains("\",\"")) {
+            val parts = t.split(Regex("\"\\s*,\\s*\"")).mapNotNull(::clean).filter { it.isNotEmpty() }
+            if (parts.size >= 2) return parts
+        }
+        return lines
     }
 }
 
