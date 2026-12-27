@@ -9,9 +9,9 @@ import java.io.File
  * 3.7.123：网页/HTML 分阶段制作。
  *
  * 本地小模型一次生成整页 Three.js/HTML 时会在 8192 token 被截断，或者把整篇代码输出在聊天正文里、
- * 写完一段又问「要继续推进吗？」。这里把网页任务固定拆成 6 个阶段，由 App 逐阶段驱动模型
- * 把代码用 write/edit 写进同一个 .html；每阶段真的写到文件才把计划进度 +1，PlanCard 显示
- * 总进度条和当前制作项目。阶段全部完成后才汇报完成。
+ * 写完一段又问「要继续推进吗？」。这里把网页任务固定拆成分批阶段，由 App 逐批驱动模型
+ * 把代码用 write/edit 写进同一个 .html；每批真的写到文件并通过 App 自动静态检查+浏览器测试后
+ * 才把计划进度 +1 并进入下一批，失败留在本批修复；最后一批整合，全部通过才汇报完成。
  */
 internal object WebBuild {
     data class Stage(val title: String, val focus: String)
@@ -24,28 +24,25 @@ internal object WebBuild {
     val STAGES: List<Stage> = listOf(
         Stage(
             "页面骨架（HTML/CSS/脚本）",
-            "建立可直接打开的 HTML 最小骨架：用一次 write(path=\"目标文件\", content=\"...\") 写完整闭合的 <!DOCTYPE html> ... </html>，包含 <head>、<style>、<body>、一个 <script type=\"module\"> 入口、Three.js 的 `import * as THREE from 'three';`（不要 CDN）、渲染器/场景/相机/基础灯光初始化，并在 </script> 前单独留一行标记 `$MARKER`。" +
-                "这次 write 必须控制在 20–35 行以内（单次输出含思考只有约 1400 token，写 60 行以上会被截断导致写入失败）；如果骨架内容还放不下，先用 edit(path=\"目标文件\", old=\"$MARKER\", new=\"<补充代码>\\n$MARKER\") 插到标记前，不要用 write(append=true) 往闭合标签后追加。import、<script>、</script></body></html> 只保留一份。",
+            "建立可直接打开的 HTML 最小骨架：用一次 write(path=\"目标文件\", content=\"...\") 写完整闭合的 <!DOCTYPE html> ... </html>，包含 <head><title>、<style>、<body> 和一个入口 <script>（纯 HTML/CSS/SVG 任务用普通 <script> 即可；只有用户明确要求 Three.js/3D 时才加 `import * as THREE from 'three';`，不要 CDN），并在 </script> 前单独留一行标记 `$MARKER`。" +
+                "本批只搭骨架、基础容器/样式和第一批静态结构，不要一次写完整场景；这次 write 控制在 20–35 行以内（单次输出含思考只有约 1400 token，写 60 行以上会被截断）。如果骨架内容放不下，用 edit(path=\"目标文件\", old=\"$MARKER\", new=\"<补充代码>\\n$MARKER\") 插到标记前，不要用 write(append=true) 往闭合标签后追加。<script>、标记和 </body></html> 只保留一份。",
         ),
         Stage(
-            "主体结构（核心场景/内容）",
-            "只做页面主体：例如场景地面/道路、建筑或店铺主体、墙体、屋顶、门窗等核心结构；用 edit(path=\"...\", old=\"$MARKER\", new=\"<本阶段代码>\\n$MARKER\") 把代码插到标记前，new 的末尾保留标记。每次只写 20–35 行（不要超过 35 行），内容长就分 2–4 次以上 edit 把本阶段写完整再结束本阶段；不要重复文件里已有的代码。",
+            "主体与场景",
+            "只做核心主体与背景场景：按用户任务补第一个主对象（角色/主体图形/核心内容）以及背景/环境，用 edit(path=\"...\", old=\"$MARKER\", new=\"<本批代码>\\n$MARKER\") 插到标记前，new 末尾保留标记；每次 20–35 行，长内容分 2–4 次 edit 写完整再结束本批。" +
+                "不要重复文件里已有的元素/变量/函数：已有同名 id 或 let/const/function 声明必须复用或修改原处，禁止再声明一遍。",
         ),
         Stage(
-            "主要物件（货架/陈设）",
-            "只做主要物件与内容：例如店内货架、饮料柜、便当区、收银台、咖啡机、冰柜等陈设（或页面核心内容区块）；同样用 edit 插到 `$MARKER` 前，每次 20–35 行，分多次 edit 把本阶段写完整再结束，不要重复已有代码。",
+            "细节与装饰",
+            "只补细节与装饰：文字标签、次要物件、纹理/颜色层次、边角装饰等；不要新建已经存在的按钮/控制栏/主体，不要重复已有 id 或 JS 顶层声明（let/const/function 同名必须复用原定义）。同样用 edit 插到 `$MARKER` 前，每次 20–35 行；已有同名元素就修改原元素，不要插入第二份。",
         ),
         Stage(
-            "细节配饰（街角/装饰）",
-            "只做细节配饰：例如自动贩卖机、自行车、雨伞架、垃圾桶、路灯、路牌、招牌文字、材质和装饰细节；同样用 edit 插到 `$MARKER` 前，每次 20–35 行，分多次 edit 把本阶段写完整再结束，不要重复已有代码。",
+            "动画与交互",
+            "只补动效与交互：动画循环、事件监听、按钮功能、音效、状态切换等。先看提示里列出的「文件已有顶层声明」：已有 paused/statusEl/animate/updateScene 等变量或函数只能修改原定义，不能再写 let/const/function 声明；已有按钮就直接给原按钮加事件，不要重写一套控制栏；引用的函数必须真实存在。用 edit 插到 `$MARKER` 前或直接 edit 原函数，每次 20–35 行。",
         ),
         Stage(
-            "灯光动效（雨夜/交互）",
-            "只做灯光、氛围和动效：灯光系统、霓虹招牌、雨滴/雨夜粒子、地面反光、招牌闪烁、开关门、红绿灯变化、动画循环等（或页面的动效/交互）；用 edit 插到 `$MARKER` 前，每次 20–35 行，分多次 edit 把本阶段写完整再结束。本阶段结束前保留这一行注释标记，不需要删除。",
-        ),
-        Stage(
-            "自检修复（浏览器验证）",
-            "收尾并验证：先用 browser(action=\"open\", url=\"目标文件\") 打开页面；如果返回 [页面脚本错误]/[脚本错误]/空白/无法打开，按报错行用 read(offset=报错行-15, limit=30) 看上下文，再用 edit(path=\"目标文件\", old=\"报错原文\", new=\"修正代码\") 只改报错附近，不要整页重写；修完再 open 验证一次。确认页面能正常加载（画布/内容出现、没有脚本错误）后，用一两句话汇报完成，不要编造成功。",
+            "整合与验证（收尾）",
+            "整合前几批并收尾：不要再新增功能或大改结构；先检查并修复整页的重复 let/const/function 声明、重复 id、重复 animate/UI 初始化、调用了不存在的函数、缺失的闭合标签；清理残留标记，确保页面能正常打开且无脚本错误。App 会在本批完成后自动做静态检查+浏览器测试，仍有问题会退回本批继续改，全部通过才算完成。",
         ),
     )
 
@@ -85,7 +82,11 @@ internal object WebBuild {
         // 3.7.135：选中「分批次开发」技能时 forceNew=true，总是新建一个干净的 unique 目标文件，避免复用旧坏文件。
         val existing = File(root, preferred)
         val rebuild = REBUILD.containsMatchIn(t)
-        if (!forceNew && existing.isFile && existing.length() > 0L && !rebuild) return null
+        // 3.7.155：用户明确说「创建/做一个页面」但没点名某个已有文件时，即使工作区已有旧的 index.html，
+        // 也新建一个唯一文件名走分批测试流水线，避免被旧文件挡住而退回普通智能体一次乱改。
+        val explicitName = raw != null
+        val freshCreate = Regex("(?i)^\\s*(?:请|帮我|给我)?\\s*(?:创建|制作|生成|写|搭建|开发|实现|设计|构建|重新做|重做|重写|从零|从头)").containsMatchIn(t)
+        if (!forceNew && existing.isFile && existing.length() > 0L && !rebuild && (explicitName || !freshCreate)) return null
         val target = uniqueTarget(root, preferred)
         return Spec(target, "分批次制作 · $target", t.take(600))
     }
@@ -163,12 +164,20 @@ internal object WebBuild {
     }
 
     fun baseNote(spec: Spec): String =
-        "\n\n<web_build>\n这是一个网页/HTML 制作任务，App 已把任务拆成 ${spec.stages.size} 个批次（阶段）并按批次推进并显示进度条：目标文件是工作区里的 ${spec.target}。" +
+        "\n\n<web_build>\n这是一个网页/HTML 制作任务，App 已把任务拆成 ${spec.stages.size} 个批次并按批次推进、每批单独测试：目标文件是工作区里的 ${spec.target}。" +
             "所有代码必须通过 write/edit 写进这个文件，路径必须原样使用 ${spec.target}，禁止改用其他文件名或另建 .html；禁止在聊天正文里贴代码；单次 write/edit 只写 20–35 行，太长会被截断导致失败。" +
-            "第 1 阶段用一次 write 写完整闭合的最小骨架，后续阶段都用 edit 把代码插到 `$MARKER` 标记前（不要整页覆盖），每个阶段写完后 App 会自动进入下一阶段并推进总进度，不需要问用户要不要继续。" +
-            "当前阶段的具体要求见随后附加的「网页制作 · 第 N 阶段」提示。\n</web_build>"
+            "第 1 批用一次 write 写完整闭合的最小骨架，后续批次都用 edit 把代码插到 `$MARKER` 标记前（不要整页覆盖）。" +
+            "每批写完后 App 会自动做静态检查并用浏览器打开页面测试；通过才进入下一批，未通过会停在本批修复，不需要问用户要不要继续；最后一批负责整合与最终验证。" +
+            "当前批次的具体要求见随后附加的「网页制作 · 第 N 阶段」提示。\n</web_build>"
 
-    fun stagePrompt(spec: Spec, index: Int, info: FileInfo?, retry: Boolean): String {
+    fun stagePrompt(
+        spec: Spec,
+        index: Int,
+        info: FileInfo?,
+        retry: Boolean,
+        symbols: List<String> = emptyList(),
+        previousPassed: Boolean = false,
+    ): String {
         val n = spec.stages.size
         val stage = spec.stages.getOrElse(index) { spec.stages.last() }
         return buildString {
@@ -179,12 +188,14 @@ internal object WebBuild {
             append("硬性规则：\n")
             append("1) 禁止在聊天正文里输出代码；所有代码必须通过 write/edit 工具写进 ").append(spec.target).append("；路径必须原样使用这个文件名，禁止自己换名；单次写入 20–35 行，绝对不要超过 35 行（输出上限约 1400 token，太长会被截断导致失败）。\n")
             append("2) 已有文件禁止用 write 整页覆盖（会被拒绝）；后续阶段一律用 edit 把代码插到 `").append(MARKER).append("` 标记前，new 的末尾保留这一行标记；不要用 write(append=true)。\n")
-            append("3) 每次 edit 只在标记前插入 20–35 行；本阶段要求的内容没写完就继续调用 edit（通常 2–4 次以上），不要只写一次就输出总结结束本阶段；不要重复文件里已有的代码，也不要问用户「要继续吗」——App 会自动推进下一阶段。\n")
+            append("3) 每次 edit 只插入/修改 20–35 行；本批要求的内容没写完就继续调用 edit，不要只写一次就输出总结结束本批；不要重复文件里已有的代码，也不要问用户「要继续吗」——App 会自动测试并推进。\n")
+            if (previousPassed) append("上一批已通过 App 自动静态检查+浏览器测试，可以继续本批；不要改动或重复上一批已有的变量/函数/元素。\n")
+            if (symbols.isNotEmpty()) append("文件已有顶层声明（禁止再声明同名 let/const/function）：").append(symbols.joinToString("、")).append("\n")
             if (index > 0) {
                 if (info != null) {
                     append("文件现状：共 ").append(info.lines).append(" 行，末尾内容是：\n```\n").append(info.tail).append("\n```\n")
                     append("以上只作衔接参考，不要重复写这些行；看不到可 read(path=\"").append(spec.target).append("\", offset=")
-                        .append((info.lines - 20).coerceAtLeast(1)).append(", limit=25)。\n")
+                        .append((info.lines - 20).coerceAtLeast(1)).append(", limit=25)；不同位置可连续 read，不要重复读同一段。\n")
                 } else {
                     append("目标文件目前不存在或为空：先 read/list 确认，再创建 ").append(spec.target).append("。\n")
                 }
@@ -193,7 +204,7 @@ internal object WebBuild {
                 append("注意：上一轮没有把本阶段代码写进 ").append(spec.target).append("（文件没有变化）。这次必须立刻调用 write/edit 把代码写进文件，不要再只输出文字说明或只写计划。\n")
             }
             if (index == n - 1) {
-                append("如果文件末尾缺少 </script>、</body> 或 </html>，先补齐再用 browser 打开检查；不要只说「已完成」。\n")
+                append("这是最后一批：只做整合修复，不要新增功能。检查重复 JS 声明/重复 id/不存在的函数/缺失闭合标签并修掉；App 会在本批结束后做最终浏览器测试，未通过会退回继续修复。\n")
             }
             append("现在只做本阶段，完成后用一句话简短说明即可。")
         }

@@ -442,47 +442,9 @@ object ReadTool : AgentTool {
             bytes = doc?.toByteArray(Charsets.UTF_8) ?: return ToolResult(false, "Error: binary file (${bytes.size} bytes), cannot show as text", "二进制文件")
         }
         val lines = String(bytes, Charsets.UTF_8).split("\n")
-        // 3.7.118: stop a small model from reading a whole 700-line file chunk by chunk
-        // (it burned 20+ rounds and overheated without fixing anything). Allow explicit full-file
-        // requests; otherwise cap per-file reads in one reply and point it at the error context.
-        // 3.7.123：达到 5 次后仍允许针对报错行的定向小范围读取（offset + limit<=40，最多到 12 次），
-        // 避免模型因为「读不到完整文件」而另起一个 *_fixed.html 整页重写。
-        val already = env.reads[rel] ?: 0
+        // 3.7.155：取消「连续读 3 段 / 总共 4 次」的硬拦截——425 行的文件报错分散在多处时根本不够用。
+        // 现在允许按不同位置连续读取，只拦「同一段内容已经读过还重复读」；成功 edit 后记录清空。
         val wantsWhole = Regex("读完|读全|全文|全部读|完整读|整篇|整本|从头到尾|全部检查|全面检查|完整检查|检查一下|检查项目|检查一遍|看看做到哪|做到哪了|现在做到哪|核对项目|盘点").containsMatchIn(env.userText)
-        val explicitOffset = Args.int(args, "offset", "start", "line", "from") != null
-        val rawLimit = Args.int(args, "limit", "lines", "count")
-        val targetedSmall = explicitOffset && rawLimit != null && rawLimit in 1..40
-        val smallAlready = env.smallReads[rel] ?: 0
-        val sinceEdit = env.readsSinceEdit[rel] ?: 0
-        // 3.7.147：用户确认收紧：同一文件最多 4 次读取；
-        // 3.7.154：小模型（Q3_K）每次只读约 30 行，连续 2 次就锁死会读不完一个结构区，放宽为连续 3 段、定向小读取最多 3 次；
-        // 达到上限的提示只给「停止」，还能继续时才给「需要后面的内容再 read」，不再同时出现两条互相矛盾的提示。
-        if (!wantsWhole && already >= 4) {
-            return ToolResult(
-                false,
-                "Error: 同一个文件本轮已经读取 $already 次（$rel，共 ${lines.size} 行），已达到上限 4 次，已禁止继续 read。" +
-                    "不要改用 browser 打开本地文件、下载 page_source、搜索 127.0.0.1 来绕过读取限制，也不要新建另一个 HTML 文件或整页重写。\n" +
-                    "现在立即停止读取：用已经读到的内容直接 edit(path=\"$rel\", old=\"原文\", new=\"修正代码\")，" +
-                    "或 edit(path=\"$rel\", line=目标行, new=\"要插入的代码\") 插入；如果用户只是问进度/还差多少，直接用计划和已有汇报回答，不要再读文件。",
-                "同一文件已读 $already 次，已达上限",
-            )
-        }
-        if (!wantsWhole && sinceEdit >= 3) {
-            return ToolResult(
-                false,
-                "Error: 已连续读取 $rel $sinceEdit 次且期间没有任何 edit，已禁止继续 read（最多连续读 3 段）。" +
-                    "现在立即停止读取：用已经读到的内容直接 edit 原文件，或直接回答用户；如果用户只是问进度/还差多少，直接用计划和已有汇报回答，不要再读文件，不要重复整页验证。",
-                "连续读 $sinceEdit 次未修改，已禁止继续读",
-            )
-        }
-        if (!wantsWhole && targetedSmall && smallAlready >= 3) {
-            return ToolResult(
-                false,
-                "Error: $rel 的定向小范围读取已使用 $smallAlready 次（上限 3 次），已禁止继续 read。" +
-                    "现在立即停止读取：用已经读到的内容直接 edit 原文件，或直接回答用户；如果用户只是问进度/还差多少，直接用计划和已有汇报回答，不要再读文件。",
-                "定向小读取已用 $smallAlready 次，已达上限",
-            )
-        }
         val offset = (Args.int(args, "offset", "start", "line", "from") ?: 1).coerceAtLeast(1)
         val limit = (Args.int(args, "limit", "lines", "count") ?: defaultLines(env)).coerceIn(1, 2000)
         val from = (offset - 1).coerceAtMost(lines.size)
@@ -494,42 +456,33 @@ object ReadTool : AgentTool {
             if (to > from && used + t > budget) break
             used += t; to++
         }
+        val rangeKey = "$from-$to"
+        if (!wantsWhole) {
+            val seen = env.readRanges.getOrPut(rel) { java.util.Collections.synchronizedSet(HashSet()) }
+            if (!seen.add(rangeKey)) {
+                return ToolResult(
+                    false,
+                    "Error: $rel 第 ${from + 1}-$to 行在本次 edit 后已经读过，不要重复读同一段。" +
+                        "直接使用已经读到的原文 edit，或换一个不同的 offset 查看另一处上下文；不要重复读取整页。",
+                    "重复读取同一段（第 ${from + 1}-$to 行）",
+                )
+            }
+        }
         val body = lines.subList(from, to).joinToString("\n")
         val partial = !(from == 0 && to == lines.size)
         val header = if (partial) "[lines ${from + 1}-$to of ${lines.size}]\n" else ""
         val times = env.reads.merge(rel, 1, Int::plus) ?: 1
-        val smallCount = if (targetedSmall) env.smallReads.merge(rel, 1, Int::plus) ?: 1 else (env.smallReads[rel] ?: 0)
-        val since = env.readsSinceEdit.merge(rel, 1, Int::plus) ?: 1
         val hasMore = to < lines.size
-        val canContinue = hasMore && since < 3 && !(targetedSmall && smallCount >= 3)
-        val footer = if (!hasMore || !canContinue) "" else "\n" + progressNote(rel, to, lines.size, times)
-        val stopFooter = when {
-            !hasMore -> ""
-            since >= 3 -> "\n【必须停止读取】你已连续读取该文件 $since 次且没有 edit，禁止再 read 本文件；现在立即用已读内容 edit，或直接回答用户（问进度/还差多少就直接按计划和已有汇报回答，不要再读文件）。"
-            targetedSmall && smallCount >= 3 -> "\n【必须停止读取】定向小读取已用 $smallCount 次，禁止再 read 本文件；现在立即用已读内容 edit，或直接回答用户（问进度/还差多少就直接按计划和已有汇报回答，不要再读文件）。"
-            else -> ""
-        }
+        val footer = if (hasMore) "\n" + progressNote(rel, to, lines.size, times) else ""
         val summary = if (partial) "第 ${from + 1}-$to 行 / 共 ${lines.size} 行" else "${lines.size} 行 · ${bytes.size} 字节"
-        return ToolResult(true, capTokens(header + body, env.outputTokens) + footer + stopFooter, summary)
+        return ToolResult(true, capTokens(header + body, env.outputTokens) + footer, summary)
     }
 }
 
-/**
- * 3.7.1 第二包（RJ 12-17 22:24：8k 窗口下一次只读到约 40 行，模型一路 offset 往下翻到步数上限）：
- * 没读完时告诉模型文件共几行、读到第几行；同一次回复里第二次起读同一个文件，提醒它用户没要求读完全文就停下作答、
- * 并告诉用户只读了一部分。纯函数（V3070102Test）。
- */
+/** 分段读取后续读提示：告诉模型文件总行数、已读到哪行，以及可继续按不同位置 read；不施压、不禁止。 */
 internal fun progressNote(rel: String, readTo: Int, total: Int, times: Int): String = buildString {
-    append("[文件共 ").append(total).append(" 行，已读到第 ").append(readTo).append(" 行。")
-    if (times >= 2) {
-        append("这次回复已经读了这个文件 ").append(times).append(" 段。用户没有要求读完全文就不要再往下翻，现在用已读到的内容回答；")
-        append("全文太长时请告诉用户只读了一部分（第 1–").append(readTo).append(" 行，共 ").append(total).append(" 行）。")
-        append("确实需要后面的内容再 read(path=\"").append(rel).append("\", offset=").append(readTo + 1).append(")。")
-    } else {
-        append("需要后面的内容：read(path=\"").append(rel).append("\", offset=").append(readTo + 1).append(")；")
-        append("只读了一部分就回答时，告诉用户只读了一部分。")
-    }
-    append("这行提示不是文件内容。]")
+    append("[文件共 ").append(total).append(" 行，已读到第 ").append(readTo).append(" 行；需要后面内容可继续 read(path=\"").append(rel)
+        .append("\", offset=").append(readTo + 1).append(", limit=30)，不会因为读了几段被禁止。这行提示不是文件内容。]")
 }
 
 /** write：新建 / 覆盖 / 追加（append=true）工作区文件；覆盖前备份，可撤销。config/ 只读。 */

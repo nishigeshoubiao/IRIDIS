@@ -256,9 +256,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         GenerationMonitor.begin(convId, conversation.value.title, stop = { stop() })
         GenerationService.start(getApplication())
     }
-    fun setSteps(list: List<AgentStep>) {
+    fun setSteps(list: List<AgentStep>, asBase: Boolean = false) {
         steps = list
-        val raw = if (stepBase.isEmpty()) list else stepBase + list
+        if (asBase) stepBase = list
+        val raw = if (asBase) list else if (stepBase.isEmpty()) list else stepBase + list
         // 3.7.140：累计显示后，同一个计划（plan/todo）被模型反复 set/done 时会叠出多张同名“计划·分批次开发”卡片。
         // 同名计划只保留最后一张（里面是它最新的勾选状态），其余普通工具步骤原样累计。
         val lastPlan = HashMap<String, Int>()
@@ -674,7 +675,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 3.7.1 第二包：完整清单放系统提示末尾（标明仅供参考），变化单独一段；不再挂在用户消息上
         val runBase = com.iris.localai.agent.core.WorkspaceNotes.apply(runBase0, wsNote)
         android.util.Log.i("IrisAgent", "base: ${if (runBase0 === base) "rebuilt" else "continued"} msgs=${runBase.size} prompt~${runBase.sumOf { com.iris.localai.util.TokenEstimator.message(it.content) }}tok")
-        fun buildLoop(goalModeOn: Boolean, fixTaskOn: Boolean, activeTools: List<AgentTool> = tools) = AgentLoop(
+        fun buildLoop(goalModeOn: Boolean, fixTaskOn: Boolean, activeTools: List<AgentTool> = tools, maxSteps: Int = Int.MAX_VALUE) = AgentLoop(
             model = model, tools = activeTools,
             permissionOf = { t -> c.agent.settings.current.permission(t) },
             env = c.agent.env(convId, setOfNotNull(conversation.value.messages.lastOrNull { it.role == Role.USER }?.id, reply.id),
@@ -684,7 +685,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 attachments = userAttachments, selectedSkills = selectedSkillNames, vision = browserVision, userText = userTextNow),
             // 3.7.133：普通模式 / 修复网页 / 持续模式都不再限制工具调用次数（原固定 8/10/24/60 步上限会
             // 让修复任务在还没改完时就被迫停下）；循环和无解由 AgentLoop 的重复调用/连续失败检测负责收尾。
-            callbacks = callbacks, maxSteps = Int.MAX_VALUE,
+            callbacks = callbacks, maxSteps = maxSteps,
             contextBudget = budget,
             answerOf = { ThinkParser.parse(it, expectThinking = prefix.isNotEmpty()).answer },
             // 可取消：停止生成时中断工具线程（浏览器等待、网络读取会立即抛出），不再空等到 sleep 结束。
@@ -920,65 +921,33 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 else c.agent.plans.clear(convId)
             }
         } else {
-            // 3.7.123：6 个阶段逐个跑；只有文件真的发生变化才把进度推进到下一阶段。
-            val n = webBuild.stages.size
-            val root = c.agent.sandbox.root
-            var lastOutcome: AgentOutcome? = null
-            var failedStage = -1
-            var failReason: String? = null
-            for (idx in 0 until n) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                val stage = webBuild.stages[idx]
-                c.agent.plans.put(convId, WebBuild.plan(webBuild, idx))
-                webStagePrefix = I18n.s(R.string.web_build_stage, "${idx + 1}", "$n", stage.title)
-                act(webStagePrefix!!.trim().trimEnd('·', ' '))
-                val before = WebBuild.fingerprint(root, webBuild.target)
-                var attempt = 0
-                var changed = false
-                while (attempt < 2) {
-                    val info = WebBuild.fileInfo(root, webBuild.target)
-                    val prompt = WebBuild.stagePrompt(webBuild, idx, info, retry = attempt > 0)
-                    val prev = lastOutcome
-                    val runInput = if (prev?.transcript?.isNotEmpty() == true) {
-                        prev.transcript + PromptMessage(PromptMessage.USER, prompt)
-                    } else {
-                        runBase + PromptMessage(PromptMessage.USER, prompt)
-                    }
-                    lastOutcome = loop.run(runInput)
-                    val after = WebBuild.fingerprint(root, webBuild.target)
-                    changed = if (idx == 0) after != null && !after.startsWith("0:") else after != null && after != before
-                    if (changed) break
-                    attempt++
-                    android.util.Log.w(GEN_TAG, "web build stage ${idx + 1}/$n no file change (attempt $attempt)")
-                }
-                if (!changed) {
-                    failedStage = idx
-                    failReason = "第 ${idx + 1}/$n 阶段「${stage.title}」没有把代码写进 ${webBuild.target}"
-                    break
-                }
-                android.util.Log.i(GEN_TAG, "web build stage ${idx + 1}/$n done: ${WebBuild.fileInfo(root, webBuild.target)?.lines ?: 0} lines")
-                c.agent.plans.put(convId, WebBuild.plan(webBuild, idx + 1))
-            }
+            // 3.7.155：网页任务分批写 → 每批写完 App 自动静态检查+browser 测试 → 通过才做下一批 → 最后整合复验。
+            val webVerifyEnv = if (tools.any { it.name == "browser" }) {
+                c.agent.env(
+                    convId, emptySet(),
+                    enabledTools = tools.filter { it.name == "browser" },
+                    outputTokens = 1800,
+                    vision = false,
+                    userText = userTextNow,
+                )
+            } else null
+            o = runWebBuildPipeline(
+                webBuild = webBuild,
+                root = c.agent.sandbox.root,
+                runBase = runBase,
+                verifyEnv = webVerifyEnv,
+                runStage = { input, cap -> buildLoop(false, false, tools, maxSteps = cap).run(input) },
+                onStageStart = { idx, total, title ->
+                    webStagePrefix = I18n.s(R.string.web_build_stage, "${idx + 1}", "$total", title)
+                    act(webStagePrefix!!.trim().trimEnd('·', ' '))
+                },
+                onPlan = { stage -> c.agent.plans.put(convId, WebBuild.plan(webBuild, stage)) },
+                onSteps = { list ->
+                    steps = list
+                    setSteps(list, asBase = true)
+                },
+            )
             webStagePrefix = null
-            if (failedStage >= 0) {
-                c.agent.plans.put(convId, WebBuild.plan(webBuild, failedStage))
-                val msg = "网页还没生成完成：停在第 ${failedStage + 1}/$n 阶段「${webBuild.stages[failedStage].title}」，$failReason。\n" +
-                    "已写入的部分保存在工作区 ${webBuild.target}；回复「继续」可以接着做。"
-                o = AgentOutcome(msg, lastOutcome?.steps ?: steps, AgentStop.ERROR, failReason)
-            } else {
-                WebBuild.ensureClosed(root, webBuild.target)
-                c.agent.plans.put(convId, WebBuild.plan(webBuild, n))
-                val info = WebBuild.fileInfo(root, webBuild.target)
-                val rawFinal = lastOutcome?.finalText?.trim().orEmpty()
-                val tail = if (rawFinal.isNotBlank() && !AgentOutput.looksLikeContinueAsk(rawFinal) && !AgentOutput.looksLikeHtmlOrSceneCode(rawFinal)) rawFinal.takeLast(600) else ""
-                val summary = buildString {
-                    if (tail.isNotBlank()) append(tail).append("\n\n")
-                    append("网页已按 ").append(n).append(" 个阶段完成并写入工作区：").append(webBuild.target)
-                    if (info != null) append("（").append(info.lines).append(" 行 / ").append(info.bytes).append(" 字节）")
-                    append("。")
-                }
-                o = AgentOutcome(summary, lastOutcome?.steps ?: steps, AgentStop.DONE, transcript = lastOutcome?.transcript ?: runBase)
-            }
         }
         outcome = o
         // only the final answer is spoken (no tool blocks, no reasoning). 2.1.9: most of it
@@ -1009,9 +978,13 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             else st
         }
         val err = failure ?: o?.error
-        // 3.7.153：不再给用户留一个完全空白的气泡；没报错却没正文时提示可以「继续」重试。
+        // 3.7.155：不再给用户留空白气泡：停止、失败、空回复都给出明确文字。
         val finalText = rawFinalText.ifBlank {
-            if (err == null && !cancelled) "这次没有生成有效回复，请回复「继续」或重试。" else rawFinalText
+            when {
+                cancelled -> "已停止生成；已完成的修改保留在工作区，回复「继续」可接着做。"
+                err != null -> "本轮执行失败：${err.take(160)}"
+                else -> "这次没有生成有效回复，请回复「继续」或重试。"
+            }
         }
         conversation.update { conv ->
             conv.copy(messages = conv.messages.map {

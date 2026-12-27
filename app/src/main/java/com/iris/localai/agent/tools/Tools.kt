@@ -146,10 +146,8 @@ class ToolEnv(
 ) {
     /** 3.7.1 第二包：这次任务里每个文件被 read 了几次（同一个 ToolEnv = 同一次回复），用来提示读到哪了。 */
     internal val reads: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
-    /** 3.7.147：其中「explicit offset + limit<=40」的定向小读取次数（每个文件最多 3 次，3.7.154 由 2 放宽）。 */
-    internal val smallReads: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
-    /** 3.7.147：距离上一次成功 edit 后连续 read 该文件的次数；达到 3 次就禁止继续 read（3.7.154 由 2 放宽）。 */
-    internal val readsSinceEdit: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
+    /** 3.7.155：记录本次 edit 后已经读过的行段（from-to）；只拦重复读同一段，不再按连续次数锁死。 */
+    internal val readRanges: MutableMap<String, MutableSet<String>> = java.util.concurrent.ConcurrentHashMap()
 }
 
 /** one stand-alone model call (no chat history), used by process_file. */
@@ -457,11 +455,9 @@ object EditFileTool : AgentTool {
             if (env.external?.write(rel, finalOut.toByteArray(Charsets.UTF_8)) != true)
                 return ToolResult(false, "Error: no write access to $rel" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
         }
-        // 3.7.152：成功修改后重置该文件的读取额度（新一轮读→改循环可重新读 4 次/定向 2 次），
-        // 否则长文件改几处后累计读满 4 次就被锁死，模型只能反复重试读取。
+        // 成功修改后重置该文件的已读记录：新一轮可以继续按不同位置定向读，只拦重复读同一段。
         env.reads.remove(rel)
-        env.smallReads.remove(rel)
-        env.readsSinceEdit.remove(rel)
+        env.readRanges.remove(rel)
         // 3.7.154：改完立刻做 HTML/SVG 静态检查，重复 id、游离 CSS 会让模型在下一步就修掉，不必等预览。
         val aWarn = WebAudit.toolWarning(rel, finalOut)
         return ToolResult(true, okText + aWarn, okSummary)
