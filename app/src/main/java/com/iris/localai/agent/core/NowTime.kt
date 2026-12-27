@@ -113,6 +113,46 @@ object FastReply {
         if (t.length > 80) return false
         return IDENTITY.containsMatchIn(t) || SIMPLE_CMP.containsMatchIn(t)
     }
+
+    private val PUNCT = Regex("[^\\p{L}]+")
+    private val ACK = Regex("^(?:好的|好|嗯|哦|ok|okay)+$")
+    private val CJK_GREETING = Regex("^(?:你好|您好|你好呀|你好啊|嗨|哈喽|在吗|在不在|在嘛|早上好|早安|上午好|中午好|下午好|晚上好|晚安|谢谢|多谢|感谢你|谢谢你)+$")
+    private val EN_GREETING = Regex("^(?:hello|hi|hey|hiya|goodmorning|goodafternoon|goodevening|thanks|thankyou|thanksalot)+$")
+
+    /**
+     * 3.7.153：纯问候/寒暄直接本地秒回，不加载智能体系统提示、工具定义和工作区，
+     * 也不调用模型。之前「你好」也要带上约 9.5k token 的智能体提示走一次模型，
+     * 既慢（10~40 秒）上下文又一下涨到 10k；这里只处理整句就是寒暄的情况，
+     * 「你好，帮我做…」这类带任务的句子不会命中。
+     */
+    fun greetingReply(text: String): String? {
+        val raw = text.trim()
+        if (raw.isEmpty() || raw.length > 32) return null
+        val t = PUNCT.replace(raw, "").lowercase()
+        if (t.isEmpty()) return null
+        if (ACK.containsMatchIn(t)) return "好的，有需要随时告诉我。"
+        val zh = CJK_GREETING.containsMatchIn(t)
+        if (zh) {
+            return when {
+                t.contains("谢谢") || t.contains("多谢") || t.contains("感谢") -> "不客气，还有什么需要帮忙的吗？"
+                t.contains("在吗") || t.contains("在不在") || t.contains("在嘛") -> "在的，有什么可以帮你的吗？"
+                t.contains("晚安") -> "晚安，好好休息。"
+                t.contains("早安") || t.contains("早上好") || t.contains("上午好") -> "早安！今天有什么需要帮忙的吗？"
+                t.contains("晚上好") -> "晚上好！有什么我可以帮你的吗？"
+                else -> "你好！有什么我可以帮你的吗？"
+            }
+        }
+        if (EN_GREETING.containsMatchIn(t)) {
+            return when {
+                t.contains("thank") -> "You're welcome! Anything else I can help with?"
+                t.startsWith("goodmorning") -> "Good morning! How can I help you today?"
+                t.startsWith("goodafternoon") -> "Good afternoon! How can I help you today?"
+                t.startsWith("goodevening") -> "Good evening! How can I help you today?"
+                else -> "Hello! How can I help you today?"
+            }
+        }
+        return null
+    }
 }
 /**
  * 3.7.104: `/goal` 长期任务模式。

@@ -103,6 +103,28 @@ object AgentOutput {
         return sb.toString()
     }
 
+    /**
+     * 3.7.153：清理小模型写进代码文件里的 Markdown 围栏和「批次 N 已完成」汇报尾巴。
+     * 实际样本（Qwen4 Q3_K）：pelican_bicycle.html 的 write content 末尾是
+     * `</html>\n```\n\n来自 **批次1**：已创建 ...`，页面直接把这段字显示在画面里。
+     * 对网页/代码文件：去掉开头 ```lang 围栏；HTML 截断到最后一个 </html>；其余代码在单独一行的
+     * 闭合 ``` 处截断，丢掉后面的正文汇报。只处理代码扩展名，普通文本文件原样返回。
+     */
+    fun cleanCodeContent(path: String, content: String): String {
+        val ext = path.trim().trim('"', '\'', '`').substringAfterLast('.', "").lowercase()
+        if (ext !in setOf("html", "htm", "xhtml", "svg", "js", "mjs", "cjs", "css", "json", "ts", "tsx", "jsx")) return content
+        var s = content.trimStart('\uFEFF')
+        val open = Regex("^\\s*```[^\\n]*\\n").find(s)
+        if (open != null) s = s.substring(open.range.last + 1)
+        if (ext == "html" || ext == "htm" || ext == "xhtml") {
+            val end = s.lastIndexOf("</html>", ignoreCase = true)
+            if (end >= 0) return s.substring(0, end + "</html>".length).trimEnd() + "\n"
+        }
+        val close = Regex("(?m)^[ \\t]*```[A-Za-z0-9_+\\-]*[ \\t]*\\r?$").find(s)
+        if (close != null && close.range.first > 0) s = s.substring(0, close.range.first)
+        return s.trimEnd() + "\n"
+    }
+
     private val CONTINUE_QUESTION = Regex(
         "(要继续(推进|做|写|生成|完善|修复|修改|删|整理|改)?吗|是否继续|需要我继续|要我继续|可以继续(推进|做|写|完善|修复)?吗|" +
             "告诉我(是否)?继续|回复[「“\"']?继续|确认后(我)?(继续|开始)|要不要我继续)"

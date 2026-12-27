@@ -276,11 +276,18 @@ object WriteFileTool : AgentTool {
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
         val path = requirePath(args)
-        val rawContent = Args.str(args, "content", "text", "data") ?: throw IllegalArgumentException("缺少参数 content")
-        // 3.7.123：小模型把换行写成字面 \n（整篇单行）时还原成真实换行，避免 HTML/JS 写成一整行坏代码。
-        val content = AgentOutput.repairEscapedText(rawContent)
-        if (content.length > MAX_WRITE_CHARS) return ToolResult(false, "Error: content too long", "内容过长")
+        // 3.7.153：先拦截「对已有网页文件整页 write」再检查 content。否则模型只发出 write(path) 时
+        // 只回「缺少参数 content」，模型会误以为 write 工具坏了/文件不存在，甚至让用户手动创建文件。
+        // 已有 HTML/JS/CSS 本来就不允许整页覆盖，这里直接告诉它改用 edit 修改原文件。
         webOverwriteGuard(path, args, env)?.let { return it }
+        val rawContent = Args.str(args, "content", "text", "data") ?: throw IllegalArgumentException(
+            "缺少参数 content：要修改已有文件请用 edit(path, old, new) 或 edit(path, line=行号, new=代码)；" +
+                "只有新建文件才用 write(path, content)，且 content 必须和 path 写在同一个工具调用里"
+        )
+        // 3.7.123：小模型把换行写成字面 \n（整篇单行）时还原成真实换行，避免 HTML/JS 写成一整行坏代码。
+        // 3.7.153：去掉模型夹带的 Markdown 围栏和尾随的「来自批次 N」汇报文字（否则页面会显示这些字）。
+        val content = AgentOutput.cleanCodeContent(path, AgentOutput.repairEscapedText(rawContent))
+        if (content.length > MAX_WRITE_CHARS) return ToolResult(false, "Error: content too long", "内容过长")
         val f = env.sandbox.resolve(path)
         if (f == env.sandbox.root || f.isDirectory) return ToolResult(false, "Error: $path is a directory", "是文件夹")
         // 3.3.4：覆盖前的撤销备份会整份复制原文件，超大文件会撑满存储，直接拒绝
@@ -398,7 +405,7 @@ object EditFileTool : AgentTool {
             if (line != null) "缺少要插入的代码参数 new（收到参数：$got）。line=$line 只是插入位置，必须在同一次 edit 调用里同时给 new=\"要插入的代码\"；正确写法：{\"path\":\"$path\",\"line\":$line,\"new\":\"const greenLightGeo = new THREE.SphereGeometry(0.2, 16, 16);\"}。不要把代码写在正文或工具调用之后（工具调用之后的内容会被丢弃）。"
             else "缺少参数 new（收到参数：$got）。正确写法：{\"path\":\"$path\",\"old\":\"原样复制的旧代码\",\"new\":\"修正后的新代码\"}；或在第 N 行前插入：{\"path\":\"$path\",\"line\":N,\"new\":\"要插入的代码\"}；或按行号删除/替换：{\"path\":\"$path\",\"fromLine\":A,\"toLine\":B,\"new\":\"\"}"
         )
-        val new = AgentOutput.repairEscapedText(newRaw.orEmpty())
+        val new = AgentOutput.cleanCodeContent(path, AgentOutput.repairEscapedText(newRaw.orEmpty()))
         val all = Args.bool(args, "all", "replace_all") ?: false
         if (!isRange && old.isNullOrEmpty() && line == null) throw IllegalArgumentException(
             "缺少参数 old（收到参数：$got）。edit 需要 old + new 替换报错的那几行；或在第 N 行前插入时给 line=N + new；或按行号删除/替换一段：fromLine=A + toLine=B + new=\"\"。" +
@@ -435,14 +442,16 @@ object EditFileTool : AgentTool {
                 "OK: edited $rel (${r.replacements} replacement${if (r.replacements > 1) "s" else ""}${if (r.fuzzy) ", whitespace-insensitive match" else ""})",
                 "已修改 $rel · ${r.replacements} 处")
         }
+        // 3.7.153：顺手清掉已有网页/代码文件末尾混入的围栏和汇报正文（修旧文件也能恢复）。
+        val finalOut = AgentOutput.cleanCodeContent(rel, out)
         if (direct) {
             env.undo.snapshot(env.sandbox, f, "修改", env.clock())
-            try { f.writeText(out, Charsets.UTF_8) } catch (e: java.io.IOException) {
+            try { f.writeText(finalOut, Charsets.UTF_8) } catch (e: java.io.IOException) {
                 return ToolResult(false, "Error: cannot write $rel: ${e.message}", "无写入权限")
             }
         } else {
             env.undo.snapshotBytes(env.sandbox, f, extBytes, "修改", env.clock())
-            if (env.external?.write(rel, out.toByteArray(Charsets.UTF_8)) != true)
+            if (env.external?.write(rel, finalOut.toByteArray(Charsets.UTF_8)) != true)
                 return ToolResult(false, "Error: no write access to $rel" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
         }
         // 3.7.152：成功修改后重置该文件的读取额度（新一轮读→改循环可重新读 4 次/定向 2 次），

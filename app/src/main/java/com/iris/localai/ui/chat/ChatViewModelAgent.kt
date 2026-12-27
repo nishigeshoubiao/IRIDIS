@@ -12,7 +12,9 @@ import com.iris.localai.agent.core.AgentOutput
 import com.iris.localai.agent.core.AgentPrompt
 import com.iris.localai.agent.core.AgentStep
 import com.iris.localai.agent.core.AgentStop
+import com.iris.localai.agent.core.FastReply
 import com.iris.localai.agent.core.GenuiNative
+import com.iris.localai.agent.core.GoalIntent
 import com.iris.localai.agent.core.Args
 import com.iris.localai.agent.core.BatchPlanner
 import com.iris.localai.agent.core.ModelTurn
@@ -99,17 +101,18 @@ import com.iris.localai.ui.chat.ChatViewModel.AgentTranscript
 // 到工具执行时才被 webOverwriteGuard 拒绝，白算一遍（用户看到「写失败」前已经浪费几分钟）。
 // 在生成到 write 调用的 path 参数时就能判断目标是否是已存在的 .html/.js/.css：是则立刻取消本次生成，
 // 合成一个空的 write 调用交给 webOverwriteGuard 返回「改用 edit」的提示，模型下一轮直接 edit 原文件。
-private val EARLY_WRITE_CALL = Regex("(?s)(?:\"(?:tool|name|tool_name)\"\\s*:\\s*\"(?:write|write_file)\"|\\bwrite(?:_file)?\\s*\\()")
+private val EARLY_WRITE_CALL = Regex("(?s)(?:\"(?:tool|name|tool_name)\"\\s*:\\s*\"(?:write|write_file)\"|\\bwrite(?:_file)?\\s*\\(|<function\\s*=\\s*\"?write(?:_file)?\"?\\s*>)")
 private val EARLY_JSON_PATH = Regex("\"path\"\\s*:\\s*\"([^\"]{1,240})\"")
 private val EARLY_PY_PATH = Regex("[,({\\s]\\s*(?:path|file|file_path|filename)\\s*=\\s*[\"']([^\"']{1,240})[\"']")
+private val EARLY_XML_PATH = Regex("(?is)<parameter\\s*(?:=\\s*|name\\s*=\\s*)[\"']?(?:path|file|file_path|filename)[\"']?\\s*>(.*?)<\\s*/\\s*parameter\\s*>")
 private val EARLY_APPEND = Regex("\"(?:append|mode)\"\\s*:\\s*(?:true|\"append\")|\\bappend\\s*=\\s*(?:true|True)")
 
 private fun earlyBlockedWebWrite(raw: String, root: java.io.File): String? {
     val m = EARLY_WRITE_CALL.find(raw) ?: return null
     val from = m.range.first
-    val seg = raw.substring(from, minOf(raw.length, from + 420))
+    val seg = raw.substring(from, minOf(raw.length, from + 900))
     if (EARLY_APPEND.containsMatchIn(seg)) return null
-    val path = EARLY_JSON_PATH.find(seg)?.groupValues?.get(1) ?: EARLY_PY_PATH.find(seg)?.groupValues?.get(1) ?: return null
+    val path = EARLY_JSON_PATH.find(seg)?.groupValues?.get(1) ?: EARLY_PY_PATH.find(seg)?.groupValues?.get(1) ?: EARLY_XML_PATH.find(seg)?.groupValues?.get(1) ?: return null
     val clean = path.trim().trim('"', '\'', '`').removePrefix("./").removePrefix("/")
     if (clean.isEmpty() || clean.contains("..")) return null
     val ext = clean.substringAfterLast('.', "").lowercase()
@@ -190,6 +193,44 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     val sampling = c.engine.samplingFor(disableThinking).copy(maxNewTokens = maxNew, contextShift = false)
     streamingId.value = reply.id
     val timer = ReplyTimer().also { liveTimer = it }
+    // 3.7.153：纯问候/寒暄本地秒回——不组装智能体系统提示、工具定义和工作区，也不调用模型。
+    // 之前「你好」也会带上约 9.5k token 的智能体提示走一次模型，既慢又把上下文直接顶到 10k。
+    // 只处理整句就是寒暄的情况；带附件、技能/工具引用、角色卡、持续模式或「你好，帮我…」都不走这里。
+    val fastGreeting = if (voiceOut == null && only == null && !ag.continuousMode && lastUserFast != null &&
+        lastUserFast.attachments.isEmpty() && lastUserFast.refs.isEmpty() &&
+        conversation.value.characterId == null && !GoalIntent.isGoal(lastUserFast.content) && !GoalIntent.isContinuousCommand(lastUserFast.content))
+        FastReply.greetingReply(lastUserFast.content) else null
+    if (fastGreeting != null) {
+        val convIdFast = conversation.value.id
+        val userFastText = lastUserFast!!.content.trim()
+        timer.onText(fastGreeting)
+        timer.finish()
+        // 没有发请求，不产生提示词占用；只把这轮两条短消息的估算记进上下文条，避免残留上一轮的 10k。
+        measured.update { it + (convIdFast to (TokenEstimator.estimate(userFastText) + TokenEstimator.estimate(fastGreeting))) }
+        agentTranscript = null
+        conversation.update { conv ->
+            conv.copy(
+                messages = conv.messages.map {
+                    if (it.id == reply.id) it.copy(
+                        content = fastGreeting,
+                        agentSteps = emptyList(),
+                        stats = null,
+                        outputChars = timer.chars,
+                        outputMs = 0L,
+                        totalMs = 0L,
+                        interrupted = false,
+                        error = null,
+                    ) else it
+                },
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+        _stream.value = null
+        if (streamingId.value == reply.id) streamingId.value = null
+        _replyFinished.tryEmit(true)
+        persist()
+        return
+    }
     var steps: List<AgentStep> = emptyList()
     /** 3.7.139：分批执行时前面批次已经展示过的步骤；回调里用 stepBase + steps 累计显示，避免新批次把旧卡片整块抽掉导致聊天列表上下猛跳。 */
     var stepBase: List<AgentStep> = emptyList()
@@ -346,7 +387,12 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 }
             }
         }
-        override fun onText(text: String) { _stream.value = StreamingText(reply.id, agentTextPrefix + text) }
+        override fun onText(text: String) {
+            // 3.7.153：智能体运行中可能连续多轮生成、调用工具、重试，过程文字不再直接写进回复气泡。
+            // 以前每轮/每次重试都把气泡里的文字整段覆盖（看起来像「回答没写完就重新思考重新回复」）。
+            // 现在气泡保持占位，状态胶囊继续显示阶段/工具进度，最终结果由 outcome 一次性落成。
+            if (_stream.value != null) _stream.value = null
+        }
         override fun onAlwaysAllowCall(tool: AgentTool, call: ToolCall) {
             // 总是允许 on an MCP tool trusts its whole server.
             if (tool is McpTool) c.agent.mcp.allowAlways(tool.server.id) else onAlwaysAllow(tool)
@@ -627,12 +673,12 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 3.7.1 第二包：完整清单放系统提示末尾（标明仅供参考），变化单独一段；不再挂在用户消息上
         val runBase = com.iris.localai.agent.core.WorkspaceNotes.apply(runBase0, wsNote)
         android.util.Log.i("IrisAgent", "base: ${if (runBase0 === base) "rebuilt" else "continued"} msgs=${runBase.size} prompt~${runBase.sumOf { com.iris.localai.util.TokenEstimator.message(it.content) }}tok")
-        fun buildLoop(goalModeOn: Boolean, fixTaskOn: Boolean) = AgentLoop(
-            model = model, tools = tools,
+        fun buildLoop(goalModeOn: Boolean, fixTaskOn: Boolean, activeTools: List<AgentTool> = tools) = AgentLoop(
+            model = model, tools = activeTools,
             permissionOf = { t -> c.agent.settings.current.permission(t) },
             env = c.agent.env(convId, setOfNotNull(conversation.value.messages.lastOrNull { it.role == Role.USER }?.id, reply.id),
                 // 3.7.98 性能：本地 MobiInfer 的每次工具结果都会重新 prefill，快照预算收紧到 1400 tokens（约少 30% 预填充）。
-            llm = chunkLlm, chunkTokens = chunkIn, enabledTools = tools,
+            llm = chunkLlm, chunkTokens = chunkIn, enabledTools = activeTools,
             outputTokens = if (mobiAgent) minOf(AgentOutput.toolTokens(ctxTokens), 1400) else AgentOutput.toolTokens(ctxTokens),
                 attachments = userAttachments, selectedSkills = selectedSkillNames, vision = browserVision, userText = userTextNow),
             // 3.7.133：普通模式 / 修复网页 / 持续模式都不再限制工具调用次数（原固定 8/10/24/60 步上限会
@@ -730,8 +776,18 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             // 3.7.142：把工作区已有网页文件写进每批提示，提前禁止 write 整页覆盖，避免模型写出 4000+ 字才被拒绝白算。
             // 3.7.146：附上 HTML/JS 关键行号索引，模型可直接 edit 指定行，不再为找位置把 500 行文件分段读满 5 次被拒后绕浏览器。
             val existingOutline = webOutline(c)
+            // 3.7.153：只有「计划里点名的目标 HTML 已经存在」才从本批工具里移除 write；工作区里有别的
+            // 旧 HTML（index.html 等）不能移除 write，否则新建 pelican_bicycle.html 时模型根本建不了文件。
+            val plannedTarget = Regex("(?i)([A-Za-z0-9_\\-./\\u4e00-\\u9fa5]+\\.html?)")
+                .find(batchTask + "\n" + planSteps.joinToString("\n"))?.value?.trim('"', '\'', '`')?.substringAfterLast('/')
+            val plannedTargetExists = plannedTarget != null && java.io.File(c.agent.sandbox.root, plannedTarget).isFile
             val existingWebNote = if (existingWebFiles.isEmpty()) "" else
-                "\n\n<existing_files>\n工作区已有文件：${existingWebFiles.joinToString("、")}。这些文件已存在：只能用 read/edit 修改，禁止调用 write 重写或整页覆盖它们（write 会被拒绝，还会白生成几千字）；缺 import/缺一行用 edit(path=\"文件名\", line=1, new=\"要插入的代码\") 插入，不要重建整个文件，也不要新建变体。只有工作区里不存在的新文件才用 write。" +
+                "\n\n<existing_files>\n工作区已有文件：${existingWebFiles.joinToString("、")}。" +
+                    (if (plannedTargetExists)
+                        "目标文件 $plannedTarget 已经存在，本批工具列表已移除 write：只能用 read/edit 修改它；"
+                    else
+                        "如果目标文件已经存在，只能用 read/edit 修改，禁止调用 write 重写或整页覆盖它；只有确实是新建尚不存在的文件才用 write；") +
+                    "缺 import/缺一行用 edit(path=\"文件名\", line=1, new=\"要插入的代码\") 插入，不要重建整个文件，也不要新建变体。不得声称「工作区没有现成文件」，更不得要求用户手动创建空文件、手动粘贴代码或重新启用 write——所有修改必须由你直接用 edit 完成。写入的 content/new 只放纯代码，不要带 ``` 围栏，也不要把「批次N完成」的汇报写进文件内容。" +
                     (if (existingOutline.isNotBlank()) "\n\n<file_outline>\n$existingOutline\n</file_outline>\n需要改哪里就 read(offset=目标行-5, limit<=30) 看附近并 edit；不要整份分段读完。" else "") +
                     "\n</existing_files>"
             val allSteps = ArrayList<AgentStep>()
@@ -756,7 +812,11 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     stepBase = allSteps.toList()
                     agentTextPrefix = if (reports.isEmpty()) "" else reports.joinToString("\n\n") + "\n\n"
                     val prompt = BatchPlanner.batchPrompt(batchTask, planSteps, batchIdx, prevReport, if (attempt > 0) batchError else null) + existingWebNote
-                    val bout = buildLoop(false, false).run(runBase + PromptMessage(PromptMessage.USER, prompt))
+                    // 3.7.153：计划里点名的目标网页已存在时，本批直接移除 write/write_file。
+                    // 只靠提示词禁止，模型仍会反复调用 write(path) 且漏写 content，撞上「缺少参数」后被停用，
+                    // 接着谎称 write 不可用/文件不存在并让用户手动建文件；移除后只能用 read/edit 改原文件。
+                    val batchTools = if (plannedTargetExists) tools.filterNot { it.name == "write" || it.name == "write_file" } else tools
+                    val bout = buildLoop(false, false, batchTools).run(runBase + PromptMessage(PromptMessage.USER, prompt))
                     lastOutcome = bout
                     // 3.7.146：去掉模型复述的批次提示词，再累计展示。
                     val cleanedSteps = bout.steps.map { if (it.lead.isBlank()) it else it.copy(lead = BatchPlanner.stripEcho(it.lead)) }
@@ -909,7 +969,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         timer.finish()
         val o = outcome
         // 生图结果只在工具卡片里显示一次（不再追加到回复正文，避免同一张图出现两次）。
-        val finalText = (o?.finalText ?: (_stream.value?.text ?: "")).let { if (disableThinking) com.iris.localai.engine.ThinkSwitch.hideThinking(it) else it }
+        val rawFinalText = (o?.finalText ?: (_stream.value?.text ?: "")).let { if (disableThinking) com.iris.localai.engine.ThinkSwitch.hideThinking(it) else it }
             .let { com.iris.localai.agent.core.GoalIntent.stripDone(it) }.trim()
         val finalSteps = steps.map { st ->
             if (st.status == StepStatus.RUNNING || st.status == StepStatus.ASKING)
@@ -917,6 +977,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             else st
         }
         val err = failure ?: o?.error
+        // 3.7.153：不再给用户留一个完全空白的气泡；没报错却没正文时提示可以「继续」重试。
+        val finalText = rawFinalText.ifBlank {
+            if (err == null && !cancelled) "这次没有生成有效回复，请回复「继续」或重试。" else rawFinalText
+        }
         conversation.update { conv ->
             conv.copy(messages = conv.messages.map {
                 if (it.id != reply.id) it

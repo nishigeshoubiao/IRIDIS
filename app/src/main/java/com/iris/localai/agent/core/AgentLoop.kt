@@ -948,19 +948,28 @@ class AgentLoop(
                         val browserSoft = call.name == "browser" && !hardFail
                         // 3.7.121: edit 缺参数/old 没匹配上是可恢复问题，不能两次就停用 edit 把模型逼去 write 整页覆盖。
                         val editSoft = call.name == "edit" && !hardFail
-                        val limit = when { browserSoft -> 30; editSoft -> 5; else -> 2 }
+                        // 3.7.153：write 缺 content/参数写错也是可恢复问题，不能两次就永久停用并让模型告诉用户
+                        // 「write 工具不可用，请手动创建文件」。多给几次并明确引导改用 edit 修改已有文件。
+                        val writeSoft = (call.name == "write" || call.name == "write_file") && !hardFail
+                        val limit = when { browserSoft -> 30; editSoft -> 5; writeSoft -> 4; else -> 2 }
                         if (hardFail || n >= limit) {
                             disabledTools += call.name
-                            val note = if (call.name == "browser")
-                                "\n\n【系统提示】工具 browser 本轮已失败 $n 次，已停用（可能是页面没加载好、或元素不在当前画面）。请如实告诉用户哪一步没成功、卡在哪里；严禁编造「已完成 / 已点赞 / 已评论 / 模拟操作结果」。"
-                            else
-                                "\n\n【系统提示】工具 ${call.name} 本轮已失败/不可用（第 $n 次），现已临时停用；不要再次调用它，请改用其他可用工具或直接回答。"
+                            val note = when {
+                                call.name == "browser" ->
+                                    "\n\n【系统提示】工具 browser 本轮已失败 $n 次，已停用（可能是页面没加载好、或元素不在当前画面）。请如实告诉用户哪一步没成功、卡在哪里；严禁编造「已完成 / 已点赞 / 已评论 / 模拟操作结果」。"
+                                writeSoft ->
+                                    "\n\n【系统提示】工具 ${call.name} 本轮因连续参数失败已临时停用；这只是本轮的临时限制，不是 App 没有写入/创建文件的能力，也不代表工作区文件不存在。工作区已有文件时请改用 edit(path=原文件名, old=…, new=…) 或 edit(path=原文件名, line=行号, new=…) 继续修改；绝不能要求用户手动创建或修改文件。"
+                                else ->
+                                    "\n\n【系统提示】工具 ${call.name} 本轮已失败/不可用（第 $n 次），现已临时停用；不要再次调用它，请改用其他可用工具或直接回答。"
+                            }
                             result = result.copy(output = result.output + note)
                             android.util.Log.w(AGENT_TAG, "tool disabled for this run: ${call.name} (fail #$n, hard=$hardFail)")
                         } else if (browserSoft) {
                             result = result.copy(output = result.output + "\n（提示：这次只是没成功，不算失败，可以继续多试几次：先 browser(action=read) 看最新元素编号，或看截图用 x,y 坐标点击；页面加载慢就稍等再试。没成功前不要对用户说已完成。若截图/页面显示需要登录，才告诉用户扫码登录。）")
                         } else if (editSoft) {
                             result = result.copy(output = result.output + "\n（提示：这是 edit 的参数或原文匹配问题，不是文件不能用；按上面的正确写法修正参数后继续用 edit 只改报错的那几行，不要改用 write 整页覆盖已有 HTML/JS/CSS 文件。）")
+                        } else if (writeSoft) {
+                            result = result.copy(output = result.output + "\n（提示：这次 write 失败只是参数/写法问题，不是 App 没有写入能力，也不代表文件不存在。要修改已有 HTML/JS/CSS 请改用 edit(path=原文件名, old=…, new=…) 或 edit(path=原文件名, line=行号, new=要插入的代码)；不要把临时失败说成 write 不可用，更不要要求用户手动创建或修改文件。）")
                         }
                     }
                     // 3.7.52: 明确的登录/扫码页面——本次运行不再让模型碰浏览器，迫使它停下请用户扫码。
