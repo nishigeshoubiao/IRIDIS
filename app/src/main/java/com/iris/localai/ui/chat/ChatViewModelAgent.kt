@@ -412,9 +412,11 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         }
         // 3.7.59：问「你能干嘛 / 有什么功能」时直接用文字介绍，本轮禁用全部工具（避免乱调 image_search 回「请上传图片」）。
         val capabilityQuestion = com.iris.localai.agent.core.PromptIntent.isCapabilityQuestion(userTextNow)
-        val progressQuestion = BatchPlanner.isProgressQuestion(userTextNow)
+        val auditNow = BatchPlanner.isAuditRequest(userTextNow)
+        val progressQuestion = BatchPlanner.isProgressQuestion(userTextNow) && !auditNow
         val toolsForCapability = tools
         if (capabilityQuestion || progressQuestion) tools = emptyList()
+        else if (auditNow) tools = tools.filter { it.name in setOf("list", "list_dir", "read", "read_file", "search_files", "search_local", "recall", "browser", "read_image", "process_file") }
         // 3.7.59：用户已经发了网址/链接时，直接用 browser 打开这个网址（不再先拿去 web_search）。
         val directUrl = directUrlFor(conversation.value.messages, userTextNow)
         if (directUrl != null && !explicitSearchWanted(userTextNow)) {
@@ -462,16 +464,16 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 !BatchPlanner.isProgressAnswer(ThinkParser.parse(m.content, expectThinking = false).answer)
         }?.let { ThinkParser.parse(it.content, expectThinking = false).answer.trim() }?.takeLast(1000).orEmpty()
         // 3.7.147：用户只问「还差多少/进度/做完了吗」时，直接用已有计划和上一轮汇报回答，不调用任何工具、不读整份 HTML。
-        val progressQuestionNow = BatchPlanner.isProgressQuestion(userTextNow)
+        val progressQuestionNow = BatchPlanner.isProgressQuestion(userTextNow) && !BatchPlanner.isAuditRequest(userTextNow)
         val progressOutcomeNow: AgentOutcome? = if (progressQuestionNow)
             buildProgressOutcome(c, convId, userTextNow, lastAssistantReportNow) else null
         // 3.7.135：内置技能「分批次开发」→ 网页/3D 任务强制新建干净目标文件并走分阶段进度条；
         // 3.7.136：持续模式自动启用同一套任务拆解/分批执行，像 GPT 持续执行那样先分析再分批推进。
         val explicitBatchSkill = WebBuild.isBatchSkillSelected(selectedSkillNames)
         val taskForComplexity = if (BatchPlanner.isResumeCommand(userTextNow) && recoveredTaskNow.isNotBlank()) recoveredTaskNow else userTextNow
-        val autoBatchByContinuous = continuousMode && !capabilityQuestion && tools.isNotEmpty() &&
+        val autoBatchByContinuous = continuousMode && !capabilityQuestion && !auditNow && tools.isNotEmpty() &&
             !imgRequestNow && !videoRequestNow && !imageOriginFirst && !imageTextOnly && BatchPlanner.isComplex(taskForComplexity)
-        val batchWanted = !progressQuestion && (explicitBatchSkill || autoBatchByContinuous)
+        val batchWanted = !progressQuestion && !auditNow && (explicitBatchSkill || autoBatchByContinuous)
         // 用户用 @ 指定技能时把技能正文直接放进本轮提示（小模型调 skill 工具常漏参数；这样即使不调用也能照做）。
         val selectedSkillBodies = if (selectedSkillNames.isEmpty()) emptyList() else withContext(Dispatchers.IO) {
             selectedSkillNames.map { n ->
@@ -506,7 +508,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频（例如「生成一段 3 秒的…视频」），不是让你写提示词/关键词，也绝不能回答「我无法生成视频」。第一步必须直接调用 generate_video(prompt=\"完整的视频画面描述（主体+动作+场景+镜头+光线风格）\", duration=3) 真正生成 MP4；用户说几秒就填 duration=几秒（默认 3）。App 会自动短暂卸载聊天模型、用本机 AI 视频模型生成并保存到工作区 videos/，完成后切回聊天模型。\n</must_generate_video>" else if (videoRequestNow)
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频，但当前没有可用的本机视频模型（或未启用 generate_video 工具）。请如实告诉用户：请先到侧栏「AI 视频」下载 MiniMax H3（带声音）或 Wan 2.2 Turbo 5B，下载完成后在聊天里直接说「生成…视频」即可生成；不要回答「我无法生成视频」，也不要只给关键词。\n</must_generate_video>" else ""
         // 3.7.123：新建网页/HTML 任务 → App 固定拆成 6 个阶段并显示总进度；模型只负责每阶段写文件。
-        val webBuild = if (goalMode || tools.isEmpty()) null else WebBuild.detect(userTextNow, c.agent.sandbox.root, tools.map { it.name }.toSet(), forceNew = explicitBatchSkill)
+        val webBuild = if (goalMode || auditNow || tools.isEmpty()) null else WebBuild.detect(userTextNow, c.agent.sandbox.root, tools.map { it.name }.toSet(), forceNew = explicitBatchSkill)
         // 3.7.127：修复已有 HTML → 4 阶段进度条（定位报错 / 修改原文件 / 验证页面 / 收尾）。
         // 短回复「继续 / 修复吧 / 接着修」继承上文最近提到的已有 html，避免只说「继续」时看不到进度条。
         val fixRootNow = c.agent.sandbox.root
@@ -526,7 +528,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 if (prevHtml != null) prevHtml.content + "\n" + userTextNow else userTextNow
             }
         }
-        val fixBuild = if (goalMode || webBuild != null || tools.isEmpty()) null else WebBuild.detectFix(fixInput, fixRootNow, tools.map { it.name }.toSet())
+        val fixBuild = if (goalMode || auditNow || webBuild != null || tools.isEmpty()) null else WebBuild.detectFix(fixInput, fixRootNow, tools.map { it.name }.toSet())
         // 3.7.136：非网页/非修复任务在开启持续模式或「分批次开发」技能时，由 App 先分析拆批，再逐批执行并更新进度条。
         // 3.7.140：/goal（goalMode）的复杂任务也走 BatchRunner。以前 goalMode 让它跳过 BatchRunner，退回模型自己调
         // plan 拆 7~8 批，模型反复 plan(set) 把进度重置回 0/8，还在累计步骤里叠出一串同名“计划·分批次开发”卡片。
@@ -539,7 +541,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 持续模式：要求模型不要在取得成果前停下写总结；web 6 阶段制作 / 分批执行由 App 自己推进，不叠加 [GOAL_DONE] 约束。
         // 3.7.139：明确生图/生视频是单次工具任务，完成后直接收尾，不走 [GOAL_DONE] 续轮（否则小模型会在出图后再来几轮“好的，我将…”并重复生图）。
         val directMediaTask = imgRequestNow || videoRequestNow
-        val goalBlock = if (continuousMode && webBuild == null && !useBatchRunner && !directMediaTask && !progressQuestion)
+        val goalBlock = if (continuousMode && webBuild == null && !useBatchRunner && !directMediaTask && !progressQuestion && !auditNow)
             "\n\n<goal_mode>\n你正在执行持续模式/长期任务：可以并且必须执行多轮，直到 task.md / 用户要求全部完成并实际验证。每轮只做一个工具调用；不要在中途写总结、状态汇报或结束语，也不要问用户要不要继续。只有全部要求都完成、并经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]。未完成前禁止输出 [GOAL_DONE]。\n</goal_mode>"
         else ""
         if (webBuild != null) {
@@ -595,9 +597,15 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             else
                 "\n\n<batch_skill>\n用户已开启「分批次开发」技能。开始前先调用 plan(action=\"set\", title=\"分批次开发\", steps=[...]) 拆分批次并逐批执行，每批完成并验证后用 plan(action=\"done\", step=N) 推进进度；不要问用户要不要继续。\n</batch_skill>"
         else ""
+        val auditBlock = if (auditNow)
+            "\n\n<audit_mode>\n用户要求你实际检查整个项目目前做到哪了，不是只复述计划进度。严格按下面做：\n" +
+            "1. 先 list 工作区全部文件，找出主要 HTML/JS/CSS；\n" +
+            "2. 对每个主要文件完整读取：用 read(path=\"文件名\", offset=1, limit=200)，之后 offset 依次 +200 继续读，直到读到文件末尾（本轮用户明确要求完整检查，读取上限已放宽，不会拦截）；禁止只读 30 行就猜；\n" +
+            "3. 不要调用 edit / write / tidy 或任何修改工具，本轮只读检查；\n" +
+            "4. 对照原任务和批次计划，在最终回答里明确列出：「已完成哪些内容」「还没做哪些内容」「还差大约百分之几」「每个工作区文件当前行数/状态」「建议下一批接着做什么」。不要只输出「计划 0/4 批已完成」。\n</audit_mode>" else ""
         val attachBlock = com.iris.localai.util.io.Attachments.agentBlock(
             userAttachments, com.iris.localai.agent.mcp.McpAttachHints.build(tools),
-        ) + skillBlock + GenuiNative.turnBlock(userTextNow) + webBuildNote + batchNote + (if (imageOriginFirst) "\n\n<must_use_image_search>\n用户发了图片并问的是图片本身（出处 / 动漫 / 电影 / 电视剧 / 综艺 / 明星 / 演员 / 歌手 / 人物 / 画师 / 画手 / 插画师 / 作者 / 同款 / 地点 / 商品等任何类型）：第一步直接调用 image_search()（无参数，App 会自动按问题选图库：电影/明星/演员/人物/真人优先 360/百度通用识图，动漫/插画/画师才先查 SauceNAO / trace.moe / ascii2d / IQDB）。第一步只输出 image_search() 调用，不要先写答案/猜测；在 image_search 返回之前禁止调用 firecrawl_scrape、firecrawl_search、web_search、skill、浏览器或任何其他工具，等结果返回后再回答。\n</must_use_image_search>" else "") + ocrDirectNote + visionBrowserBlock + lookupNudge(userTextNow, tools) + capabilityNote + directUrlNote + imageDirectNote + videoDirectNote + goalBlock
+        ) + skillBlock + GenuiNative.turnBlock(userTextNow) + webBuildNote + batchNote + auditBlock + (if (imageOriginFirst) "\n\n<must_use_image_search>\n用户发了图片并问的是图片本身（出处 / 动漫 / 电影 / 电视剧 / 综艺 / 明星 / 演员 / 歌手 / 人物 / 画师 / 画手 / 插画师 / 作者 / 同款 / 地点 / 商品等任何类型）：第一步直接调用 image_search()（无参数，App 会自动按问题选图库：电影/明星/演员/人物/真人优先 360/百度通用识图，动漫/插画/画师才先查 SauceNAO / trace.moe / ascii2d / IQDB）。第一步只输出 image_search() 调用，不要先写答案/猜测；在 image_search 返回之前禁止调用 firecrawl_scrape、firecrawl_search、web_search、skill、浏览器或任何其他工具，等结果返回后再回答。\n</must_use_image_search>" else "") + ocrDirectNote + visionBrowserBlock + lookupNudge(userTextNow, tools) + capabilityNote + directUrlNote + imageDirectNote + videoDirectNote + goalBlock
         val history = if (attachBlock.isEmpty()) history0 else history0.toMutableList().also { h ->
             val i = h.indexOfLast { it.role == PromptMessage.USER && !it.content.startsWith("<tool_response>") }
             if (i >= 0) h[i] = h[i].copy(content = h[i].content + attachBlock)
@@ -732,6 +740,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             var lastOutcome: AgentOutcome? = null
             var failReason: String? = null
             var prevReport = ""
+            var partialNote: String? = null
             var batchIdx = startAt
             while (batchIdx < planSteps.size) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -739,6 +748,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 act(I18n.s(R.string.b37136_batch, (batchIdx + 1).toString(), planSteps.size.toString(), planSteps[batchIdx]))
                 var batchDone = false
                 var batchError: String? = null
+                partialNote = null
                 var attempt = 0
                 while (attempt < 2 && !batchDone) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -753,6 +763,18 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     allSteps.addAll(cleanedSteps)
                     val toolOk = bout.steps.any { it.status == StepStatus.OK && it.tool != "格式错误" }
                     batchDone = bout.stop == AgentStop.DONE && toolOk
+                    // 3.7.152：这一批虽然因读取上限/重复循环提前停下，但已经成功改过文件——算本批已推进，
+                    // 不再整批重试（重试会把同样的 edit 再插一遍，导致 HTML 越改越长）。
+                    val changedThisBatch = bout.steps.any {
+                        it.status == StepStatus.OK && it.tool in setOf("edit", "edit_file", "write", "write_file", "tidy", "delete_file")
+                    }
+                    val partialDone = !batchDone && changedThisBatch &&
+                        (bout.stop == AgentStop.STUCK || bout.stop == AgentStop.REPEATED)
+                    if (partialDone) {
+                        batchDone = true
+                        partialNote = "本批已实际修改文件，执行因「${if (bout.stop == AgentStop.STUCK) "连续失败/读取上限" else "重复循环"}」提前收尾；未能继续补完的内容留到下一批。"
+                        android.util.Log.i(GEN_TAG, "batch ${batchIdx + 1}/${planSteps.size} partial progress accepted: stop=${bout.stop}")
+                    }
                     if (!batchDone) {
                         batchError = when (bout.stop) {
                             AgentStop.REPEATED -> "同一工具/参数重复循环"
@@ -769,7 +791,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 }
                 completed = batchIdx + 1
                 c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, completed))
-                prevReport = lastOutcome?.finalText?.let { ThinkParser.parse(it, expectThinking = prefix.isNotEmpty()).answer.trim() }
+                prevReport = partialNote ?: lastOutcome?.finalText?.let { ThinkParser.parse(it, expectThinking = prefix.isNotEmpty()).answer.trim() }
                     .orEmpty().let { BatchPlanner.stripEcho(com.iris.localai.agent.core.GoalIntent.stripDone(it).trim()) }
                 // 3.7.144：模型有时把上一批的汇报原样复述一遍，避免聊天里同一段“本批完成”连续出现两次。
                 val reportKey = prevReport.replace(Regex("\\s+"), "")

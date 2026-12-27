@@ -482,6 +482,10 @@ class AgentLoop(
         // 3.7.39: 本轮临时停用反复失败/限流的工具，避免小模型被同一个 MCP 错误卡十几步、烧光上下文。
         val failedToolCount = HashMap<String, Int>()
         val disabledTools = HashSet<String>()
+        // 3.7.152：已读满上限的文件；模型再重复 read 时不判成死循环直接失败，而是忽略并用收尾提示逼它汇报。
+        val readCapFiles = HashSet<String>()
+        var readBlockedRepeats = 0
+        var readCapHits = 0
         // 3.7.52: browser 因为停在明确登录/扫码页面而暂停（不是失败），等用户扫码后下一轮继续。
         val loginBlocked = HashSet<String>()
         // raw text of each unreadable call attempt (kept in the UI and logged), and the card of attempt 1.
@@ -706,6 +710,21 @@ class AgentLoop(
                     val recentSame = recentSigs.count { it == sig }
                     val cycling = p.call.name != "browser" && hasRepeatingCycle(recentSigs)
                     if (repeats >= repeatLimit || cycling || (p.call.name != "browser" && recentSame > repeatLimit)) {
+                        val readTarget = if (p.call.name == "read" || p.call.name == "read_file")
+                            Args.str(p.call.args, "path", "file", "file_path", "filename", "name", "target") else null
+                        if (readTarget != null && fileKey(readTarget) in readCapFiles) {
+                            // 3.7.152：读取已达上限后的重复 read 不算死循环；静默忽略并催促模型停止调用工具、直接汇报。
+                            readBlockedRepeats++
+                            android.util.Log.w(AGENT_TAG, "read-capped repeat ignored file=$readTarget repeats=$readBlockedRepeats")
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, p.call))
+                            val blockNote = "Error: $readTarget 本轮读取已达上限，已忽略这次重复读取。禁止再调用 read 或 browser 绕过；现在停止调用工具，用中文 1–3 句话汇报本批实际完成了什么、哪些还没做。"
+                            msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(p.call.name, ToolResult(false, blockNote, "读取已达上限，已忽略重复读取")))
+                            if (readBlockedRepeats >= 2) {
+                                injectNote(msgs, "已连续忽略重复读取。现在禁止调用任何工具，直接用中文 1–3 句话汇报本批实际完成了什么、哪些还没做，不要编造。")
+                                return finishAfterPrompt(msgs, fixed, AgentStop.STUCK)
+                            }
+                            continue
+                        }
                         android.util.Log.w(AGENT_TAG, "loop detected: tool=${p.call.name} repeats=$repeats recentSame=$recentSame cycling=$cycling calls=$calls")
                         return finishAtLimit(msgs, fixed, p, AgentStop.REPEATED)
                     }
@@ -895,7 +914,26 @@ class AgentLoop(
                             )
                         }
                     }
-                    if (!result.ok && tool != null) {
+                    // 3.7.152：read 读取额度用尽的错误：记住该文件、追加明确指令，不计入连续失败/停用工具，
+                    // 避免重试读取直接触发 STUCK；连续多次仍不改正再用收尾提示中止。
+                    val readCapError = !result.ok && (call.name == "read" || call.name == "read_file") &&
+                        (result.output.contains("已禁止继续 read") || result.summary.contains("已达上限") || result.summary.contains("已禁止继续读"))
+                    if (readCapError) {
+                        Args.str(call.args, "path", "file", "file_path", "filename", "name", "target")?.let { readCapFiles += fileKey(it) }
+                        readCapHits++
+                        result = result.copy(output = result.output +
+                            "\n【系统提示】该文件本轮读取额度已用完，不要再调用 read，也不要用 browser/page_source 绕过；" +
+                            "请立刻用 edit(path=原文件名, line=已知行号, new=\"要插入的代码\") 或已读原文 edit，或停止调用工具用 1–3 句话汇报本批实际完成与未完成。")
+                        android.util.Log.w(AGENT_TAG, "read cap hit: file=${readCapFiles.lastOrNull()} hits=$readCapHits")
+                    }
+                    if (readCapError && readCapHits >= 4) {
+                        update(step.copy(result = result.summary, status = status, detail = result.output))
+                        msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, call))
+                        msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(call.name, result))
+                        injectNote(msgs, "该文件读取已多次被拒绝。禁止再调用任何工具，直接用中文 1–3 句话汇报本批实际完成了什么、哪些还没做，不要编造。")
+                        return finishAfterPrompt(msgs, fixed, AgentStop.STUCK)
+                    }
+                    if (!result.ok && tool != null && !readCapError) {
                         val n = (failedToolCount[call.name] ?: 0) + 1
                         failedToolCount[call.name] = n
                         val fSig = call.name + "|" + result.summary.take(80)
@@ -945,7 +983,7 @@ class AgentLoop(
                     }
                     msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(call.name, shown), images = vis)
                     val failLimit = if (call.name == "browser") 6 else 3
-                    if (!result.ok && failRepeats >= failLimit) {
+                    if (!result.ok && !readCapError && failRepeats >= failLimit) {
                         android.util.Log.w(AGENT_TAG, "unrecoverable repeated failure: tool=${call.name} repeats=$failRepeats summary=${result.summary}")
                         injectNote(msgs, AgentPrompt.stuckNote(call.name, result.summary.ifBlank { "连续失败 $failRepeats 次" }))
                         return finishAfterPrompt(msgs, fixed, AgentStop.STUCK)
@@ -1252,3 +1290,7 @@ private fun codePreview(call: ToolCall): String? {
     val shown = if (body.length > cap) body.take(cap) + "\n…（预览已截断，完整内容共 $lines 行 / ${body.length} 字，已写入 $path）" else body
     return "文件：$path（$lines 行）\n$shown"
 }
+
+
+/** 3.7.152：比较 read 参数与上限文件时用的文件名键（兼容相对路径/子目录写法）。 */
+private fun fileKey(path: String): String = path.trim().replace('\\', '/').substringAfterLast('/').lowercase()

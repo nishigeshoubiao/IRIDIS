@@ -445,7 +445,10 @@ object EditFileTool : AgentTool {
             if (env.external?.write(rel, out.toByteArray(Charsets.UTF_8)) != true)
                 return ToolResult(false, "Error: no write access to $rel" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
         }
-        // 3.7.147：成功修改后允许再定向读取新内容，但总读取次数上限仍保留。
+        // 3.7.152：成功修改后重置该文件的读取额度（新一轮读→改循环可重新读 4 次/定向 2 次），
+        // 否则长文件改几处后累计读满 4 次就被锁死，模型只能反复重试读取。
+        env.reads.remove(rel)
+        env.smallReads.remove(rel)
         env.readsSinceEdit.remove(rel)
         return ToolResult(true, okText, okSummary)
     }

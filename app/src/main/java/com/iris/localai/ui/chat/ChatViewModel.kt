@@ -537,9 +537,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
                     val now = System.currentTimeMillis()
                     val E = ChatExport
                     val body = when (format) {
-                        ChatExport.Format.MARKDOWN -> E.markdown(list, user, bot, untitled)
-                        ChatExport.Format.TXT -> E.txt(list, user, bot, untitled)
+                        ChatExport.Format.MARKDOWN -> E.markdown(list, user, bot, untitled, full = true)
+                        ChatExport.Format.TXT -> E.txt(list, user, bot, untitled, full = true)
                         ChatExport.Format.JSON -> E.json(list, BuildConfig.VERSION_NAME, now)
+                        ChatExport.Format.FULL_MD -> E.fullMarkdown(list, user, bot, untitled)
+                        ChatExport.Format.FULL_JSON -> E.fullJson(list, BuildConfig.VERSION_NAME, now)
                     }
                     val ctx: android.content.Context = getApplication()
                     val dir = java.io.File(ctx.cacheDir, "shared/export").apply { mkdirs(); listFiles()?.forEach { it.delete() } }

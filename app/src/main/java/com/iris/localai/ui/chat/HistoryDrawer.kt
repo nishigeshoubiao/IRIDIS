@@ -803,6 +803,8 @@ internal object ExportText {
         ChatExport.Format.MARKDOWN -> "Markdown (.md)"
         ChatExport.Format.TXT -> I18n.s(R.string.ex263_txt)
         ChatExport.Format.JSON -> "JSON (.json)"
+        ChatExport.Format.FULL_MD -> "完整 Markdown（含思考/工具/文件修改）"
+        ChatExport.Format.FULL_JSON -> "完整 JSON（含思考/工具/文件修改）"
     }
 }
 

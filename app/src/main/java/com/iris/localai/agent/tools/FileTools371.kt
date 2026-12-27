@@ -448,7 +448,7 @@ object ReadTool : AgentTool {
         // 3.7.123：达到 5 次后仍允许针对报错行的定向小范围读取（offset + limit<=40，最多到 12 次），
         // 避免模型因为「读不到完整文件」而另起一个 *_fixed.html 整页重写。
         val already = env.reads[rel] ?: 0
-        val wantsWhole = Regex("读完|读全|全文|全部读|完整读|整篇|整本|从头到尾").containsMatchIn(env.userText)
+        val wantsWhole = Regex("读完|读全|全文|全部读|完整读|整篇|整本|从头到尾|全部检查|全面检查|完整检查|检查一下|检查项目|检查一遍|看看做到哪|做到哪了|现在做到哪|核对项目|盘点").containsMatchIn(env.userText)
         val explicitOffset = Args.int(args, "offset", "start", "line", "from") != null
         val rawLimit = Args.int(args, "limit", "lines", "count")
         val targetedSmall = explicitOffset && rawLimit != null && rawLimit in 1..40

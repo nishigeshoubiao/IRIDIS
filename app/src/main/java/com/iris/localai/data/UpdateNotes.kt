@@ -21,6 +21,12 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.152：完整导出 + 读取上限循环/分批进度归零修复。
+        Release("3.7.152", listOf(
+            b("聊天导出升级为完整导出：Markdown / TXT / JSON 都包含思考过程、工具调用参数与结果、调用前思考、文件修改记录及修改预览。"),
+            b("修复长文件改多处后累计读满 4 次被锁死：每次成功 edit 后重置该文件的读取额度；读满后的重复 read 不再直接触发重复循环失败，而是催促模型停止读取并汇报。"),
+            b("修复已修改文件却显示已完成 0 批：本批因读取上限/循环提前收尾但已成功改过文件时，计入进度并推进到下一批，不再整批重试重复插入代码。"),
+        )),
         // 3.7.151：修 Android 17 上 runAgentReply 的 VerifyError 闪退。
         Release("3.7.151", listOf(
             b("修复在 HONOR / Android 17 真机上发送消息时 VerifyError 闪退（runAgentReply 方法过大被 ART 验证器拒绝）：把进度直答和文件扫描拆成独立方法，并关闭 R8 full mode 重新编译。"),
