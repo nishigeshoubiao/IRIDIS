@@ -454,8 +454,9 @@ object ReadTool : AgentTool {
         val targetedSmall = explicitOffset && rawLimit != null && rawLimit in 1..40
         val smallAlready = env.smallReads[rel] ?: 0
         val sinceEdit = env.readsSinceEdit[rel] ?: 0
-        // 3.7.147：用户确认收紧：同一文件最多 4 次读取，其中定向小读取最多 2 次；
-        // 连续 2 次读取同一文件且中间没有 edit 就禁止继续 read（之前允许 12 次小读取，模型把它当成读完整份文件的通道）。
+        // 3.7.147：用户确认收紧：同一文件最多 4 次读取；
+        // 3.7.154：小模型（Q3_K）每次只读约 30 行，连续 2 次就锁死会读不完一个结构区，放宽为连续 3 段、定向小读取最多 3 次；
+        // 达到上限的提示只给「停止」，还能继续时才给「需要后面的内容再 read」，不再同时出现两条互相矛盾的提示。
         if (!wantsWhole && already >= 4) {
             return ToolResult(
                 false,
@@ -466,18 +467,18 @@ object ReadTool : AgentTool {
                 "同一文件已读 $already 次，已达上限",
             )
         }
-        if (!wantsWhole && sinceEdit >= 2) {
+        if (!wantsWhole && sinceEdit >= 3) {
             return ToolResult(
                 false,
-                "Error: 已连续读取 $rel $sinceEdit 次且期间没有任何 edit，已禁止继续 read。" +
+                "Error: 已连续读取 $rel $sinceEdit 次且期间没有任何 edit，已禁止继续 read（最多连续读 3 段）。" +
                     "现在立即停止读取：用已经读到的内容直接 edit 原文件，或直接回答用户；如果用户只是问进度/还差多少，直接用计划和已有汇报回答，不要再读文件，不要重复整页验证。",
                 "连续读 $sinceEdit 次未修改，已禁止继续读",
             )
         }
-        if (!wantsWhole && targetedSmall && smallAlready >= 2) {
+        if (!wantsWhole && targetedSmall && smallAlready >= 3) {
             return ToolResult(
                 false,
-                "Error: $rel 的定向小范围读取已使用 $smallAlready 次（上限 2 次），已禁止继续 read。" +
+                "Error: $rel 的定向小范围读取已使用 $smallAlready 次（上限 3 次），已禁止继续 read。" +
                     "现在立即停止读取：用已经读到的内容直接 edit 原文件，或直接回答用户；如果用户只是问进度/还差多少，直接用计划和已有汇报回答，不要再读文件。",
                 "定向小读取已用 $smallAlready 次，已达上限",
             )
@@ -497,10 +498,17 @@ object ReadTool : AgentTool {
         val partial = !(from == 0 && to == lines.size)
         val header = if (partial) "[lines ${from + 1}-$to of ${lines.size}]\n" else ""
         val times = env.reads.merge(rel, 1, Int::plus) ?: 1
-        if (targetedSmall) env.smallReads.merge(rel, 1, Int::plus)
+        val smallCount = if (targetedSmall) env.smallReads.merge(rel, 1, Int::plus) ?: 1 else (env.smallReads[rel] ?: 0)
         val since = env.readsSinceEdit.merge(rel, 1, Int::plus) ?: 1
-        val footer = if (!partial || to >= lines.size) "" else "\n" + progressNote(rel, to, lines.size, times)
-        val stopFooter = if (since >= 2) "\n【必须停止读取】你已连续读取该文件 $since 次且没有 edit，禁止再 read 本文件；现在立即用已读内容 edit，或直接回答用户（问进度/还差多少就直接按计划和已有汇报回答，不要再读文件）。" else ""
+        val hasMore = to < lines.size
+        val canContinue = hasMore && since < 3 && !(targetedSmall && smallCount >= 3)
+        val footer = if (!hasMore || !canContinue) "" else "\n" + progressNote(rel, to, lines.size, times)
+        val stopFooter = when {
+            !hasMore -> ""
+            since >= 3 -> "\n【必须停止读取】你已连续读取该文件 $since 次且没有 edit，禁止再 read 本文件；现在立即用已读内容 edit，或直接回答用户（问进度/还差多少就直接按计划和已有汇报回答，不要再读文件）。"
+            targetedSmall && smallCount >= 3 -> "\n【必须停止读取】定向小读取已用 $smallCount 次，禁止再 read 本文件；现在立即用已读内容 edit，或直接回答用户（问进度/还差多少就直接按计划和已有汇报回答，不要再读文件）。"
+            else -> ""
+        }
         val summary = if (partial) "第 ${from + 1}-$to 行 / 共 ${lines.size} 行" else "${lines.size} 行 · ${bytes.size} 字节"
         return ToolResult(true, capTokens(header + body, env.outputTokens) + footer + stopFooter, summary)
     }

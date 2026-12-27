@@ -23,6 +23,7 @@ import com.iris.localai.agent.core.StepStatus
 import com.iris.localai.agent.core.ToolCall
 import com.iris.localai.agent.core.ToolCallParser
 import com.iris.localai.agent.core.UserDecision
+import com.iris.localai.agent.core.WebAudit
 import com.iris.localai.agent.mcp.McpTool
 import com.iris.localai.agent.tools.AgentTool
 import com.iris.localai.agent.tools.AgentTools
@@ -798,6 +799,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             var prevReport = ""
             var partialNote: String? = null
             var batchIdx = startAt
+            val runStartMs = System.currentTimeMillis()
             while (batchIdx < planSteps.size) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, batchIdx))
@@ -811,7 +813,25 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     // 3.7.139：每批从已完成批次的内容后面继续显示，旧步骤/旧文字不再整块消失再长出来（聊天界面就不会一批一跳）。
                     stepBase = allSteps.toList()
                     agentTextPrefix = if (reports.isEmpty()) "" else reports.joinToString("\n\n") + "\n\n"
-                    val prompt = BatchPlanner.batchPrompt(batchTask, planSteps, batchIdx, prevReport, if (attempt > 0) batchError else null) + existingWebNote
+                    // 3.7.154：每批开始前自动检查当前 HTML 的重复 id / <style> 外 CSS / 重复关键帧，直接把问题写进提示词让本批顺手清理；
+                    // 最后一批且浏览器工具可用时，强制要求打开本地页面验证并检查脚本错误，不再只凭模型口头声称“效果完成”。
+                    val rootNow = c.agent.sandbox.root
+                    val auditRel = runCatching {
+                        plannedTarget?.takeIf { java.io.File(rootNow, it).isFile } ?: rootNow.walkTopDown().maxDepth(2)
+                            .filter { it.isFile && it.length() > 0 && WebAudit.webExt(it.name) && it.lastModified() >= runStartMs - 2000 }
+                            .maxByOrNull { it.lastModified() }?.relativeTo(rootNow)?.path
+                    }.getOrNull()
+                    val auditNote = auditRel?.let { rel ->
+                        runCatching {
+                            val issues = WebAudit.note(rel, java.io.File(rootNow, rel).readText(Charsets.UTF_8))
+                            if (issues.isBlank()) "" else
+                                "\n\n[HTML 静态检查] 当前 $rel 存在结构问题：$issues。本批必须先用 edit 修复（重复元素只保留一份，<style> 外的 @keyframes/CSS 移到 style 内或删除，重复关键帧只留一份），再继续本批任务；不要重复插入已有元素。"
+                        }.getOrDefault("")
+                    }.orEmpty()
+                    val verifyNote = if (batchIdx == planSteps.lastIndex && tools.any { it.name == "browser" })
+                        "\n\n【最后一批 · 必须验证】改完后必须调用 browser(action=\"open\", url=\"目标文件名.html\") 实际打开页面（本地文件会自动映射到 127.0.0.1 预览），检查返回结果：若出现「页面脚本错误」「脚本错误」「网页无法打开」或 (empty page)，按报错行用 edit 修复并再次 open，直到没有错误；若仍有重复 id 或 <style> 外的 CSS，也要先修掉。没有打开验证过，禁止在汇报里说「效果已完成/动画正常」。"
+                    else ""
+                    val prompt = BatchPlanner.batchPrompt(batchTask, planSteps, batchIdx, prevReport, if (attempt > 0) batchError else null) + existingWebNote + auditNote + verifyNote
                     // 3.7.153：计划里点名的目标网页已存在时，本批直接移除 write/write_file。
                     // 只靠提示词禁止，模型仍会反复调用 write(path) 且漏写 content，撞上「缺少参数」后被停用，
                     // 接着谎称 write 不可用/文件不存在并让用户手动建文件；移除后只能用 read/edit 改原文件。
@@ -862,6 +882,17 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             agentTextPrefix = ""
             steps = allSteps.toList()
             setSteps(steps)
+            // 3.7.154：收尾再查一次本轮改过的 HTML；模型若没按 [HTML 静态检查] 清理干净，明确写进最终回复，不把问题藏起来。
+            val residualAudit = if (completed == planSteps.size) runCatching {
+                val rootEnd = c.agent.sandbox.root
+                val endRel = plannedTarget?.takeIf { java.io.File(rootEnd, it).isFile } ?: rootEnd.walkTopDown().maxDepth(2)
+                    .filter { it.isFile && it.length() > 0 && WebAudit.webExt(it.name) && it.lastModified() >= runStartMs - 2000 }
+                    .maxByOrNull { it.lastModified() }?.relativeTo(rootEnd)?.path
+                endRel?.let { rel ->
+                    val issues = WebAudit.note(rel, java.io.File(rootEnd, rel).readText(Charsets.UTF_8))
+                    if (issues.isBlank()) "" else "$rel 仍有结构问题：$issues"
+                }.orEmpty()
+            }.getOrDefault("") else ""
             if (completed < planSteps.size) {
                 val msg = "分批执行停在第 ${completed + 1}/${planSteps.size} 批「${planSteps[completed]}」：${failReason ?: "未完成"}。\n" +
                     "已完成 $completed 批，进度卡片保留在工作区；回复「继续」会从这一批接着做。"
@@ -875,7 +906,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     lastText.isNotBlank() && !AgentOutput.looksLikeContinueAsk(lastText) && !AgentOutput.looksLikeHtmlOrSceneCode(lastText) -> lastText.takeLast(800)
                     else -> "已按 ${planSteps.size} 个批次完成：${planTitle}。"
                 }
-                o = AgentOutcome(summary, allSteps.toList(), AgentStop.DONE, transcript = lastOutcome?.transcript ?: runBase)
+                val finalSummary = summary + if (residualAudit.isNotBlank()) "\n\n自动结构检查提醒：$residualAudit。可回复「继续修复」，我会按检查结果定位并清理。" else ""
+                o = AgentOutcome(finalSummary, allSteps.toList(), AgentStop.DONE, transcript = lastOutcome?.transcript ?: runBase)
             }
         } else if (webBuild == null) {
             o = loop.run(runBase)
