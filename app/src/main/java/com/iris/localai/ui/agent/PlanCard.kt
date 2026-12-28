@@ -84,7 +84,10 @@ fun PlanCard(
         val open = expanded ?: openState
         val setOpen: (Boolean) -> Unit = { v -> if (onExpandedChange != null) onExpandedChange(v) else openState = v }
         val turn by animateFloatAsState(if (open) 180f else 0f, IrisMotion.Snappy.float(), label = "planChevron")
-        val progress by animateFloatAsState(if (p.steps.isEmpty()) 0f else p.done.toFloat() / p.steps.size, IrisMotion.Gentle.float(), label = "planProgress")
+        // 3.7.167：进行中的计划按「当前第几步/总步数」显示（如第 2 步显示 2/2），不再显示已完成步数导致
+        // 开始浏览器验证时还停在第 1 步；全部完成后仍显示「计划已完成」。
+        val shownStep = if (p.finished) p.steps.size else (p.current.takeIf { it >= 0 }?.plus(1) ?: p.done)
+        val progress by animateFloatAsState(if (p.steps.isEmpty()) 0f else shownStep.toFloat() / p.steps.size, IrisMotion.Gentle.float(), label = "planProgress")
         var lastDone by remember { mutableStateOf(p.done) }
         LaunchedEffect(p.done, p.finished) {
             if (p.done > lastDone) haptic.perform(FeedbackEvent.STEP_DONE)
@@ -105,7 +108,7 @@ fun PlanCard(
                 ProgressRing(progress, done = p.finished, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(IrisDimens.space8))
                 Text(
-                    if (p.finished) I18n.s(R.string.agent_bb6f66, p.steps.size) else I18n.s(R.string.agent_678b16, p.done, p.steps.size),
+                    if (p.finished) I18n.s(R.string.agent_bb6f66, p.steps.size) else I18n.s(R.string.agent_678b16, shownStep, p.steps.size),
                     style = IrisType.labelSmall, color = if (p.finished) c.success else c.text, maxLines = 1,
                 )
                 val cur = p.current
@@ -154,7 +157,8 @@ fun PlanCard(
 fun PlanChip(plan: Plan?, backdrop: GlassBackdrop, expanded: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     if (plan == null || plan.steps.isEmpty()) return
     val c = Iris.colors
-    val progress by animateFloatAsState(if (plan.steps.isEmpty()) 0f else plan.done.toFloat() / plan.steps.size, IrisMotion.Gentle.float(), label = "planChipProgress")
+    val shownStep = if (plan.finished) plan.steps.size else (plan.current.takeIf { it >= 0 }?.plus(1) ?: plan.done)
+    val progress by animateFloatAsState(if (plan.steps.isEmpty()) 0f else shownStep.toFloat() / plan.steps.size, IrisMotion.Gentle.float(), label = "planChipProgress")
     val turn by animateFloatAsState(if (expanded) 180f else 0f, IrisMotion.Snappy.float(), label = "planChipChevron")
     val shape = IrisRadius.pillShape
     Row(
@@ -170,7 +174,7 @@ fun PlanChip(plan: Plan?, backdrop: GlassBackdrop, expanded: Boolean, onClick: (
         ProgressRing(progress, done = plan.finished, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(5.dp))
         Text(
-            if (plan.finished) I18n.s(R.string.agent_bb6f66, plan.steps.size) else I18n.s(R.string.agent_678b16, plan.done, plan.steps.size),
+            if (plan.finished) I18n.s(R.string.agent_bb6f66, plan.steps.size) else I18n.s(R.string.agent_678b16, shownStep, plan.steps.size),
             style = IrisType.labelSmall, color = if (plan.finished) c.success else c.text, maxLines = 1, softWrap = false,
         )
         Icon(Icons.Outlined.KeyboardArrowDown, null, tint = c.glyph, modifier = Modifier.size(14.dp).graphicsLayer { rotationZ = 180f - turn })

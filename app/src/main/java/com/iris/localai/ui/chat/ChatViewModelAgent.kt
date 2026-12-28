@@ -107,7 +107,7 @@ private val EARLY_PY_PATH = Regex("[,({\\s]\\s*(?:path|file|file_path|filename)\
 private val EARLY_XML_PATH = Regex("(?is)<parameter\\s*(?:=\\s*|name\\s*=\\s*)[\"']?(?:path|file|file_path|filename)[\"']?\\s*>(.*?)<\\s*/\\s*parameter\\s*>")
 private val EARLY_APPEND = Regex("\"(?:append|mode)\"\\s*:\\s*(?:true|\"append\")|\\bappend\\s*=\\s*(?:true|True)")
 
-private fun earlyBlockedWebWrite(raw: String, root: java.io.File, allowTarget: String? = null): String? {
+private fun earlyBlockedWebWrite(raw: String, root: java.io.File): String? {
     val m = EARLY_WRITE_CALL.find(raw) ?: return null
     val from = m.range.first
     val seg = raw.substring(from, minOf(raw.length, from + 900))
@@ -115,7 +115,8 @@ private fun earlyBlockedWebWrite(raw: String, root: java.io.File, allowTarget: S
     val path = EARLY_JSON_PATH.find(seg)?.groupValues?.get(1) ?: EARLY_PY_PATH.find(seg)?.groupValues?.get(1) ?: EARLY_XML_PATH.find(seg)?.groupValues?.get(1) ?: return null
     val clean = path.trim().trim('"', '\'', '`').removePrefix("./").removePrefix("/")
     if (clean.isEmpty() || clean.contains("..")) return null
-    if (allowTarget != null && clean == allowTarget.trimStart('/')) return null
+    // 3.7.168：不再对一次成稿目标无条件放行——目标文件已有内容且这次不是 append=true 的整页 write，
+    // 一看到 path 就提前截断，避免模型整页生成完（13KB+）才被 webOverwriteGuard 拒绝白算算力。
     val ext = clean.substringAfterLast('.', "").lowercase()
     if (ext !in setOf("html", "htm", "xhtml", "js", "css")) return null
     val f = java.io.File(root, clean)
@@ -240,8 +241,6 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     var agentCalls = 0
     /** 3.7.123：分阶段制作网页时，状态胶囊显示当前阶段（而不是第 N 轮）。 */
     var webStagePrefix: String? = null
-    /** 3.7.166：SVG/2D 一次成稿的目标文件；流式提前拦截允许对它 append 续写。 */
-    var webSingleTarget: String? = null
     /** 3.7.127：修复已有网页任务的 4 阶段进度（callbacks.onSteps 里推进）。 */
     var fixProgressHook: ((List<AgentStep>) -> Unit)? = null
     var fixStageNow = 0
@@ -306,7 +305,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                         sb.append(clean)
                         val fullSoFar = prefix + sb
                         // 3.7.142：一旦看到 write 调用的 path 指向已存在的网页源文件，立刻停住（不等几千字正文生成完）。
-                        if (earlyBlockedPath == null) earlyBlockedWebWrite(fullSoFar, c.agent.sandbox.root, webSingleTarget)?.let { p ->
+                        if (earlyBlockedPath == null) earlyBlockedWebWrite(fullSoFar, c.agent.sandbox.root)?.let { p ->
                             earlyBlockedPath = p
                             cut = true
                             c.engine.cancel(engineOwner)
@@ -594,13 +593,13 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             "\n\n<goal_mode>\n你正在执行持续模式/长期任务：可以并且必须执行多轮，直到 task.md / 用户要求全部完成并实际验证。每轮只做一个工具调用；不要在中途写总结、状态汇报或结束语，也不要问用户要不要继续。只有全部要求都完成、并经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]。未完成前禁止输出 [GOAL_DONE]。\n</goal_mode>"
         else ""
         if (webBuild != null) {
-            webSingleTarget = if (webBuild.singleShot) webBuild.target else null
             c.agent.plans.put(convId, WebBuild.plan(webBuild, 0))
-            // 进度计划由 App 维护，避免模型调用 plan 覆盖掉阶段。
-            tools = tools.filterNot { it.name == com.iris.localai.agent.tools.PlanTool.name }
+            // 进度计划由 App 维护，避免模型调用 plan 覆盖掉阶段；3.7.167：网页生成/修复期间移除 tidy/delete_file，
+            // 防止模型用删除旧 HTML 绕过写入限制（一次成稿目标由 webWriteTarget 放行）。
+            tools = tools.filterNot { it.name == com.iris.localai.agent.tools.PlanTool.name || it.name == "tidy" || it.name == "delete_file" }
         } else if (fixBuild != null) {
             c.agent.plans.put(convId, WebBuild.plan(fixBuild, 0))
-            tools = tools.filterNot { it.name == com.iris.localai.agent.tools.PlanTool.name }
+            tools = tools.filterNot { it.name == com.iris.localai.agent.tools.PlanTool.name || it.name == "tidy" || it.name == "delete_file" }
             fixProgressHook = { st ->
                 val ok = st.filter { it.status == StepStatus.OK && it.tool != "格式错误" }
                 var stage = 0
@@ -684,7 +683,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 // 3.7.98 性能：本地 MobiInfer 的每次工具结果都会重新 prefill，快照预算收紧到 1400 tokens（约少 30% 预填充）。
             llm = chunkLlm, chunkTokens = chunkIn, enabledTools = activeTools,
             outputTokens = if (mobiAgent) minOf(AgentOutput.toolTokens(ctxTokens), 1400) else AgentOutput.toolTokens(ctxTokens),
-                attachments = userAttachments, selectedSkills = selectedSkillNames, vision = browserVision, userText = userTextNow),
+                attachments = userAttachments, selectedSkills = selectedSkillNames, vision = browserVision, userText = userTextNow,
+                webWriteTarget = if (webBuild?.singleShot == true) webBuild.target else null),
             // 3.7.133：普通模式 / 修复网页 / 持续模式都不再限制工具调用次数（原固定 8/10/24/60 步上限会
             // 让修复任务在还没改完时就被迫停下）；循环和无解由 AgentLoop 的重复调用/连续失败检测负责收尾。
             callbacks = callbacks, maxSteps = Int.MAX_VALUE,
@@ -897,6 +897,16 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             val n = webBuild.stages.size
             var lastOutcome: AgentOutcome? = null
             var wrote = false
+            var verifyStarted = false
+            // 3.7.167：模型在生成回合内写完文件就调用 browser 检查时，步骤一变化就立刻切到第 2/2 步，
+            // 不再等整个 loop 返回后才把计划从第 1 步挪到第 2 步。
+            fixProgressHook = { st ->
+                if (!verifyStarted && WebBuild.browserStarted(st, webBuild.target)) {
+                    verifyStarted = true
+                    c.agent.plans.put(convId, WebBuild.plan(webBuild, 1))
+                    webStagePrefix = I18n.s(R.string.web_build_stage, "2", "$n", webBuild.stages[1].title)
+                }
+            }
             webStagePrefix = I18n.s(R.string.web_build_stage, "1", "$n", webBuild.stages[0].title)
             act(webStagePrefix!!.trim().trimEnd('·', ' '))
             for (attempt in 0 until 2) {
@@ -935,7 +945,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 }
                 WebBuild.ensureClosed(root, webBuild.target)
                 var verified = WebBuild.isBrowserVerified(lastOutcome?.steps.orEmpty(), webBuild.target)
-                c.agent.plans.put(convId, WebBuild.plan(webBuild, 1))
+                if (!verifyStarted) c.agent.plans.put(convId, WebBuild.plan(webBuild, 1))
                 if (!verified) {
                     webStagePrefix = I18n.s(R.string.web_build_stage, "2", "$n", webBuild.stages[1].title)
                     act(webStagePrefix!!.trim().trimEnd('·', ' '))
@@ -1078,7 +1088,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             })
         }
         if (err != null && finalText.isNotBlank()) notice.value = err
-        webSingleTarget = null
+        fixProgressHook = null
         agentTranscript = o?.transcript?.takeIf { it.isNotEmpty() && !cancelled && finalText.isNotBlank() }
             ?.let { AgentTranscript(convId, reply.id, finalText, it) }
         _stream.value = null

@@ -238,6 +238,18 @@ internal object WebBuild {
             "如果返回 [页面脚本错误]/[脚本错误]/网页无法打开，按报错行 read 附近 30 行，再用 edit(path=\"${spec.target}\", old=报错原文, new=修正代码) 只改报错处，修复后重新 open 一次。\n" +
             "如果出现 [矢量图] 或 [画布] 或页面内容正常，说明页面已加载，不要因为文字快照少而反复重写；确认没有脚本错误后用一两句话汇报完成，不要反问要不要继续。"
 
+    /** 3.7.167：一次成稿的生成回合里，模型写完文件后直接开始 browser 检查时，提前识别「已进入第 2 步验证」。 */
+    fun browserStarted(steps: List<com.iris.localai.agent.core.AgentStep>, target: String): Boolean {
+        val lastEdit = steps.indexOfLast {
+            it.status == com.iris.localai.agent.core.StepStatus.OK && it.tool in setOf("write", "write_file", "edit", "edit_file")
+        }
+        if (lastEdit < 0) return false
+        return steps.drop(lastEdit + 1).any {
+            it.tool == "browser" && it.args.contains(target, ignoreCase = true) &&
+                it.status in setOf(com.iris.localai.agent.core.StepStatus.RUNNING, com.iris.localai.agent.core.StepStatus.OK, com.iris.localai.agent.core.StepStatus.ERROR)
+        }
+    }
+
     /** 判断最近一次写入/编辑之后，是否已经用 browser 干净地打开过目标文件。 */
     fun isBrowserVerified(steps: List<com.iris.localai.agent.core.AgentStep>, target: String): Boolean {
         val lastEdit = steps.indexOfLast {

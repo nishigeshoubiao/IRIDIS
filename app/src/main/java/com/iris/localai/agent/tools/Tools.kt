@@ -133,6 +133,8 @@ class ToolEnv(
     val attachments: List<com.iris.localai.data.Attachment> = emptyList(),
     /** 3.7.62: 用户这一轮说的话（让 image_search 判断问的是明星/电影还是动漫/插画，决定先查通用图库还是插画库）。 */
     val userText: String = "",
+    /** 3.7.167：简单 SVG/2D 一次成稿的新建目标文件（如 index-2.html）。写入这个全新目标时不走「修已有网页禁止另建变体」守卫；生成期间也禁止删除已有 HTML。 */
+    val webWriteTarget: String? = null,
     /** 3.6.9: skills the user picked with @ for this turn (skill tool falls back to these when the model omits name). */
     val selectedSkills: List<String> = emptyList(),
     /** Android application context (for virtual-screen launches from phone/screen tools). */

@@ -541,7 +541,7 @@ class AgentContainer(context: Context) {
     private val downloader = SafeWebDownloader()
 
     /** Tool environment of one agent reply in [conversationId]. */
-    fun env(conversationId: String, exclude: Set<String>, llm: ChunkLlm? = null, chunkTokens: Int = 1200, enabledTools: List<AgentTool> = emptyList(), outputTokens: Int = 900, attachments: List<com.iris.localai.data.Attachment> = emptyList(), selectedSkills: List<String> = emptyList(), vision: Boolean = false, userText: String = ""): ToolEnv = ToolEnv(
+    fun env(conversationId: String, exclude: Set<String>, llm: ChunkLlm? = null, chunkTokens: Int = 1200, enabledTools: List<AgentTool> = emptyList(), outputTokens: Int = 900, attachments: List<com.iris.localai.data.Attachment> = emptyList(), selectedSkills: List<String> = emptyList(), vision: Boolean = false, userText: String = "", webWriteTarget: String? = null): ToolEnv = ToolEnv(
         sandbox, undo, fetcher = fetcher, outputTokens = outputTokens,
         history = history?.let { HistorySearchAdapter(it) },
         memory = memoryDocs.takeIf { memorySettings.current.enabled },
@@ -574,6 +574,7 @@ class AgentContainer(context: Context) {
         imageTags = { TagLibrary.tags(appContextForTools) },
         attachments = attachments,
         userText = userText,
+        webWriteTarget = webWriteTarget,
         selectedSkills = selectedSkills,
         context = appContext,
         config = configView(),

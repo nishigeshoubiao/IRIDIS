@@ -158,6 +158,21 @@ internal fun webOverwriteGuard(path: String, args: JsonObject, env: ToolEnv): To
     if (f == env.sandbox.root || f.isDirectory) return null
     val rel = env.sandbox.relative(f)
     val oldSize = if (f.isFile) f.length() else (env.external?.read(rel, 1_000_000L)?.size?.toLong() ?: 0L)
+    // 3.7.167：简单 SVG/2D 一次成稿的目标（如 index-2.html）是 App 明确指定的全新文件，
+    // 不能被下面「修复已有网页时禁止另建变体」的规则误拦——否则模型会删旧文件来绕过。
+    val allowTarget = env.webWriteTarget?.trim()?.trimStart('/')
+    if (allowTarget != null && rel == allowTarget) {
+        if (oldSize <= 0L) return null
+        // 3.7.168：一次成稿目标已经有内容（首轮被 8192 token 截断只写了一半）时，禁止整页 write 重写；
+        // 必须 append=true 续写或 edit 修局部，明确告诉模型别重新生成整页浪费算力。
+        return ToolResult(
+            false,
+            "Error: $rel 已有 $oldSize 字节内容，继续写一次成稿文件必须追加续写，禁止整页重写。\n" +
+                "立即调用：write(path=\"$rel\", content=\"从文件末尾接下来要写的剩余代码（包含所有还没写的元素和 </svg></body></html> 闭合标签）\", append=true)。\n" +
+                "不要重新生成整页，也不要新建另一个文件；只有局部修错才用 edit(path=\"$rel\", old=\"原样复制的旧代码\", new=\"修正代码\")。",
+            "请用 append=true 续写已有目标",
+        )
+    }
     // 3.7.123 / 3.7.125：用户在修已有 HTML 的报错时，禁止另起 xxx_fixed / xxx_complete / xxx_v2 等新文件整页重写
     // （小模型 edit 找不到 old 就换新文件，结果又在 8192 token 截断，原页面还是坏的）。必须 edit 原文件。
     val fixWords = Regex("(?i)(修复|修一下|修改|改一下|报错|错误|黑屏|打不开|not defined|is not a function|脚本错误|fix)")
@@ -190,7 +205,7 @@ internal fun webOverwriteGuard(path: String, args: JsonObject, env: ToolEnv): To
                 "Error: 不要新建 $rel 来替代已有文件 $base（用户在修复已有页面，另建新文件不会修好原页面，而且整页重写会在 8192 token 截断）。\n" +
                     "正确做法：1) browser(action=\"open\", url=\"$base\") 拿带行号的源码报错（红条含报错行 ±6 行）；" +
                     "2) read(path=\"$base\", offset=报错行-15, limit=30) 只读报错附近；" +
-                    "3) 用 edit(path=\"$base\", old=\"报错原文\", new=\"修正代码\") 只改那几行；如果只是补一段缺失定义，用 edit(path=\"$base\", line=行号, new=\"要插入的代码\") 在报错行前插入，不需要 old 匹配。禁止整页重写或新建变体文件。",
+                    "3) 用 edit(path=\"$base\", old=\"报错原文\", new=\"修正代码\") 只改那几行；如果只是补一段缺失定义，用 edit(path=\"$base\", line=行号, new=\"要插入的代码\") 在报错行前插入，不需要 old 匹配。禁止整页重写或新建变体文件；也禁止删除 $base 来绕过限制，原文件必须保留。",
                 "修复已有网页时禁止新建 $rel",
             )
         }
@@ -623,6 +638,13 @@ object TidyTool : AgentTool {
     }
 
     private fun delete(f: File, rel: String, env: ToolEnv): ToolResult {
+        // 3.7.167：一次成稿生成新页面期间，绝不允许删除工作区里已有的网页文件（模型曾删除 index.html 来绕过写入拦截）。
+        val ext = rel.substringAfterLast('.', "").lowercase()
+        if (env.webWriteTarget != null && f.isFile && f.length() > 0L && ext in setOf("html", "htm", "xhtml")) {
+            return ToolResult(false,
+                "Error: 当前正在生成新页面 ${env.webWriteTarget}，禁止删除已有网页文件 $rel；请直接用 write(path=\"${env.webWriteTarget}\", content=\"...\") 写新文件，旧文件必须保留。",
+                "禁止删除已有网页文件")
+        }
         if (f.isFile) {
             if (f.length() > MAX_UNDO_BYTES) return ToolResult(false, "Error: file too large to delete with undo (${f.length()} bytes); ask the user to delete it in the file manager", "文件过大")
             env.undo.snapshot(env.sandbox, f, "删除", env.clock())
