@@ -1062,7 +1062,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 生图结果只在工具卡片里显示一次（不再追加到回复正文，避免同一张图出现两次）。
         val rawFinalText = (o?.finalText ?: (_stream.value?.text ?: "")).let { if (disableThinking) com.iris.localai.engine.ThinkSwitch.hideThinking(it) else it }
             .let { com.iris.localai.agent.core.GoalIntent.stripDone(it) }.trim()
-        val finalSteps = steps.map { st ->
+        // 3.7.169：防御性去掉仍停在流式预览阶段的临时写入卡；它不是真正执行过的步骤。
+        val finalSteps = steps.filterNot { it.id.startsWith("live-write-") }.map { st ->
             if (st.status == StepStatus.RUNNING || st.status == StepStatus.ASKING)
                 st.copy(status = StepStatus.ERROR, result = if (cancelled) I18n.s(R.string.chat_829778) else I18n.s(R.string.chat_cf0a3e))
             else st

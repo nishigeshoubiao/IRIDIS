@@ -454,8 +454,11 @@ class AgentLoop(
     private var carry = ""
     /** 3.7.146：上一张工具卡已经显示过的 lead，避免同一段任务复述每步重复一遍。 */
     private var lastLeadKey = ""
+    /** 3.7.169：当前显示中的流式「正在写入」临时卡 id；正式步骤以同 id 接手后清空。 */
+    private var livePreviewId: String? = null
 
     suspend fun run(base: List<PromptMessage>): AgentOutcome {
+        livePreviewId = null
         val msgs = base.toMutableList()
         var fixed = base.size
         var calls = 0
@@ -495,11 +498,18 @@ class AgentLoop(
         ToolCallParser.knownTools = tools.map { it.name }.toSet() + LegacyCalls.NAMES
         while (true) {
             currentCoroutineContext().ensureActive()
+            // 上一轮若停在重试/收尾分支而没有正式步骤接手，临时卡在这里清掉，避免带到下一轮生成。
+            if (livePreviewId != null) {
+                livePreviewId = null
+                callbacks.onSteps(steps.toList())
+            }
             pendingNotes()?.takeIf { it.isNotBlank() }?.let { injectNote(msgs, it) }
             fixed = fit(msgs, fixed)
             val tLlm0 = System.currentTimeMillis()
             // 3.7.109：流式写代码时，call 还没闭合、正式工具卡还没出现；实时把当前已收到的部分 write/edit
             // 内容放进一张临时「正在写入」卡片，模型一边吐代码就能一边看到，不用等 519 行全部写完。
+            // 3.7.169：解析偶尔在某个截断位置失败时不再把已显示的卡收起（否则每 300ms 消失又出现地闪），
+            // 保留上一次预览，等下一次解析成功再更新；本轮结束由正式步骤原位接手。
             var liveStep: AgentStep? = null
             var lastLiveAt = 0L
             val turn = model.complete(msgs.toList()) { raw ->
@@ -508,16 +518,15 @@ class AgentLoop(
                 if (now - lastLiveAt >= 300L) {
                     lastLiveAt = now
                     val live = liveWriteStep(raw, steps.size)
-                    if (live != null) {
+                    if (live != null && live != liveStep) {
                         liveStep = live
+                        livePreviewId = live.id
                         callbacks.onSteps(steps + live)
-                    } else if (liveStep != null) {
-                        liveStep = null
-                        callbacks.onSteps(steps.toList())
                     }
                 }
             }
-            if (liveStep != null) { liveStep = null; callbacks.onSteps(steps.toList()) }
+            val livePreview = liveStep
+            liveStep = null
             android.util.Log.i(AGENT_TAG, "step $calls: llm=${System.currentTimeMillis() - tLlm0}ms msgs=${msgs.size} prompt~${msgs.sumOf { it.content.length / 4 }}tok raw=\"${turn.text.take(500).replace('\n', ' ')}\"")
             if (turn.error != null) return AgentOutcome(turn.text, steps.toList(), AgentStop.ERROR, turn.error)
             // a call written inside unfinished thinking (the stream is cut right after it, so
@@ -822,7 +831,13 @@ class AgentLoop(
                         lastLeadKey = leadKey
                         leadClean
                     }
-                    var step = AgentStep(tool = call.name, args = Args.summary(call.args), lead = leadNow,
+                    // 3.7.169：正式写入/修改步骤沿用临时预览卡的 id，让 Compose 复用同一张卡（不会先消失再出现）。
+                    val previewId = livePreview?.takeIf { live ->
+                        val codeTools = AgentOutput.WRITE_TOOLS + setOf("edit", "edit_file")
+                        live.tool == call.name || (live.tool in codeTools && call.name in codeTools)
+                    }?.id
+                    var step = AgentStep(id = previewId ?: java.util.UUID.randomUUID().toString(),
+                        tool = call.name, args = Args.summary(call.args), lead = leadNow,
                         title = StepTitle.of(call.name, call.args))
                     val stepStart = System.currentTimeMillis()
                     if (tool == null && !unknownRetried) {
@@ -1116,6 +1131,7 @@ class AgentLoop(
 
     private fun publish(s: AgentStep) {
         carry = ""
+        livePreviewId = null
         steps += s; callbacks.onSteps(steps.toList())
         // the turn's text now lives on the step (above its card); the live text starts over.
         callbacks.onText("")

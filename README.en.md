@@ -4,7 +4,7 @@
 > **Modified fork notice (unofficial · AI-assisted modifications)**
 > This repository is an unofficial modified fork of [WWRJ3321/IRIDIS](https://github.com/WWRJ3321/IRIDIS). Original project: <https://github.com/WWRJ3321/IRIDIS>.
 > All changes in this fork from 3.7.55 onward were generated, edited and debugged by an **AI coding assistant (Doubao Work)** under the maintainer's direction, with real-device testing and feedback from the maintainer. Bugs and regressions are possible; for stability and official support, use the original project. The original authors and IRIDIS Authors are not responsible for this fork. Original code, name and trademarks belong to the original authors (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
-> Current fork version: **3.7.168** (fork's own version number, not an official release).
+> Current fork version: **3.7.169** (fork's own version number, not an official release).
 >
 > **Major changes compared with the original:**
 > - **MobiInfer / Hexagon NPU**: integrated Qwen4-35B-A3B and 13 official MobiInfer v0.5.10 NPU block packages; isolated `:mobiinfer` process, built-in ModelScope download source, vision projector/image understanding, thinking mode, 2K–256K context choices (32K default), DFlash2 draft, thermal pause/resume, 180-second no-output watchdog with automatic restart, automatic reload after process exit, and official-aligned performance/thermal tuning.
