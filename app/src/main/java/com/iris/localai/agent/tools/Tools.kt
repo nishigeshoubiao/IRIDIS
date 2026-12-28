@@ -146,8 +146,10 @@ class ToolEnv(
 ) {
     /** 3.7.1 第二包：这次任务里每个文件被 read 了几次（同一个 ToolEnv = 同一次回复），用来提示读到哪了。 */
     internal val reads: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
-    /** 3.7.155：记录本次 edit 后已经读过的行段（from-to）；只拦重复读同一段，不再按连续次数锁死。 */
-    internal val readRanges: MutableMap<String, MutableSet<String>> = java.util.concurrent.ConcurrentHashMap()
+    /** 3.7.147：其中「explicit offset + limit<=40」的定向小读取次数（每个文件最多 2 次）。 */
+    internal val smallReads: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
+    /** 3.7.147：距离上一次成功 edit 后连续 read 该文件的次数；达到 2 次就禁止继续 read。 */
+    internal val readsSinceEdit: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
 }
 
 /** one stand-alone model call (no chat history), used by process_file. */
@@ -300,9 +302,8 @@ object WriteFileTool : AgentTool {
             val appendMode = Args.bool(args, "append") == true
             val bytes = if (appendMode) ext + content.toByteArray(Charsets.UTF_8) else content.toByteArray(Charsets.UTF_8)
             if (env.external?.write(rel, bytes) != true) return ToolResult(false, "Error: no write access to $rel" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
-            val aWarn = WebAudit.toolWarning(rel, if (appendMode) String(ext, Charsets.UTF_8) + content else content)
-            return if (appendMode) ToolResult(true, "OK: appended to $rel ($n bytes)$aWarn", "已追加 $rel · $n 字节")
-            else ToolResult(true, "OK: overwrote $rel ($n bytes)$aWarn", "已覆盖 $rel · $n 字节")
+            return if (appendMode) ToolResult(true, "OK: appended to $rel ($n bytes)", "已追加 $rel · $n 字节")
+            else ToolResult(true, "OK: overwrote $rel ($n bytes)", "已覆盖 $rel · $n 字节")
         }
         val existed = f.isFile
         val append = Args.bool(args, "append") == true && existed
@@ -312,14 +313,12 @@ object WriteFileTool : AgentTool {
             try { f.appendText(content, Charsets.UTF_8) } catch (e: java.io.IOException) {
                 return ToolResult(false, "Error: cannot write $rel: ${e.message}", "无写入权限")
             }
-            val appendWarn = WebAudit.toolWarning(rel, runCatching { f.readText(Charsets.UTF_8) }.getOrDefault(""))
-            return ToolResult(true, "OK: appended $n bytes to $rel$appendWarn", "已追加 $rel · $n 字节")
+            return ToolResult(true, "OK: appended $n bytes to $rel", "已追加 $rel · $n 字节")
         }
         try { f.writeText(content, Charsets.UTF_8) } catch (e: java.io.IOException) {
             return ToolResult(false, "Error: cannot write $rel: ${e.message}" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
         }
-        val aWarn = WebAudit.toolWarning(rel, content)
-        return ToolResult(true, "OK: ${if (existed) "overwrote" else "created"} $rel ($n bytes)$aWarn", "${if (existed) "已覆盖" else "已新建"} $rel · $n 字节")
+        return ToolResult(true, "OK: ${if (existed) "overwrote" else "created"} $rel ($n bytes)", "${if (existed) "已覆盖" else "已新建"} $rel · $n 字节")
     }
 }
 
@@ -455,12 +454,12 @@ object EditFileTool : AgentTool {
             if (env.external?.write(rel, finalOut.toByteArray(Charsets.UTF_8)) != true)
                 return ToolResult(false, "Error: no write access to $rel" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
         }
-        // 成功修改后重置该文件的已读记录：新一轮可以继续按不同位置定向读，只拦重复读同一段。
+        // 3.7.152：成功修改后重置该文件的读取额度（新一轮读→改循环可重新读 4 次/定向 2 次），
+        // 否则长文件改几处后累计读满 4 次就被锁死，模型只能反复重试读取。
         env.reads.remove(rel)
-        env.readRanges.remove(rel)
-        // 3.7.154：改完立刻做 HTML/SVG 静态检查，重复 id、游离 CSS 会让模型在下一步就修掉，不必等预览。
-        val aWarn = WebAudit.toolWarning(rel, finalOut)
-        return ToolResult(true, okText + aWarn, okSummary)
+        env.smallReads.remove(rel)
+        env.readsSinceEdit.remove(rel)
+        return ToolResult(true, okText, okSummary)
     }
 }
 

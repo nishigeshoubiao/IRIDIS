@@ -998,6 +998,7 @@ function walk(node){for(var c=node.firstChild;c;c=c.nextSibling){
 if(document.body)walk(document.body);flush();
 var __e=(window.__irisJsErrors||[]);for(var __i=0;__i<__e.length&&__i<6;__i++){var __s='[页面脚本错误] '+String(__e[__i]).slice(0,900);if(out.indexOf(__s)<0)out.push(__s);}
 var __c=document.querySelectorAll('canvas');if(__c.length){var __cs=[];for(var __j=0;__j<__c.length&&__j<4;__j++)__cs.push((__c[__j].width||0)+'x'+(__c[__j].height||0));out.push('[画布] '+__c.length+' 个 canvas（'+__cs.join(', ')+'），页面可能靠脚本绘制');}
+var __v=document.querySelectorAll('svg');if(__v.length){out.push('[矢量图] '+__v.length+' 个 svg（页面用矢量图形绘制，文字快照为空不代表空页）');}
 return JSON.stringify({title:document.title||'',url:location.href,lines:out.slice(0,1500)});
 })()
 """.trimIndent()

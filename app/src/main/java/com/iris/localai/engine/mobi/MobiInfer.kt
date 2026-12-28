@@ -450,12 +450,13 @@ internal class MobiCore(private val context: Context) {
         }
         val mi = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(mi)
-        // 对齐官方 ModelPrefsStore 的弹性预算：按总内存扣掉系统预留（≥3072 MB 或总内存 20%），
-        // 再按 100 MB 对齐；不再额外压到 11.2 GB，让官方弹性专家缓存能用满官方允许的 W。
+        // 系统预留（≥3072 MB 或总内存 20%）之外，再给 IRIDIS 主进程（Compose + WebView 实测约 2.0 GB）
+        // 留出 2048 + 512 MB，并把专家缓存上限压到 11.2 GB：否则 16 GB 机型的官方预算会把可用内存挤满。
         val totalMb = (mi.totalMem / 1_000_000L).toInt().takeIf { it > 0 } ?: 16_000
         val reserve = maxOf(3072, totalMb / 5)
-        val usable = ((totalMb - reserve) / 100) * 100
-        val budgetMb = maxOf(3800, usable)
+        val hostReserve = 2_048 + 512
+        val usable = ((totalMb - reserve - hostReserve) / 100) * 100
+        val budgetMb = usable.coerceIn(3_800, 11_200)
 
         onProgress(0.03f)
         val e = try {

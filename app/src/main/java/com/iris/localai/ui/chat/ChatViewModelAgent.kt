@@ -23,7 +23,6 @@ import com.iris.localai.agent.core.StepStatus
 import com.iris.localai.agent.core.ToolCall
 import com.iris.localai.agent.core.ToolCallParser
 import com.iris.localai.agent.core.UserDecision
-import com.iris.localai.agent.core.WebAudit
 import com.iris.localai.agent.mcp.McpTool
 import com.iris.localai.agent.tools.AgentTool
 import com.iris.localai.agent.tools.AgentTools
@@ -108,7 +107,7 @@ private val EARLY_PY_PATH = Regex("[,({\\s]\\s*(?:path|file|file_path|filename)\
 private val EARLY_XML_PATH = Regex("(?is)<parameter\\s*(?:=\\s*|name\\s*=\\s*)[\"']?(?:path|file|file_path|filename)[\"']?\\s*>(.*?)<\\s*/\\s*parameter\\s*>")
 private val EARLY_APPEND = Regex("\"(?:append|mode)\"\\s*:\\s*(?:true|\"append\")|\\bappend\\s*=\\s*(?:true|True)")
 
-private fun earlyBlockedWebWrite(raw: String, root: java.io.File): String? {
+private fun earlyBlockedWebWrite(raw: String, root: java.io.File, allowTarget: String? = null): String? {
     val m = EARLY_WRITE_CALL.find(raw) ?: return null
     val from = m.range.first
     val seg = raw.substring(from, minOf(raw.length, from + 900))
@@ -116,6 +115,7 @@ private fun earlyBlockedWebWrite(raw: String, root: java.io.File): String? {
     val path = EARLY_JSON_PATH.find(seg)?.groupValues?.get(1) ?: EARLY_PY_PATH.find(seg)?.groupValues?.get(1) ?: EARLY_XML_PATH.find(seg)?.groupValues?.get(1) ?: return null
     val clean = path.trim().trim('"', '\'', '`').removePrefix("./").removePrefix("/")
     if (clean.isEmpty() || clean.contains("..")) return null
+    if (allowTarget != null && clean == allowTarget.trimStart('/')) return null
     val ext = clean.substringAfterLast('.', "").lowercase()
     if (ext !in setOf("html", "htm", "xhtml", "js", "css")) return null
     val f = java.io.File(root, clean)
@@ -240,6 +240,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     var agentCalls = 0
     /** 3.7.123：分阶段制作网页时，状态胶囊显示当前阶段（而不是第 N 轮）。 */
     var webStagePrefix: String? = null
+    /** 3.7.166：SVG/2D 一次成稿的目标文件；流式提前拦截允许对它 append 续写。 */
+    var webSingleTarget: String? = null
     /** 3.7.127：修复已有网页任务的 4 阶段进度（callbacks.onSteps 里推进）。 */
     var fixProgressHook: ((List<AgentStep>) -> Unit)? = null
     var fixStageNow = 0
@@ -256,10 +258,9 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         GenerationMonitor.begin(convId, conversation.value.title, stop = { stop() })
         GenerationService.start(getApplication())
     }
-    fun setSteps(list: List<AgentStep>, asBase: Boolean = false) {
+    fun setSteps(list: List<AgentStep>) {
         steps = list
-        if (asBase) stepBase = list
-        val raw = if (asBase) list else if (stepBase.isEmpty()) list else stepBase + list
+        val raw = if (stepBase.isEmpty()) list else stepBase + list
         // 3.7.140：累计显示后，同一个计划（plan/todo）被模型反复 set/done 时会叠出多张同名“计划·分批次开发”卡片。
         // 同名计划只保留最后一张（里面是它最新的勾选状态），其余普通工具步骤原样累计。
         val lastPlan = HashMap<String, Int>()
@@ -305,7 +306,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                         sb.append(clean)
                         val fullSoFar = prefix + sb
                         // 3.7.142：一旦看到 write 调用的 path 指向已存在的网页源文件，立刻停住（不等几千字正文生成完）。
-                        if (earlyBlockedPath == null) earlyBlockedWebWrite(fullSoFar, c.agent.sandbox.root)?.let { p ->
+                        if (earlyBlockedPath == null) earlyBlockedWebWrite(fullSoFar, c.agent.sandbox.root, webSingleTarget)?.let { p ->
                             earlyBlockedPath = p
                             cut = true
                             c.engine.cancel(engineOwner)
@@ -593,8 +594,9 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             "\n\n<goal_mode>\n你正在执行持续模式/长期任务：可以并且必须执行多轮，直到 task.md / 用户要求全部完成并实际验证。每轮只做一个工具调用；不要在中途写总结、状态汇报或结束语，也不要问用户要不要继续。只有全部要求都完成、并经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]。未完成前禁止输出 [GOAL_DONE]。\n</goal_mode>"
         else ""
         if (webBuild != null) {
+            webSingleTarget = if (webBuild.singleShot) webBuild.target else null
             c.agent.plans.put(convId, WebBuild.plan(webBuild, 0))
-            // 进度计划由 App 维护，避免模型调用 plan 覆盖掉 6 阶段。
+            // 进度计划由 App 维护，避免模型调用 plan 覆盖掉阶段。
             tools = tools.filterNot { it.name == com.iris.localai.agent.tools.PlanTool.name }
         } else if (fixBuild != null) {
             c.agent.plans.put(convId, WebBuild.plan(fixBuild, 0))
@@ -675,7 +677,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 3.7.1 第二包：完整清单放系统提示末尾（标明仅供参考），变化单独一段；不再挂在用户消息上
         val runBase = com.iris.localai.agent.core.WorkspaceNotes.apply(runBase0, wsNote)
         android.util.Log.i("IrisAgent", "base: ${if (runBase0 === base) "rebuilt" else "continued"} msgs=${runBase.size} prompt~${runBase.sumOf { com.iris.localai.util.TokenEstimator.message(it.content) }}tok")
-        fun buildLoop(goalModeOn: Boolean, fixTaskOn: Boolean, activeTools: List<AgentTool> = tools, maxSteps: Int = Int.MAX_VALUE) = AgentLoop(
+        fun buildLoop(goalModeOn: Boolean, fixTaskOn: Boolean, activeTools: List<AgentTool> = tools) = AgentLoop(
             model = model, tools = activeTools,
             permissionOf = { t -> c.agent.settings.current.permission(t) },
             env = c.agent.env(convId, setOfNotNull(conversation.value.messages.lastOrNull { it.role == Role.USER }?.id, reply.id),
@@ -685,7 +687,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 attachments = userAttachments, selectedSkills = selectedSkillNames, vision = browserVision, userText = userTextNow),
             // 3.7.133：普通模式 / 修复网页 / 持续模式都不再限制工具调用次数（原固定 8/10/24/60 步上限会
             // 让修复任务在还没改完时就被迫停下）；循环和无解由 AgentLoop 的重复调用/连续失败检测负责收尾。
-            callbacks = callbacks, maxSteps = maxSteps,
+            callbacks = callbacks, maxSteps = Int.MAX_VALUE,
             contextBudget = budget,
             answerOf = { ThinkParser.parse(it, expectThinking = prefix.isNotEmpty()).answer },
             // 可取消：停止生成时中断工具线程（浏览器等待、网络读取会立即抛出），不再空等到 sleep 结束。
@@ -800,7 +802,6 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             var prevReport = ""
             var partialNote: String? = null
             var batchIdx = startAt
-            val runStartMs = System.currentTimeMillis()
             while (batchIdx < planSteps.size) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, batchIdx))
@@ -814,25 +815,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     // 3.7.139：每批从已完成批次的内容后面继续显示，旧步骤/旧文字不再整块消失再长出来（聊天界面就不会一批一跳）。
                     stepBase = allSteps.toList()
                     agentTextPrefix = if (reports.isEmpty()) "" else reports.joinToString("\n\n") + "\n\n"
-                    // 3.7.154：每批开始前自动检查当前 HTML 的重复 id / <style> 外 CSS / 重复关键帧，直接把问题写进提示词让本批顺手清理；
-                    // 最后一批且浏览器工具可用时，强制要求打开本地页面验证并检查脚本错误，不再只凭模型口头声称“效果完成”。
-                    val rootNow = c.agent.sandbox.root
-                    val auditRel = runCatching {
-                        plannedTarget?.takeIf { java.io.File(rootNow, it).isFile } ?: rootNow.walkTopDown().maxDepth(2)
-                            .filter { it.isFile && it.length() > 0 && WebAudit.webExt(it.name) && it.lastModified() >= runStartMs - 2000 }
-                            .maxByOrNull { it.lastModified() }?.relativeTo(rootNow)?.path
-                    }.getOrNull()
-                    val auditNote = auditRel?.let { rel ->
-                        runCatching {
-                            val issues = WebAudit.note(rel, java.io.File(rootNow, rel).readText(Charsets.UTF_8))
-                            if (issues.isBlank()) "" else
-                                "\n\n[HTML 静态检查] 当前 $rel 存在结构问题：$issues。本批必须先用 edit 修复（重复元素只保留一份，<style> 外的 @keyframes/CSS 移到 style 内或删除，重复关键帧只留一份），再继续本批任务；不要重复插入已有元素。"
-                        }.getOrDefault("")
-                    }.orEmpty()
-                    val verifyNote = if (batchIdx == planSteps.lastIndex && tools.any { it.name == "browser" })
-                        "\n\n【最后一批 · 必须验证】改完后必须调用 browser(action=\"open\", url=\"目标文件名.html\") 实际打开页面（本地文件会自动映射到 127.0.0.1 预览），检查返回结果：若出现「页面脚本错误」「脚本错误」「网页无法打开」或 (empty page)，按报错行用 edit 修复并再次 open，直到没有错误；若仍有重复 id 或 <style> 外的 CSS，也要先修掉。没有打开验证过，禁止在汇报里说「效果已完成/动画正常」。"
-                    else ""
-                    val prompt = BatchPlanner.batchPrompt(batchTask, planSteps, batchIdx, prevReport, if (attempt > 0) batchError else null) + existingWebNote + auditNote + verifyNote
+                    val prompt = BatchPlanner.batchPrompt(batchTask, planSteps, batchIdx, prevReport, if (attempt > 0) batchError else null) + existingWebNote
                     // 3.7.153：计划里点名的目标网页已存在时，本批直接移除 write/write_file。
                     // 只靠提示词禁止，模型仍会反复调用 write(path) 且漏写 content，撞上「缺少参数」后被停用，
                     // 接着谎称 write 不可用/文件不存在并让用户手动建文件；移除后只能用 read/edit 改原文件。
@@ -883,17 +866,6 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             agentTextPrefix = ""
             steps = allSteps.toList()
             setSteps(steps)
-            // 3.7.154：收尾再查一次本轮改过的 HTML；模型若没按 [HTML 静态检查] 清理干净，明确写进最终回复，不把问题藏起来。
-            val residualAudit = if (completed == planSteps.size) runCatching {
-                val rootEnd = c.agent.sandbox.root
-                val endRel = plannedTarget?.takeIf { java.io.File(rootEnd, it).isFile } ?: rootEnd.walkTopDown().maxDepth(2)
-                    .filter { it.isFile && it.length() > 0 && WebAudit.webExt(it.name) && it.lastModified() >= runStartMs - 2000 }
-                    .maxByOrNull { it.lastModified() }?.relativeTo(rootEnd)?.path
-                endRel?.let { rel ->
-                    val issues = WebAudit.note(rel, java.io.File(rootEnd, rel).readText(Charsets.UTF_8))
-                    if (issues.isBlank()) "" else "$rel 仍有结构问题：$issues"
-                }.orEmpty()
-            }.getOrDefault("") else ""
             if (completed < planSteps.size) {
                 val msg = "分批执行停在第 ${completed + 1}/${planSteps.size} 批「${planSteps[completed]}」：${failReason ?: "未完成"}。\n" +
                     "已完成 $completed 批，进度卡片保留在工作区；回复「继续」会从这一批接着做。"
@@ -907,8 +879,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     lastText.isNotBlank() && !AgentOutput.looksLikeContinueAsk(lastText) && !AgentOutput.looksLikeHtmlOrSceneCode(lastText) -> lastText.takeLast(800)
                     else -> "已按 ${planSteps.size} 个批次完成：${planTitle}。"
                 }
-                val finalSummary = summary + if (residualAudit.isNotBlank()) "\n\n自动结构检查提醒：$residualAudit。可回复「继续修复」，我会按检查结果定位并清理。" else ""
-                o = AgentOutcome(finalSummary, allSteps.toList(), AgentStop.DONE, transcript = lastOutcome?.transcript ?: runBase)
+                o = AgentOutcome(summary, allSteps.toList(), AgentStop.DONE, transcript = lastOutcome?.transcript ?: runBase)
             }
         } else if (webBuild == null) {
             o = loop.run(runBase)
@@ -920,34 +891,143 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 if (finalStage > 0) c.agent.plans.put(convId, WebBuild.plan(fixBuild, finalStage))
                 else c.agent.plans.clear(convId)
             }
-        } else {
-            // 3.7.155：网页任务分批写 → 每批写完 App 自动静态检查+browser 测试 → 通过才做下一批 → 最后整合复验。
-            val webVerifyEnv = if (tools.any { it.name == "browser" }) {
-                c.agent.env(
-                    convId, emptySet(),
-                    enabledTools = tools.filter { it.name == "browser" },
-                    outputTokens = 1800,
-                    vision = false,
-                    userText = userTextNow,
-                )
-            } else null
-            o = runWebBuildPipeline(
-                webBuild = webBuild,
-                root = c.agent.sandbox.root,
-                runBase = runBase,
-                verifyEnv = webVerifyEnv,
-                runStage = { input, cap -> buildLoop(false, false, tools, maxSteps = cap).run(input) },
-                onStageStart = { idx, total, title ->
-                    webStagePrefix = I18n.s(R.string.web_build_stage, "${idx + 1}", "$total", title)
+        } else if (webBuild.singleShot) {
+            // 3.7.166：简单 SVG/2D 页面一次成稿：不拆批次，只做一次最终浏览器验证。
+            val root = c.agent.sandbox.root
+            val n = webBuild.stages.size
+            var lastOutcome: AgentOutcome? = null
+            var wrote = false
+            webStagePrefix = I18n.s(R.string.web_build_stage, "1", "$n", webBuild.stages[0].title)
+            act(webStagePrefix!!.trim().trimEnd('·', ' '))
+            for (attempt in 0 until 2) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val info = WebBuild.fileInfo(root, webBuild.target)
+                val prompt = WebBuild.singlePrompt(webBuild, info, retry = attempt > 0)
+                val prev = lastOutcome
+                val runInput = if (prev?.transcript?.isNotEmpty() == true) {
+                    prev.transcript + PromptMessage(PromptMessage.USER, prompt)
+                } else {
+                    runBase + PromptMessage(PromptMessage.USER, prompt)
+                }
+                lastOutcome = loop.run(runInput)
+                val f = WebBuild.resolve(root, webBuild.target)
+                val text = if (f.isFile) runCatching { f.readText() }.getOrNull().orEmpty() else ""
+                if (f.isFile && f.length() > 0L && (text.contains("<html", true) || text.contains("<svg", true))) {
+                    wrote = true
+                    break
+                }
+                android.util.Log.w(GEN_TAG, "single web build no html (attempt ${attempt + 1})")
+            }
+            if (!wrote) {
+                webStagePrefix = null
+                val msg = "网页还没生成出来：没有把内容写进 ${webBuild.target}。\n回复「继续」可以重试一次。"
+                o = AgentOutcome(msg, lastOutcome?.steps ?: steps, AgentStop.ERROR, "没有写入 ${webBuild.target}")
+            } else {
+                // 文件如果没写到 </html>（被截断/模型提前停下），先催促 append 补齐，再兜底闭合。
+                if (!WebBuild.looksComplete(root, webBuild.target)) {
+                    val prev = lastOutcome
+                    val contInput = if (prev?.transcript?.isNotEmpty() == true) {
+                        prev.transcript + PromptMessage(PromptMessage.USER, WebBuild.singleContinuePrompt(webBuild))
+                    } else {
+                        runBase + PromptMessage(PromptMessage.USER, WebBuild.singleContinuePrompt(webBuild))
+                    }
+                    lastOutcome = loop.run(contInput)
+                }
+                WebBuild.ensureClosed(root, webBuild.target)
+                var verified = WebBuild.isBrowserVerified(lastOutcome?.steps.orEmpty(), webBuild.target)
+                c.agent.plans.put(convId, WebBuild.plan(webBuild, 1))
+                if (!verified) {
+                    webStagePrefix = I18n.s(R.string.web_build_stage, "2", "$n", webBuild.stages[1].title)
                     act(webStagePrefix!!.trim().trimEnd('·', ' '))
-                },
-                onPlan = { stage -> c.agent.plans.put(convId, WebBuild.plan(webBuild, stage)) },
-                onSteps = { list ->
-                    steps = list
-                    setSteps(list, asBase = true)
-                },
-            )
+                    val prev = lastOutcome
+                    val verifyInput = if (prev?.transcript?.isNotEmpty() == true) {
+                        prev.transcript + PromptMessage(PromptMessage.USER, WebBuild.singleVerifyPrompt(webBuild))
+                    } else {
+                        runBase + PromptMessage(PromptMessage.USER, WebBuild.singleVerifyPrompt(webBuild))
+                    }
+                    lastOutcome = loop.run(verifyInput)
+                    WebBuild.ensureClosed(root, webBuild.target)
+                    verified = WebBuild.isBrowserVerified(lastOutcome?.steps.orEmpty(), webBuild.target)
+                }
+                webStagePrefix = null
+                val info = WebBuild.fileInfo(root, webBuild.target)
+                if (verified) {
+                    c.agent.plans.put(convId, WebBuild.plan(webBuild, n))
+                    val rawFinal = lastOutcome?.finalText?.trim().orEmpty()
+                    val tail = if (rawFinal.isNotBlank() && !AgentOutput.looksLikeContinueAsk(rawFinal) && !AgentOutput.looksLikeHtmlOrSceneCode(rawFinal)) rawFinal.takeLast(500) else ""
+                    val summary = buildString {
+                        if (tail.isNotBlank()) append(tail).append("\n\n")
+                        append("网页已完整写入工作区：").append(webBuild.target)
+                        if (info != null) append("（").append(info.lines).append(" 行 / ").append(info.bytes).append(" 字节）")
+                        append("，并已通过浏览器打开检查。")
+                    }
+                    o = AgentOutcome(summary, lastOutcome?.steps ?: steps, AgentStop.DONE, transcript = lastOutcome?.transcript ?: runBase)
+                } else {
+                    c.agent.plans.put(convId, WebBuild.plan(webBuild, 1))
+                    val msg = "网页已写入 ${webBuild.target}（${info?.lines ?: 0} 行），但自动浏览器验证还没通过（页面空白或脚本报错）。\n回复「继续」可接着修。"
+                    o = AgentOutcome(msg, lastOutcome?.steps ?: steps, AgentStop.ERROR, "浏览器验证未通过")
+                }
+            }
+        } else {
+            // 3.7.123：6 个阶段逐个跑；只有文件真的发生变化才把进度推进到下一阶段。
+            val n = webBuild.stages.size
+            val root = c.agent.sandbox.root
+            var lastOutcome: AgentOutcome? = null
+            var failedStage = -1
+            var failReason: String? = null
+            for (idx in 0 until n) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val stage = webBuild.stages[idx]
+                c.agent.plans.put(convId, WebBuild.plan(webBuild, idx))
+                webStagePrefix = I18n.s(R.string.web_build_stage, "${idx + 1}", "$n", stage.title)
+                act(webStagePrefix!!.trim().trimEnd('·', ' '))
+                val before = WebBuild.fingerprint(root, webBuild.target)
+                var attempt = 0
+                var changed = false
+                while (attempt < 2) {
+                    val info = WebBuild.fileInfo(root, webBuild.target)
+                    val prompt = WebBuild.stagePrompt(webBuild, idx, info, retry = attempt > 0)
+                    val prev = lastOutcome
+                    val runInput = if (prev?.transcript?.isNotEmpty() == true) {
+                        prev.transcript + PromptMessage(PromptMessage.USER, prompt)
+                    } else {
+                        runBase + PromptMessage(PromptMessage.USER, prompt)
+                    }
+                    lastOutcome = loop.run(runInput)
+                    val after = WebBuild.fingerprint(root, webBuild.target)
+                    changed = if (idx == 0) after != null && !after.startsWith("0:") else after != null && after != before
+                    if (changed) break
+                    attempt++
+                    android.util.Log.w(GEN_TAG, "web build stage ${idx + 1}/$n no file change (attempt $attempt)")
+                }
+                if (!changed) {
+                    failedStage = idx
+                    failReason = "第 ${idx + 1}/$n 阶段「${stage.title}」没有把代码写进 ${webBuild.target}"
+                    break
+                }
+                android.util.Log.i(GEN_TAG, "web build stage ${idx + 1}/$n done: ${WebBuild.fileInfo(root, webBuild.target)?.lines ?: 0} lines")
+                c.agent.plans.put(convId, WebBuild.plan(webBuild, idx + 1))
+            }
             webStagePrefix = null
+            if (failedStage >= 0) {
+                c.agent.plans.put(convId, WebBuild.plan(webBuild, failedStage))
+                val msg = "网页还没生成完成：停在第 ${failedStage + 1}/$n 阶段「${webBuild.stages[failedStage].title}」，$failReason。\n" +
+                    "已写入的部分保存在工作区 ${webBuild.target}；回复「继续」可以接着做。"
+                o = AgentOutcome(msg, lastOutcome?.steps ?: steps, AgentStop.ERROR, failReason)
+            } else {
+                WebBuild.ensureClosed(root, webBuild.target)
+                c.agent.plans.put(convId, WebBuild.plan(webBuild, n))
+                val info = WebBuild.fileInfo(root, webBuild.target)
+                val rawFinal = lastOutcome?.finalText?.trim().orEmpty()
+                val tail = if (rawFinal.isNotBlank() && !AgentOutput.looksLikeContinueAsk(rawFinal) && !AgentOutput.looksLikeHtmlOrSceneCode(rawFinal)) rawFinal.takeLast(600) else ""
+                val summary = buildString {
+                    if (tail.isNotBlank()) append(tail).append("\n\n")
+                    append("网页已按 ").append(n).append(" 个阶段完成并写入工作区：").append(webBuild.target)
+                    if (info != null) append("（").append(info.lines).append(" 行 / ").append(info.bytes).append(" 字节）")
+                    append("。")
+                }
+                o = AgentOutcome(summary, lastOutcome?.steps ?: steps, AgentStop.DONE, transcript = lastOutcome?.transcript ?: runBase)
+            }
         }
         outcome = o
         // only the final answer is spoken (no tool blocks, no reasoning). 2.1.9: most of it
@@ -978,13 +1058,9 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             else st
         }
         val err = failure ?: o?.error
-        // 3.7.155：不再给用户留空白气泡：停止、失败、空回复都给出明确文字。
+        // 3.7.153：不再给用户留一个完全空白的气泡；没报错却没正文时提示可以「继续」重试。
         val finalText = rawFinalText.ifBlank {
-            when {
-                cancelled -> "已停止生成；已完成的修改保留在工作区，回复「继续」可接着做。"
-                err != null -> "本轮执行失败：${err.take(160)}"
-                else -> "这次没有生成有效回复，请回复「继续」或重试。"
-            }
+            if (err == null && !cancelled) "这次没有生成有效回复，请回复「继续」或重试。" else rawFinalText
         }
         conversation.update { conv ->
             conv.copy(messages = conv.messages.map {
@@ -1002,6 +1078,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             })
         }
         if (err != null && finalText.isNotBlank()) notice.value = err
+        webSingleTarget = null
         agentTranscript = o?.transcript?.takeIf { it.isNotEmpty() && !cancelled && finalText.isNotBlank() }
             ?.let { AgentTranscript(convId, reply.id, finalText, it) }
         _stream.value = null
