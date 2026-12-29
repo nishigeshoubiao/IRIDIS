@@ -15,6 +15,8 @@
 > - **Streaming code view and UI/performance**: live "writing" cards and code previews, context-length selector, tok/s excluding thermal pauses, image size memory, and merged upstream 3.7.1 updates.
 >
 > See [CHANGELOG.md](CHANGELOG.md) and the in-app release notes for details; build instructions are in [docs/BUILD.md](docs/BUILD.md).
+>
+> **Live demo (GitHub Pages):** [Pelican riding a bicycle SVG animation & HQ quantization notes](https://nishigeshoubiao.github.io/IRIDIS/) — the animation autoplays on load, followed by a clear explanation of Qwen4-35B-A3B H-Quant tiers (HQ2 / Mix23 / HQ3 / HQ4 / HQ5) and how they compare with K / K_M / IQ.
 
 
 <p align="center">

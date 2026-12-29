@@ -15,6 +15,9 @@
 > - **写代码展示与性能界面**：流式「正在写入」卡片与代码预览、修复已写代码的预览、上下文档位自由切换、MobiInfer 的 tok/s 不再计入温控暂停时间、生图尺寸记忆，并合并上游 3.7.1 的多轮更新。
 >
 > 更完整的改动见 [CHANGELOG.md](CHANGELOG.md) 与 App 内「更新说明」；构建方法见 [docs/BUILD.md](docs/BUILD.md)。
+>
+> **在线演示（GitHub Pages）：** [鹈鹕骑自行车 SVG 动画与 HQ 模型量化说明](https://nishigeshoubiao.github.io/IRIDIS/) — 打开自动播放动画；页面写清了 Qwen4-35B-A3B 的 HQ2 / Mix23 / HQ3 / HQ4 / HQ5 五档 H-Quant，以及它们和 K / K_M / IQ 量化的区别。
+
 
 
 <p align="center">

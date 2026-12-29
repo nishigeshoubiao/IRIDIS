@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IRIDIS · 鹈鹕骑自行车 SVG 动画与 HQ 模型量化说明</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🚲%3C/text%3E%3C/svg%3E">
+<meta name="description" content="由 IRIDIS 本地模型生成的纯 SVG + JS 鹈鹕骑自行车动画，附带 Qwen4-35B-A3B 的 H-Quant（HQ2/Mix23/HQ3/HQ4/HQ5）模型量化说明，对比 K、K_M 与 IQ。">
+<style>
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:radial-gradient(circle at 50% 0%,#20415f,#0e2137 58%,#091627 100%);
+       font-family:"PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;color:#eaf3ff;line-height:1.7}
+  a{color:#8fd4ff;text-decoration:none}
+  a:hover{text-decoration:underline}
+  .hero{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:28px 16px 40px}
+  .eyebrow{font-size:12px;letter-spacing:1.5px;color:#9fc3e8;border:1px solid rgba(143,212,255,.35);
+           background:rgba(143,212,255,.09);border-radius:999px;padding:5px 14px;margin-bottom:14px}
+  h1{margin:0 0 6px;font-size:24px;font-weight:700;letter-spacing:3px;text-align:center}
+  p.sub{margin:0 0 18px;font-size:13px;opacity:.76;text-align:center;padding:0 12px}
+  .card{width:min(95vw,980px);border-radius:18px;overflow:hidden;
+        box-shadow:0 24px 60px rgba(0,0,0,.5),0 0 0 1px rgba(255,255,255,.14)}
+  svg{display:block;width:100%;height:auto}
+  .hint{margin:12px 0 0;font-size:12px;color:#9fc3e8;opacity:.85;text-align:center}
+  .info{width:min(96vw,980px);margin:0 auto;padding:0 0 60px}
+  .panel{background:rgba(16,40,68,.72);border:1px solid rgba(143,212,255,.18);border-radius:18px;
+         padding:22px 24px;margin:16px 0;box-shadow:0 14px 36px rgba(0,0,0,.22)}
+  .panel h2{margin:0 0 10px;font-size:19px;letter-spacing:.5px;color:#ffffff}
+  .panel h3{margin:16px 0 8px;font-size:15px;color:#dcecff}
+  .panel p{margin:8px 0;color:#c9dcf2;font-size:14px}
+  .panel strong{color:#ffffff}
+  .lead{font-size:15px!important;color:#e3effb!important}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
+  .chip{font-size:12px;color:#bfe6ff;background:rgba(143,212,255,.1);border:1px solid rgba(143,212,255,.22);
+        border-radius:999px;padding:4px 10px}
+  .table-wrap{overflow-x:auto;margin-top:10px;-webkit-overflow-scrolling:touch}
+  table{width:100%;border-collapse:collapse;font-size:13px;min-width:620px}
+  th,td{padding:10px 11px;text-align:left;vertical-align:top;border-bottom:1px solid rgba(143,212,255,.15)}
+  th{color:#9fc3e8;font-weight:600;background:rgba(143,212,255,.07);white-space:nowrap}
+  td{color:#d6e6f7}
+  tr:last-child td{border-bottom:0}
+  .rec{color:#8ef0b0;font-weight:600}
+  .warn{color:#ffd27d}
+  ul{margin:8px 0 0;padding-left:22px;color:#c9dcf2;font-size:14px}
+  li{margin:5px 0}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;
+       background:rgba(143,212,255,.12);border:1px solid rgba(143,212,255,.16);border-radius:6px;padding:1px 5px;color:#d8f0ff}
+  .footer{max-width:980px;margin:0 auto;padding:0 4px 46px;color:#87a5c5;font-size:12px;text-align:center}
+  .footer a{color:#9ed7ff}
+  @media (max-width:640px){
+    .hero{min-height:auto;padding-top:22px}
+    h1{font-size:20px;letter-spacing:2px}
+    .panel{padding:18px 16px;border-radius:14px}
+    .panel h2{font-size:17px}
+  }
+</style>
+</head>
+<body>
+<header class="hero">
+  <span class="eyebrow">IRIDIS · 本地模型生成示例 · 动画自动播放</span>
+  <h1>鹈鹕的兜风时间</h1>
+  <p class="sub">纯 SVG + JS 动画：车轮飞转 · 双腿蹬踏 · 身体起伏 · 喉囊里的小鱼一晃一晃</p>
+  <div class="card">
+<svg id="scene" viewBox="0 0 800 500" xmlns="http://www.w3.org/2000/svg" aria-label="鹈鹕骑自行车的动画">
+  <defs>
+    <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7fd3f7"/><stop offset="65%" stop-color="#bdeaff"/><stop offset="100%" stop-color="#eafaff"/>
+    </linearGradient>
+    <radialGradient id="sunGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff3b0" stop-opacity=".95"/><stop offset="100%" stop-color="#ffe680" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="grassGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7ec46a"/><stop offset="100%" stop-color="#4f9b52"/>
+    </linearGradient>
+    <linearGradient id="roadGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6b7480"/><stop offset="100%" stop-color="#454c57"/>
+    </linearGradient>
+    <linearGradient id="bodyGrad" x1="0" y1="0" x2="0.3" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#e6e9ef"/>
+    </linearGradient>
+    <linearGradient id="pouchGrad" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#ffcf7a"/><stop offset="100%" stop-color="#f79b3c"/>
+    </linearGradient>
+  </defs>
+
+  <!-- ================= 背景 ================= -->
+  <rect x="0" y="0" width="800" height="412" fill="url(#skyGrad)"/>
+  <circle cx="690" cy="76" r="86" fill="url(#sunGlow)"/>
+  <circle cx="690" cy="76" r="34" fill="#ffd35a"/>
+
+  <g id="clouds" fill="#ffffff" opacity=".92">
+    <g class="cloud" data-x="120" data-y="70" data-s="16">
+      <ellipse cx="0" cy="0" rx="42" ry="20"/><ellipse cx="-30" cy="8" rx="26" ry="14"/>
+      <ellipse cx="30" cy="7" rx="30" ry="15"/><ellipse cx="6" cy="-14" rx="24" ry="16"/>
+    </g>
+    <g class="cloud" data-x="420" data-y="130" data-s="11">
+      <ellipse cx="0" cy="0" rx="34" ry="15"/><ellipse cx="-24" cy="6" rx="20" ry="11"/>
+      <ellipse cx="24" cy="5" rx="22" ry="12"/>
+    </g>
+    <g class="cloud" data-x="640" data-y="200" data-s="22">
+      <ellipse cx="0" cy="0" rx="48" ry="17"/><ellipse cx="-34" cy="7" rx="24" ry="12"/>
+      <ellipse cx="34" cy="6" rx="26" ry="13"/>
+    </g>
+  </g>
+
+  <!-- 远山 / 丘陵 -->
+  <path d="M0,392 L70,300 L130,352 L200,282 L270,360 L340,306 L410,392 Z" fill="#a7cfe2"/>
+<path d="M360,395 L470,312 L545,368 L625,300 L700,362 L760,320 L800,395 Z" fill="#8fbfd8"/>
+  <path d="M-40,395 Q120,330 260,392 T560,392 T860,392 L860,400 L-40,400 Z" fill="#7fb0cc"/>
+
+  <!-- 中景树 -->
+  <g id="trees" opacity=".9">
+    <g transform="translate(90,395)"><rect x="-4" y="-26" width="8" height="26" fill="#6b4a2f"/><circle cx="0" cy="-40" r="26" fill="#5aa861"/><circle cx="-16" cy="-28" r="17" fill="#4e9a56"/><circle cx="17" cy="-30" r="15" fill="#4e9a56"/></g>
+    <g transform="translate(600,395)"><rect x="-5" y="-32" width="10" height="32" fill="#6b4a2f"/><circle cx="0" cy="-50" r="30" fill="#57a35e"/><circle cx="-20" cy="-34" r="18" fill="#4c9654"/></g>
+    <g transform="translate(740,395)"><rect x="-3" y="-22" width="7" height="22" fill="#6b4a2f"/><circle cx="0" cy="-34" r="21" fill="#5fae65"/></g>
+  </g>
+
+  <!-- 草地 -->
+  <rect x="0" y="394" width="800" height="56" fill="url(#grassGrad)"/>
+  <path d="M0,394 Q200,384 400,394 T800,394 L800,402 L0,402 Z" fill="#8ed177"/>
+
+  <!-- 滚动的路边草丛（视差） -->
+  <g id="bushes">
+    <g class="tuft" data-x="-60"><path d="M0,432 q6,-20 12,0 z" fill="#3f8a49"/><path d="M10,432 q7,-26 14,0 z" fill="#489a52"/><path d="M-12,432 q6,-16 12,0 z" fill="#3f8a49"/></g>
+    <g class="tuft" data-x="120"><circle cx="0" cy="428" r="12" fill="#479253"/><circle cx="14" cy="431" r="9" fill="#3d854a"/></g>
+    <g class="tuft" data-x="300"><path d="M0,433 q6,-22 12,0 z" fill="#43904d"/><path d="M12,433 q7,-18 14,0 z" fill="#3c8347"/></g>
+    <g class="tuft" data-x="470"><circle cx="0" cy="429" r="11" fill="#4a9656"/><path d="M-16,433 q6,-20 12,0 z" fill="#3f8a49"/></g>
+    <g class="tuft" data-x="650"><path d="M0,432 q7,-24 14,0 z" fill="#449150"/><circle cx="18" cy="430" r="10" fill="#3d854a"/></g>
+    <g class="tuft" data-x="830"><path d="M0,432 q6,-19 12,0 z" fill="#3f8a49"/><circle cx="-14" cy="430" r="9" fill="#479253"/></g>
+  </g>
+
+  <!-- 道路 -->
+  <rect x="0" y="446" width="800" height="54" fill="url(#roadGrad)"/>
+  <rect x="0" y="446" width="800" height="4" fill="#9aa3ad"/>
+  <g id="roadDash" fill="#f2e9c8">
+    <rect x="-100" y="470" width="52" height="7" rx="3"/><rect x="-10" y="470" width="52" height="7" rx="3"/>
+    <rect x="80" y="470" width="52" height="7" rx="3"/><rect x="170" y="470" width="52" height="7" rx="3"/>
+    <rect x="260" y="470" width="52" height="7" rx="3"/><rect x="350" y="470" width="52" height="7" rx="3"/>
+    <rect x="440" y="470" width="52" height="7" rx="3"/><rect x="530" y="470" width="52" height="7" rx="3"/>
+    <rect x="620" y="470" width="52" height="7" rx="3"/><rect x="710" y="470" width="52" height="7" rx="3"/>
+    <rect x="800" y="470" width="52" height="7" rx="3"/>
+  </g>
+<!-- ================= 自行车 + 鹈鹕（整体随路面轻微起伏） ================= -->
+  <g id="rider" transform="translate(0,0)">
+
+    <!-- 后轮 -->
+    <g id="wheelRear" transform="translate(300,410)">
+      <circle r="42" fill="none" stroke="#2c3038" stroke-width="7"/>
+      <circle r="42" fill="none" stroke="#5b6270" stroke-width="2"/>
+      <g class="spokes" stroke="#dfe6ef" stroke-width="1.6">
+        <line x1="-38" y1="0" x2="38" y2="0"/><line x1="0" y1="-38" x2="0" y2="38"/>
+        <line x1="-27" y1="-27" x2="27" y2="27"/><line x1="-27" y1="27" x2="27" y2="-27"/>
+        <line x1="-35" y1="-15" x2="35" y2="15"/><line x1="-15" y1="-35" x2="15" y2="35"/>
+        <line x1="-35" y1="15" x2="35" y2="-15"/><line x1="-15" y1="35" x2="15" y2="-35"/>
+      </g>
+      <circle r="6" fill="#c9d2de" stroke="#7b8492" stroke-width="2"/>
+    </g>
+
+    <!-- 前轮 -->
+    <g id="wheelFront" transform="translate(470,410)">
+      <circle r="42" fill="none" stroke="#2c3038" stroke-width="7"/>
+      <circle r="42" fill="none" stroke="#5b6270" stroke-width="2"/>
+      <g class="spokes" stroke="#dfe6ef" stroke-width="1.6">
+        <line x1="-38" y1="0" x2="38" y2="0"/><line x1="0" y1="-38" x2="0" y2="38"/>
+        <line x1="-27" y1="-27" x2="27" y2="27"/><line x1="-27" y1="27" x2="27" y2="-27"/>
+        <line x1="-35" y1="-15" x2="35" y2="15"/><line x1="-15" y1="-35" x2="15" y2="35"/>
+        <line x1="-35" y1="15" x2="35" y2="-15"/><line x1="-15" y1="35" x2="15" y2="-35"/>
+      </g>
+      <circle r="6" fill="#c9d2de" stroke="#7b8492" stroke-width="2"/>
+    </g>
+
+    <!-- 车架 -->
+    <g id="frame" fill="none" stroke="#e0483f" stroke-width="8" stroke-linecap="round">
+      <path d="M300,410 L385,420"/>
+      <path d="M300,410 L330,336"/>
+      <path d="M330,336 L385,420"/>
+      <path d="M385,420 L452,342"/>
+      <path d="M330,336 L446,336"/>
+      <path d="M446,330 L462,378" stroke="#c93b33" stroke-width="9"/>
+      <path d="M452,342 L470,410" stroke="#b93a32" stroke-width="7"/>
+    </g>
+    <!-- 车把与座垫 -->
+    <g id="cockpit">
+      <path d="M446,330 L448,314 Q450,304 462,304 L492,308" fill="none" stroke="#8d97a6" stroke-width="6" stroke-linecap="round"/>
+      <path d="M486,300 q12,-2 12,8" fill="none" stroke="#2f3440" stroke-width="7" stroke-linecap="round"/>
+      <rect x="308" y="322" width="46" height="12" rx="6" fill="#2f3440" transform="rotate(-6 331 328)"/>
+    </g>
+<!-- 链条（虚线滚动模拟传动） -->
+    <g fill="none" stroke="#3a3f49" stroke-width="3">
+      <path id="chainTop" d="M385,406 L300,404"/>
+      <path id="chainBot" d="M385,434 L300,416"/>
+    </g>
+    <circle cx="385" cy="420" r="17" fill="#cfd6e0" stroke="#7b8492" stroke-width="3"/>
+    <circle cx="300" cy="410" r="9" fill="#cfd6e0" stroke="#7b8492" stroke-width="3"/>
+
+    <!-- 脚踏（JS 定位） -->
+    <g id="crank">
+      <line id="crankArmFar" x1="385" y1="420" x2="385" y2="398" stroke="#5a6270" stroke-width="6" stroke-linecap="round"/>
+      <rect id="pedalFar" x="-13" y="-4" width="26" height="8" rx="3" fill="#2f3440"/>
+    </g>
+
+    <!-- 鹈鹕：尾巴 -->
+    <path d="M292,252 L232,214 L246,246 L228,262 L288,272 Z" fill="#eef1f6" stroke="#cfd6df" stroke-width="2"/>
+
+    <!-- 鹈鹕：远侧腿（在身体后面） -->
+    <path id="legFarShape" d="" fill="none" stroke="#e8a33c" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+
+
+    <!-- 鹈鹕：身体 -->
+    <ellipse cx="345" cy="270" rx="66" ry="52" fill="url(#bodyGrad)" stroke="#cfd6df" stroke-width="2" transform="rotate(-8 345 270)"/>
+    <path d="M300,300 q40,26 92,-4 q-30,34 -92,10 z" fill="#dfe4ec"/>
+
+    <!-- 鹈鹕：脖子 + 头 -->
+    <g id="head">
+      <path d="M372,238 Q396,196 440,180 L456,206 Q412,222 396,254 Z" fill="#f7f9fc" stroke="#cfd6df" stroke-width="2"/>
+      <ellipse cx="456" cy="176" rx="28" ry="24" fill="#ffffff" stroke="#cfd6df" stroke-width="2"/>
+      <!-- 喉囊 -->
+      <path id="pouch" d="" fill="url(#pouchGrad)" stroke="#e08f2e" stroke-width="2.5"/>
+      <!-- 上喙 -->
+      <path d="M476,166 L602,196 Q606,203 598,205 L474,186 Z" fill="#ffbe4d" stroke="#e08f2e" stroke-width="2.5"/>
+      <path d="M476,172 L596,199" stroke="#e0a33c" stroke-width="2" fill="none"/>
+      <!-- 眼睛 -->
+      <circle cx="462" cy="168" r="6.5" fill="#ffffff" stroke="#b9c2ce" stroke-width="1.5"/>
+      <circle id="pupil" cx="464" cy="168" r="3.4" fill="#20262f"/>
+    </g>
+
+    <!-- 鹈鹕：翅膀（扶车把） -->
+    <path d="M356,244 Q404,244 434,278 Q468,300 492,306 Q470,318 442,306 Q400,290 372,286 Z"
+          fill="#f2f5fa" stroke="#cfd6df" stroke-width="2"/>
+    <path d="M392,262 q18,14 40,22" fill="none" stroke="#d8dee7" stroke-width="2.5"/>
+
+    <!-- 鹈鹕：近侧腿 -->
+    <path id="legNearShape" d="" fill="none" stroke="#f5b34a" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <g id="crankNear">
+      <line id="crankArmNear" x1="385" y1="420" x2="385" y2="442" stroke="#6b7480" stroke-width="7" stroke-linecap="round"/>
+      <rect id="pedalNear" x="-14" y="-4.5" width="28" height="9" rx="3.5" fill="#2f3440"/>
+    </g>
+  </g>
+
+  <!-- 前景速度线 -->
+  <g id="speedLines" stroke="#ffffff" stroke-width="3" opacity=".55" stroke-linecap="round">
+    <line class="sl" data-x="-40" y1="250" x2="60" y2="250"/>
+    <line class="sl" data-x="-40" y1="330" x2="90" y2="330"/>
+    <line class="sl" data-x="-40" y1="378" x2="46" y2="378"/>
+  </g>
+</svg>
+  </div>
+  <p class="hint">这个页面不调用云端模型：动画由 IRIDIS 本地 Qwen4-35B-A3B 生成，打开即自动播放。</p>
+</header>
+
+<main class="info">
+  <section class="panel">
+    <h2>Qwen4-35B-A3B 的 HQ 模型量化是什么？</h2>
+    <p class="lead"><strong>HQ = H-Quant</strong>，是 MobiInfer v0.5.13 专门为高通 Hexagon NPU 定制的 Qwen4-35B-A3B 量化格式。Qwen4-35B-A3B 是 MoE 模型：总参数约 35B，每次推理只激活约 3B 参数。</p>
+    <p>H-Quant 基于 IQ2 / IQ3 / IQ4 / IQ5 低比特路线，按 Hexagon NPU 的专家分块和分组重新排布（仓库名带 <code>iq2-nl-g16</code>、<code>iq3-nl-g16</code>、<code>iq4-nl</code>、<code>iq5-nl-g16</code>），再配合新版 <strong>DFlashSpine</strong> 草稿做投机解码。它不是普通 GGUF 改个名字，而是面向手机 NPU 运行时的专用量化包。</p>
+    <div class="chips">
+      <span class="chip">Qwen4-35B-A3B</span>
+      <span class="chip">Hexagon NPU</span>
+      <span class="chip">H-Quant / IQ 路线</span>
+      <span class="chip">DFlashSpine 草稿</span>
+      <span class="chip">MobiInfer v0.5.13</span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>五个 HQ 档位：体积、精度与选择</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>档位</th><th>精度路线</th><th>下载体积</th><th>定位</th><th>适合谁</th></tr></thead>
+        <tbody>
+          <tr><td><strong>HQ2</strong></td><td>2-bit H-Quant</td><td>约 24.2 GB</td><td>最快、内存占用最低</td><td>想尽快出结果或存储/内存紧张</td></tr>
+          <tr><td><strong>Mix23</strong></td><td>2/3-bit 混合：28 层 HQ2 + 12 层 HQ3</td><td>约 25.5 GB</td><td>HQ2 与 HQ3 之间的折中</td><td>想比 HQ2 稳一点，但不想上 28 GB</td></tr>
+          <tr><td><strong>HQ3</strong></td><td>3-bit H-Quant</td><td>约 28.3 GB</td><td class="rec">官方推荐；官方称达 FP16 级精度</td><td>速度、质量、体积最均衡，默认首选</td></tr>
+          <tr><td><strong>HQ4</strong></td><td>4-bit H-Quant</td><td>约 32.3 GB</td><td>更高质量，建议 16 GB+ 内存</td><td>追求更稳的回答、代码和网页生成质量</td></tr>
+          <tr><td><strong>HQ5</strong></td><td>5-bit H-Quant</td><td>约 38.9 GB</td><td>最高精度、最大体积；官方称满血 IQ</td><td>16 GB+ 内存且不妥协质量（也最慢、发热最高）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="warn">注意：HQ3 不等于传统 K-quant 的 Q3，HQ4 也不等于 Q4。H-Quant 的分组、精度分配和 NPU 布局与 K-quant / IQ 都不相同，不能只按名字里的数字横比。</p>
+  </section>
+
+  <section class="panel">
+    <h2>HQ 和 K、K_M、IQ 有什么区别？</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>量化家族</th><th>常见名称</th><th>本质</th><th>同一个 Qwen4 模型下的取舍</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>K / K_M</strong></td>
+            <td><code>Q2_K</code>、<code>Q3_K_M</code>、<code>Q4_K_M</code> 等</td>
+            <td>传统 llama.cpp K-quant 分块量化；<code>_K_M</code> 只是 K-quant 的“中等混合档”，不是独立格式</td>
+            <td>兼容性最广、方案成熟；低比特下质量保留通常不如 IQ / HQ。Qwen4 旧 K-quant（Q2_K、Q3_K Compact、Q4_0、GSQ-RCO Q3_K、Q4_K）在官方 v0.5.13 已被 HQ 系列替代，IRIDIS 下载页不再提供，只保留本地兼容。</td>
+          </tr>
+          <tr>
+            <td><strong>IQ</strong></td>
+            <td><code>IQ2</code>、<code>IQ3</code>、<code>IQ4</code>、<code>IQ5</code> 等</td>
+            <td>i-quant：基于重要性矩阵的非线性量化</td>
+            <td>相同低比特下通常比 K/K_M 更能保住质量；但通用 IQ GGUF 没有按 Qwen4 的专家分块和 Hexagon NPU 布局优化，反量化开销和 NPU 效率不如 HQ 专用包。</td>
+          </tr>
+          <tr>
+            <td><strong>HQ</strong></td>
+            <td><code>HQ2</code>、<code>Mix23</code>、<code>HQ3</code>、<code>HQ4</code>、<code>HQ5</code></td>
+            <td>H-Quant：IQ 低比特路线 + Hexagon NPU 专家分块/分组 + 专用运行时 + DFlashSpine 草稿</td>
+            <td class="rec">在 IRIDIS / MobiInfer 的纯 NPU 路径上速度、发热和内存表现最好；属于 MobiInfer 专用打包，不能直接拿到其它 llama.cpp App 当通用 GGUF 用。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <h3>不要把 Qwen3.5 的 K_M 当成 Qwen4 的 HQ</h3>
+    <p>下载页里 Qwen3.5-35B-A3B 的 <code>Q2_K</code> / <code>Q3_K_M</code> / <code>Q4_K_M</code> 属于上一代模型 + 传统 K-quant；Qwen4-35B-A3B 的新 H-Quant 是 HQ2 / Mix23 / HQ3 / HQ4 / HQ5，两者模型代际和量化方案都不同。</p>
+  </section>
+
+  <section class="panel">
+    <h2>怎么选最省心？</h2>
+    <ul>
+      <li><strong>默认选 HQ3</strong>：官方推荐的均衡档，速度和精度最平衡。</li>
+      <li><strong>想快、存储紧</strong>：选 HQ2；想小幅提升质量再考虑 Mix23。</li>
+      <li><strong>16 GB+ 内存、追求更稳质量</strong>：HQ4；追求极限质量再上 HQ5（体积、发热和耗时最大）。</li>
+      <li><strong>遇到 NPU 共享内存不足</strong>：关闭后台应用后重试；IRIDIS 3.7.175 会对可恢复的预填充内存错误自动等待并重试。</li>
+      <li><strong>旧 Qwen4 K-quant / 通用 IQ 包</strong>：不建议再下载；在 IRIDIS 上没有 HQ 的纯 NPU 优化。</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="footer">
+  <p>IRIDIS 二改版（AI 修改 · 非官方） · 原版：<a href="https://github.com/WWRJ3321/IRIDIS" target="_blank" rel="noopener">WWRJ3321/IRIDIS</a> · Fork：<a href="https://github.com/nishigeshoubiao/IRIDIS" target="_blank" rel="noopener">nishigeshoubiao/IRIDIS</a></p>
+  <p>本页动画为纯 SVG + JS 本地生成示例；HQ 说明基于 Qwen4-35B-A3B H-Quant（MobiInfer v0.5.13）。</p>
+</footer>
+
+<script src="pelican.js"></script>
+</body>
+</html>
