@@ -28,12 +28,12 @@ internal object WebBuild {
                 "Three.js/3D 页面必须包含：import * as THREE from 'three';（不要 CDN）、renderer（WebGLRenderer + setSize + 挂到 body）、scene、camera（position + lookAt 对准场景）、基础灯光、至少一个可见 Mesh（地面/盒子等，不能是空场景）、const updaters = []; 以及完整的 requestAnimationFrame 渲染循环（循环里调用 renderer.render(scene, camera)）和 resize 处理；在渲染循环定义前单独留一行标记 `$MARKER`，后续阶段只往这里插代码。" +
                 "普通网页/2D 页面则替换为可见主体内容、样式和主循环/交互绑定，同样要求本阶段结束即可打开看到内容。" +
                 "本阶段结束时页面打开就必须有画面、不是黑屏/空白，不能把 animate() 或 renderer.render() 留到后面阶段。" +
-                "单次 write/edit 控制在 20–35 行以内（输出含思考约 1400 token，超过会被截断）；一次放不下就用 edit(path=\"目标文件\", old=\"$MARKER\", new=\"<补充代码>\\n$MARKER\") 插到标记前补齐，直到最小页面完整可运行；不要用 write(append=true)，import、<script>、</script></body></html> 只保留一份。",
+                "写入时按完整函数、完整结构块组织，不要按行数把代码硬切成碎片；一次写不下就继续用 write/edit 续写或插到标记前补齐，直到最小页面完整可运行。若输出被截断，App 会自动保存已完整的行并提示用 write(append=true) 续写；按提示补齐剩余内容，且 import、<script>、</script></body></html> 只保留一份。",
         ),
         Stage(
             "主体场景与细节",
             "只扩展主体内容：例如场景地面/道路、建筑或店铺主体、墙体、屋顶、门窗，以及主要物件（货架、饮料柜、便当区、收银台、冰柜、角色或页面核心内容区块）。" +
-                "统一用 edit(path=\"目标文件\", old=\"$MARKER\", new=\"<本阶段代码>\\n$MARKER\") 插到标记前，new 的末尾保留标记；每次 20–35 行，内容多就分 2–4 次以上 edit 把本阶段写完整再结束本阶段。" +
+                "统一用 edit(path=\"目标文件\", old=\"$MARKER\", new=\"<本阶段代码>\\n$MARKER\") 插到标记前，new 的末尾保留标记；按完整函数/完整结构块写入，内容多就分多次 edit 把本阶段写完整再结束本阶段；若被截断则按提示自动续写。" +
                 "复用第 1 阶段的 scene/camera/updaters，需要动的对象用 updaters.push((t)=>{...}) 注册；不要重复文件里已有的代码，不要整页覆盖，保证每个 edit 后页面仍可运行。",
         ),
         Stage(
@@ -185,8 +185,24 @@ internal object WebBuild {
         return Spec(candidate.name, "修复网页 · ${candidate.name}", t.take(600), FIX_STAGES)
     }
 
+    /**
+     * 3.7.184：默认（未选「分批次开发」技能）网页/3D 制作不自动分批、不显示阶段计划，
+     * 直接作为一个完整任务交给智能体：写完整页面 → 截断续写 → 浏览器验证 → 按报错最小修复。
+     */
+    fun directNote(spec: Spec): String = buildString {
+        append("\n\n<web_direct>\n这是一个网页/HTML 制作任务，目标文件是工作区里的 ${spec.target}。")
+        append("本轮没有启用「分批次开发」技能：不要自动拆批，不要调用 plan 工具创建阶段计划，也不要只写骨架后等用户确认——直接开始写完整页面。")
+        append("所有代码只写进 ${spec.target}，路径原样使用，禁止另建文件或在聊天正文贴整页代码；按完整函数/完整结构块组织，一次写不下就继续 edit/续写，输出截断时按工具提示用 write(path=\"${spec.target}\", content=\"剩余内容\", append=true) 补齐到 </html>。")
+        if (isSimpleSvg(spec.task)) {
+            append("这是 SVG/2D 页面：一次性写出完整 <svg> 构图和动画，不要引入 Three.js。")
+        } else {
+            append("Three.js/3D 页面必须从第一版就包含可见对象、scene/camera/灯光和 requestAnimationFrame + renderer.render 渲染循环与 resize 处理，不能把渲染循环留到以后；普通网页要有完整可见内容，打开不能是黑屏/空白。")
+        }
+        append("写完后必须调用 browser(action=\"open\", url=\"${spec.target}\") 实际打开验证；若返回 [页面脚本错误]/黑屏/空白/网页无法打开，先用 read 看报错行附近内容，再用 edit 最小修复并重新打开，直到无错误、页面有可见画面才用一两句话汇报完成，不要问用户要不要继续。\n</web_direct>")
+    }
+
     fun fixNote(spec: Spec): String =
-        "\n\n<fix_task>\n这是修复已有网页 ${spec.target} 的任务，App 正在按 4 个阶段显示进度：定位报错 → 修改原文件 → 验证页面 → 收尾汇报。" +
+        "\n\n<fix_task>\n这是修复已有网页 ${spec.target} 的任务：按「定位报错 → 修改原文件 → 验证页面 → 收尾汇报」的顺序直接修好，不要自动拆批或创建阶段计划。" +
             "请严格用 browser 打开页面拿带行号报错 → read(offset=报错行-15, limit=30) 看附近原文 → edit 原文件那几行（补缺失定义可用 edit(path, line=行号, new=\"...\")）；" +
             "不要新建 *_fixed.html / *_complete.html 变体，也不要整页重写；修完再用 browser 打开验证。" +
             "工具调用功能正常，不要输出「模型无法生成工具调用 / 原因：api」之类的错误说明，直接发出一个 tool 调用。" +
@@ -229,12 +245,12 @@ internal object WebBuild {
     fun baseNote(spec: Spec): String =
         if (spec.singleShot) {
             "\n\n<web_build_single>\n这是一个单文件 SVG/2D 页面制作任务，目标文件是工作区里的 ${spec.target}。" +
-                "App 不再强制拆批次、每批测试或限制 20–35 行，而是让你一次性把完整页面写进这个文件。" +
+                "App 不强制拆批次或每批测试，而是让你按完整函数/结构块把完整页面写进这个文件。" +
                 "必须用 write/ edit 写进 ${spec.target}，路径原样使用，禁止另建文件或在聊天正文里贴整页代码。" +
                 "写完后只用 browser 打开验证一次；具体见随后附加的「网页制作 · 一次成稿」提示。\n</web_build_single>"
         } else {
             "\n\n<web_build>\n这是一个网页/HTML 制作任务，App 已把任务拆成 ${spec.stages.size} 个批次（阶段）并按批次推进并显示进度条：目标文件是工作区里的 ${spec.target}。" +
-                "所有代码必须通过 write/edit 写进这个文件，路径必须原样使用 ${spec.target}，禁止改用其他文件名或另建 .html；禁止在聊天正文里贴代码；单次 write/edit 只写 20–35 行，太长会被截断导致失败。" +
+                "所有代码必须通过 write/edit 写进这个文件，路径必须原样使用 ${spec.target}，禁止改用其他文件名或另建 .html；禁止在聊天正文里贴代码；写入按完整函数、完整结构块组织，不要按行数硬切，截断后按提示自动续写。" +
                 "第 1 阶段用一次 write 写完整闭合的「可运行最小页面」：必须包含可见对象、动画/渲染循环（Three.js 页面需 requestAnimationFrame + renderer.render）和 `$MARKER` 标记，打开不能是黑屏/空白；后续阶段都用 edit 把代码插到 `$MARKER` 标记前（不要整页覆盖），每个阶段写完后 App 会自动进入下一阶段并推进总进度，不需要问用户要不要继续。" +
                 "当前阶段的具体要求见随后附加的「网页制作 · 第 N 阶段」提示。\n</web_build>"
         }
@@ -337,9 +353,9 @@ internal object WebBuild {
             append("目标文件：").append(spec.target).append("（工作区相对路径；所有代码只写进这个文件）\n")
             append("本阶段任务：").append(stage.focus).append("\n")
             append("硬性规则：\n")
-            append("1) 禁止在聊天正文里输出代码；所有代码必须通过 write/edit 工具写进 ").append(spec.target).append("；路径必须原样使用这个文件名，禁止自己换名；单次写入 20–35 行，绝对不要超过 35 行（输出上限约 1400 token，太长会被截断导致失败）。\n")
+            append("1) 禁止在聊天正文里输出代码；所有代码必须通过 write/edit 工具写进 ").append(spec.target).append("；路径必须原样使用这个文件名，禁止自己换名；按完整函数、完整结构块写入，不要按行数硬切；输出被截断时 App 会自动保存完整行并提示续写。\n")
             append("2) 已有文件禁止用 write 整页覆盖（会被拒绝）；后续阶段一律用 edit 把代码插到 `").append(MARKER).append("` 标记前，new 的末尾保留这一行标记；不要用 write(append=true)。\n")
-            append("3) 每次 edit 只在标记前插入 20–35 行；本阶段要求的内容没写完就继续调用 edit（通常 2–4 次以上），不要只写一次就输出总结结束本阶段；不要重复文件里已有的代码，也不要问用户「要继续吗」——App 会自动推进下一阶段。\n")
+            append("3) 每次 edit 只在标记前插入完整函数或完整结构块；本阶段要求的内容没写完就继续调用 edit 或按提示续写，不要只写一次就输出总结结束本阶段；不要重复文件里已有的代码，也不要问用户「要继续吗」——App 会自动推进下一阶段。\n")
             if (index > 0) {
                 if (info != null) {
                     append("文件现状：共 ").append(info.lines).append(" 行，末尾内容是：\n```\n").append(info.tail).append("\n```\n")

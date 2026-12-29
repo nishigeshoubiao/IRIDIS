@@ -9,13 +9,20 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * 3.7.135：持续模式 / 分批次开发技能的 App 侧任务拆解与分批执行提示。
- * 先让模型分析需求并输出 3–8 个可独立验证的批次，App 写入 PlanStore 显示进度卡片，
- * 再逐批调用 AgentLoop；每批使用干净的上下文，完成一批就自动推进进度，失败只重试当前批一次，
- * 避免本地小模型在一条超长上下文里越写越重复。
+ * 3.7.135：内置「分批次开发」技能的 App 侧任务拆解与分批执行提示。
+ * 3.7.183：只有用户明确选择该技能才走这里；批数由模型按任务复杂度决定（简单任务允许 1 批一次写完，
+ * 复杂任务最多 40 批），不再强制拆成 3–8 批。任务/上下文/汇报/错误/步骤标题的截断也按上下文动态放大。
  */
 internal object BatchPlanner {
-    const val MAX_STEPS = 12
+    const val MAX_STEPS = 40
+
+    /** 规划器能看到的任务描述上限（按窗口动态放大；旧值 6000）。 */
+    fun taskLimit(ctx: Int): Int = if (ctx <= 0) 6000 else (ctx.toLong() * 2).toInt().coerceIn(6000, 32000)
+    fun contextLimit(ctx: Int): Int = if (ctx <= 0) 2000 else (ctx / 2).coerceIn(2000, 16000)
+    fun batchTaskLimit(ctx: Int): Int = if (ctx <= 0) 1600 else (ctx / 12).coerceIn(1600, 8000)
+    fun previousReportLimit(ctx: Int): Int = if (ctx <= 0) 500 else (ctx / 16).coerceIn(500, 4000)
+    fun errorLimit(ctx: Int): Int = if (ctx <= 0) 200 else (ctx / 64).coerceIn(200, 1500)
+    fun stepTitleLimit(ctx: Int): Int = if (ctx <= 0) 120 else (ctx / 128).coerceIn(120, 400)
     const val PLAN_SYSTEM = "你是任务规划器。只输出一个 JSON 字符串数组，不要输出解释、Markdown 或代码。"
 
     private val FALLBACK = listOf(
@@ -114,24 +121,25 @@ internal object BatchPlanner {
         return hits * 2 >= steps.size
     }
 
-    fun planningPrompt(task: String, context: String = ""): String = buildString {
-        append("请分析下面这个任务，把它按 3–8 个顺序执行、每批都能独立完成并验证的批次。\n")
+    fun planningPrompt(task: String, context: String = "", contextTokens: Int = 0): String = buildString {
+        append("请分析下面这个任务，按任务复杂度决定拆成几个顺序执行、每批都能独立完成并验证的批次：简单任务允许只出 1 批一次写完，复杂任务再拆成多批（最多 ${MAX_STEPS} 批）。\n")
         append("要求：\n")
         append("0. 任务里的「全新任务/不能查记忆/不能用已有的文件/不能剽窃其他文件夹」只表示不要复用无关旧作品；本次任务的已有文件必须继续增量修改，不能规划成新建另一个文件。\n")
-        append("1. 按任务的具体内容块拆分（例如场景元素/功能模块/页面段落/文件部分），每个批次写出具体要做的对象；不要把全部工作塞进一批。\n")
-        append("2. 每个批次用 4–40 个中文字符描述具体要做什么，能直接作为执行指令。\n")
-        append("3. 只输出 JSON 字符串数组，例如 [\"批次1：...\",\"批次2：...\"]，不要输出任何其他文字或代码。\n")
+        append("1. 只在任务确实复杂时按具体内容块拆分（例如场景元素/功能模块/页面段落/文件部分），每个批次写出具体要做的对象；简单页面不要硬拆成多批，大型任务也不要把全部工作塞进一批。\n")
+        append("2. 每个批次用 4–${stepTitleLimit(contextTokens)} 个中文字符描述具体要做什么，能直接作为执行指令。\n")
+        append("3. 只输出 JSON 字符串数组，例如 [\"批次1：...\",\"批次2：...\"]；只有一个批次时输出 [\"具体任务描述\"]，不要输出任何其他文字或代码。\n")
         append("4. 禁止只写「明确目标与前置需求分析 / 梳理结构与拆分内容块 / 执行第一批核心内容处理 / 后续内容补充与细化 / 整合结果并进行最终验证」这类通用流程套话，必须落到本任务的具体内容。\n")
         if (context.isNotBlank()) {
             append("5. 下面有已有进度/工作区上下文：只规划尚未完成的部分，不要重复已完成的内容；已有文件只做增量补充和修正。\n")
         }
-        append("\n用户任务：\n").append(task.take(6000)).append('\n')
-        if (context.isNotBlank()) append("\n已有进度/工作区上下文：\n").append(context.take(2000)).append('\n')
+        append("\n用户任务：\n").append(task.take(taskLimit(contextTokens))).append('\n')
+        if (context.isNotBlank()) append("\n已有进度/工作区上下文：\n").append(context.take(contextLimit(contextTokens))).append('\n')
         append("\n现在只输出针对这个任务具体内容的 JSON 数组：")
     }.trimEnd()
 
-    /** 容错解析：优先 JSON 数组，失败则按行解析；至少 2 批，否则给通用的 4 批兜底。 */
-    fun parseSteps(raw: String): List<String> {
+    /** 容错解析：优先 JSON 数组，失败则按行解析；允许 1 批（简单任务一次写完），解析失败才用兜底步骤。 */
+    fun parseSteps(raw: String, maxChars: Int = 120): List<String> {
+        val cap = maxChars.coerceIn(20, 1000)
         var s = raw.replace(Regex("(?s)<think>.*?</think>"), "").replace("```json", "").replace("```", "").trim()
         val arrText = Regex("(?s)\\[.*]").find(s)?.value
         if (arrText != null) {
@@ -143,31 +151,31 @@ internal object BatchPlanner {
                         is JsonObject -> (e["text"] ?: e["title"] ?: e["step"] ?: e["task"] ?: e["content"])?.let { (it as? JsonPrimitive)?.content?.takeIf { c -> c != "null" } }
                         else -> null
                     }
-                    text?.let { cleanup(it) }
-                }.orEmpty().filter { it.length in 2..100 }.take(MAX_STEPS)
-                if (list.size >= 2) return list
+                    text?.let { cleanup(it, cap) }
+                }.orEmpty().filter { it.length in 2..cap }.take(MAX_STEPS)
+                if (list.size >= 1) return list
             }
         }
         // 3.7.137：模型返回的 JSON 数组可能被截断/引号未转义，或整段挤在一行；先按 "," 拆再按行拆。
         if (s.trimStart().startsWith("[") && s.contains("\",\"")) {
             val parts = s.trim().removePrefix("[").trim().removeSuffix("]").trim()
-                .split(Regex("\"\\s*,\\s*\"|\\]\\s*,\\s*\\[")).mapNotNull { cleanup(it) }
-                .filter { it.length in 2..100 && !looksLikeNoise(it) }.distinct().take(MAX_STEPS)
-            if (parts.size >= 2) return parts
+                .split(Regex("\"\\s*,\\s*\"|\\]\\s*,\\s*\\[")).mapNotNull { cleanup(it, cap) }
+                .filter { it.length in 2..cap && !looksLikeNoise(it) }.distinct().take(MAX_STEPS)
+            if (parts.size >= 1) return parts
         }
-        val lines = s.lines().mapNotNull { cleanup(it) }
-            .filter { it.length in 2..80 && !looksLikeNoise(it) }
+        val lines = s.lines().mapNotNull { cleanup(it, cap) }
+            .filter { it.length in 2..cap && !looksLikeNoise(it) }
             .distinct().take(MAX_STEPS)
-        return if (lines.size >= 2) lines else FALLBACK
+        return if (lines.size >= 1) lines else FALLBACK
     }
 
-    private fun cleanup(line: String): String? {
+    private fun cleanup(line: String, maxChars: Int = 120): String? {
         var t = line.trim().trim('[', ']', '"', '\'', ',', '，', ' ')
         t = t.replace(Regex("^[\\s>*•\\-]+"), "")
         t = t.replace(Regex("^\\d+\\s*[.、)）:：]\\s*"), "")
         t = t.replace(Regex("^\\[(x|X| |~|-)]\\s*"), "")
         t = t.replace(Regex("^\\*\\*|\\*\\*$"), "").trim()
-        if (t.isEmpty() || t.length > 120) return null
+        if (t.isEmpty() || t.length > maxChars) return null
         return t
     }
 
@@ -176,13 +184,15 @@ internal object BatchPlanner {
             t.endsWith(":") || t.endsWith("：") ||
             Regex("(?i)(<!doctype|<html|<script|function\\s*\\(|import\\s+|const\\s+|let\\s+|var\\s+|批次编号|步骤说明)").containsMatchIn(t)
 
-    fun plan(title: String, steps: List<String>, current: Int): Plan {
-        val safe = steps.take(MAX_STEPS).map { it.take(120) }
+    fun plan(title: String, steps: List<String>, current: Int, contextTokens: Int = 0): Plan {
+        val stepCap = stepTitleLimit(contextTokens)
+        val titleCap = (stepCap / 2).coerceIn(60, 200)
+        val safe = steps.take(MAX_STEPS).map { it.take(stepCap) }
         val allDone = current >= safe.size
         val list = safe.mapIndexed { i, text ->
             PlanStep(text, if (allDone || i < current) PlanStatus.DONE else if (i == current) PlanStatus.DOING else PlanStatus.TODO)
         }
-        return Plan(title = title.take(60), steps = list, updatedAt = System.currentTimeMillis())
+        return Plan(title = title.take(titleCap), steps = list, updatedAt = System.currentTimeMillis())
     }
 
     /** 3.7.146：本地模型常把批次提示词（【分批次执行…】/总目标/本批任务…）原样复述进回答，展示前去掉。 */
@@ -207,18 +217,18 @@ internal object BatchPlanner {
         return rel + "（${lines.size} 行）关键行：\n" + marks.take(36).joinToString("\n")
     }
 
-    fun batchPrompt(task: String, steps: List<String>, index: Int, previousReport: String, lastError: String?): String = buildString {
+    fun batchPrompt(task: String, steps: List<String>, index: Int, previousReport: String, lastError: String?, contextTokens: Int = 0): String = buildString {
         append("【分批次执行 · 第 ").append(index + 1).append("/").append(steps.size).append(" 批：").append(steps[index]).append("】\n")
-        append("总目标：").append(task.take(1600)).append("\n")
+        append("总目标：").append(task.take(batchTaskLimit(contextTokens))).append("\n")
         append("本批任务：").append(steps[index]).append("\n")
-        if (previousReport.isNotBlank()) append("上一批实际完成：").append(previousReport.take(500)).append("\n")
+        if (previousReport.isNotBlank()) append("上一批实际完成：").append(previousReport.take(previousReportLimit(contextTokens))).append("\n")
         append("本批要求：\n")
         append("0. 优先级最高：任务文本里的「全新任务 / 不能查记忆 / 不能用已有的文件 / 不能剽窃其他文件夹」只是评分防作弊要求，针对的是不要复用以前无关的旧作品；绝不禁止你继续修改自己在本次任务中已经创建的文件。用户说「继续」时，必须在工作区已有原文件上用 edit 补全剩余内容，禁止拒绝修改已有文件，更禁止另建第二个 HTML 或换新文件名重开一页。\n")
-        append("1. 只完成本批任务，不要提前做后面的批次，也不要整页重写/重复已有内容；如果发现目标代码已经存在或明显属于后续批次（例如路面积水/涟漪写在批次1），跳过它并在汇报里说明「已存在，跳过」，绝对不要重复插入；工作区里已存在的文件只能用 read/edit 修改，禁止用 write 覆盖或整页重写（write 会被拒绝，白生成几千字）；只有工作区里不存在的新文件才用 write；如果目标 HTML 已存在，本批工具会移除 write，只能用 edit 修改原文件，绝不能声称「没有现成文件」或要求用户手动创建文件、手动粘贴代码、重新启用 write；写入的 content/new 只放纯代码，不要带 ``` 围栏，也不要把完成汇报写进文件。每次写入 20–35 行，长内容分多次 edit 插入到标记前；缺 import/缺一行就用 edit(path=\"文件名\", line=1, new=\"代码\") 插入，不要重建整个文件。\n")
-        append("2. 不要复述任务提示词或每次重复同一段开场白（不要输出「【分批次执行…】」「本批任务要求：…」），直接调用工具开始操作。修改已有文件不要从头读到尾：先看下方行号索引，只用 read(path=\"文件名\", offset=目标行-5, limit<=30) 读要改的片段；同一文件大段 read 最多 5 段，超过会被拒绝，禁止改用 browser 打开本地文件、下载 page_source 或搜索 127.0.0.1 来绕过读取限制。改完一处就继续下一处 edit；所有 edit 成功后直接汇报本批完成，不要为了“验证”再整页读取或重复打开同一页面。\n")
+        append("1. 只完成本批任务，不要提前做后面的批次，也不要整页重写/重复已有内容；如果发现目标代码已经存在或明显属于后续批次（例如路面积水/涟漪写在批次1），跳过它并在汇报里说明「已存在，跳过」，绝对不要重复插入；工作区里已存在的文件只能用 read/edit 修改，禁止用 write 覆盖或整页重写（write 会被拒绝，白生成几千字）；只有工作区里不存在的新文件才用 write；如果目标 HTML 已存在，本批工具会移除 write，只能用 edit 修改原文件，绝不能声称「没有现成文件」或要求用户手动创建文件、手动粘贴代码、重新启用 write；写入的 content/new 只放纯代码，不要带 ``` 围栏，也不要把完成汇报写进文件。每次按完整函数/完整结构块写入，不要按行数硬切；内容多可多次 edit 插入到标记前，截断后自动用 append=true 续写；缺 import/缺一行就用 edit(path=\"文件名\", line=1, new=\"代码\") 插入，不要重建整个文件。\n")
+        append("2. 不要复述任务提示词或每次重复同一段开场白（不要输出「【分批次执行…】」「本批任务要求：…」），直接调用工具开始操作。修改已有文件不要从头读到尾：先看下方行号索引，按需 read(path=\"文件名\", offset=目标行-5, limit<=30) 读要改的片段（只拦截重复读取完全相同区间的死循环）。改完一处就继续下一处 edit；所有 edit 成功后直接汇报本批完成，不要为了“验证”再整页读取或重复打开同一页面。\n")
         append("3. 完成后停止调用工具，用 1–3 句话汇报本批实际完成和验证的结果；不要在聊天正文里贴整页代码，不要只写下一步计划或问要不要继续。\n")
         append("4. 进度由 App 自动推进：不要调用 plan 工具，也不要输出 [GOAL_DONE]。\n")
-        if (!lastError.isNullOrBlank()) append("5. 上一轮本批失败/没有进展：").append(lastError.take(200)).append("。这次必须直接用 edit 完成剩余修改，不要再读完整份文件或只输出文字。\n")
+        if (!lastError.isNullOrBlank()) append("5. 上一轮本批失败/没有进展：").append(lastError.take(errorLimit(contextTokens))).append("。这次必须直接用 edit 完成剩余修改，不要再读完整份文件或只输出文字。\n")
     }.trimEnd()
 
     fun firstOpen(plan: Plan?): Int {

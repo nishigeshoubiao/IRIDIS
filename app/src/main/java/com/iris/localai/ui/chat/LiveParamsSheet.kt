@@ -53,7 +53,7 @@ internal fun LiveParamsSheet(
                 LiveParams.Param.REPEAT_PENALTY ->
                     SliderRow(I18n.s(R.string.settings_43a45e), s.repeatPenalty, 1f..1.5f, f2(s.repeatPenalty)) { v -> onUpdate { it.copy(repeatPenalty = (v * 100).toInt() / 100f) } }
                 LiveParams.Param.MAX_NEW ->
-                    SliderRow(I18n.s(R.string.settings_fa7b28), TokenLimit.toSlider(s.maxNewTokens, 8192, 256), 256f..8448f, TokenLimit.label(s.maxNewTokens, " tokens")) { v -> onUpdate { it.copy(maxNewTokens = TokenLimit.fromSlider(v, 8192, 256)) } }
+                    SliderRow(I18n.s(R.string.settings_fa7b28), TokenLimit.toSlider(s.maxNewTokens, 16384, 256), 256f..16640f, TokenLimit.label(s.maxNewTokens, " tokens")) { v -> onUpdate { it.copy(maxNewTokens = TokenLimit.fromSlider(v, 16384, 256)) } }
             }
         }
         if (overridden) GroupFootnote(I18n.s(R.string.v336_live_override))

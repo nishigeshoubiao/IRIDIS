@@ -498,6 +498,28 @@ internal fun effectiveDecodeMs(firstPieceAtMs: Long, doneAtMs: Long, decodePause
 }
 
 /**
+ * 3.7.186：MobiInfer 视觉编码失败恢复策略（纯文本判定，便于 JVM 单测）。
+ * 官方 server 在 mtmd 图片编码/图片 embedding 解码返回非 0 时统一回 500 failed to process image；
+ * 在手机上常见于截图尺寸变化后 HTP/内存不足。先缩小图片重试，再不行就跳过图片用文字继续。
+ */
+internal object MobiVisionRecovery {
+    fun isImageProcessFailure(error: String?): Boolean {
+        val e = error?.lowercase().orEmpty()
+        if (e.isEmpty()) return false
+        if (e.contains("failed to process image")) return true
+        if (e.contains("multimodal context is not loaded")) return true
+        if (e.contains("failed to encode image") || e.contains("failed to decode image")) return true
+        return e.contains("server error") && e.contains("\"code\":500") && e.contains("image")
+    }
+
+    const val visibleNotice = "（浏览器画面/图片识别失败，已自动跳过截图，改用文字方式继续）\n\n"
+
+    const val textOnlyNote = "【系统提示：本轮附带的图片/浏览器截图无法被 MobiInfer 视觉编码器读取，已自动跳过图片。" +
+        "请不要假设看到了图片内容，改用读取 HTML 源码、文本工具或其它非截图方式继续完成任务；" +
+        "如确有必要看画面，请告知用户当前设备内存不足导致截图识图失败，并建议关闭后台应用或降低识图清晰度后重试。】"
+}
+
+/**
  * Native MobiInfer runtime wrapper. Runs only on the `:mobiinfer` service worker thread (except
  * [cancel], which just raises the native atomic cancel flag).
  */
@@ -657,6 +679,61 @@ internal class MobiCore(private val context: Context) {
         )
     }
 
+    /** 原样把已有图片文件转成 data URI（保持第一轮识图行为不变）。 */
+    private fun rawImageUri(path: String): String? = runCatching {
+        val f = File(path)
+        if (!f.isFile || f.length() <= 0L) return@runCatching null
+        val lower = path.lowercase()
+        val mime = when {
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".webp") -> "image/webp"
+            lower.endsWith(".gif") -> "image/gif"
+            else -> "image/jpeg"
+        }
+        "data:$mime;base64," + android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
+    }.getOrNull()
+
+    /**
+     * 3.7.186：把图片重新压成指定长边的小 JPEG，用于视觉编码失败后的降级重试。
+     * 不依赖原始格式/方向（解码后的像素直接重新编码），保证送给 mtmd 的是合法基线 JPEG。
+     */
+    private fun scaledJpegUri(path: String, maxSide: Int, quality: Int = 82): String? = runCatching {
+        val src = File(path)
+        if (!src.isFile || src.length() <= 0L) return@runCatching null
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(path, bounds)
+        val ow = bounds.outWidth
+        val oh = bounds.outHeight
+        if (ow <= 0 || oh <= 0) return@runCatching null
+        val scale = if (maxOf(ow, oh) > maxSide) maxSide.toFloat() / maxOf(ow, oh) else 1f
+        val tw = maxOf(1, Math.round(ow * scale).toInt())
+        val th = maxOf(1, Math.round(oh * scale).toInt())
+        var sample = 1
+        while (ow / (sample * 2) >= tw && oh / (sample * 2) >= th) sample *= 2
+        val decoded = android.graphics.BitmapFactory.decodeFile(
+            path,
+            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return@runCatching null
+        val scaled = if (decoded.width == tw && decoded.height == th) decoded
+            else android.graphics.Bitmap.createScaledBitmap(decoded, tw, th, true)
+        // 透明图拍平到白底，避免 JPEG 把透明区域变黑。
+        val out = if (!scaled.hasAlpha()) scaled else android.graphics.Bitmap.createBitmap(
+            scaled.width, scaled.height, android.graphics.Bitmap.Config.ARGB_8888,
+        ).also { flat ->
+            android.graphics.Canvas(flat).apply {
+                drawColor(android.graphics.Color.WHITE)
+                drawBitmap(scaled, 0f, 0f, null)
+            }
+        }
+        val bytes = java.io.ByteArrayOutputStream()
+        val ok = out.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 95), bytes)
+        val data = if (ok) bytes.toByteArray() else ByteArray(0)
+        listOf(out, scaled, decoded).distinct().forEach { runCatching { it.recycle() } }
+        if (data.isEmpty()) return@runCatching null
+        Log.i("IrisMobiInfer", "vision retry image ${src.name}: ${ow}x${oh} -> ${tw}x${th}, ${data.size} bytes, q=$quality")
+        "data:image/jpeg;base64," + android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP)
+    }.getOrNull()
+
     fun generate(
         system: String,
         priorRoles: List<String>,
@@ -689,26 +766,19 @@ internal class MobiCore(private val context: Context) {
         val effectiveCurrent = current
         val started = System.currentTimeMillis()
         // 当前 user 附带的图片转 base64 data URI（withImages 已缩放为长边 <=1024 的 JPEG）。
-        val imageUris = currentImages.mapNotNull { path ->
-            runCatching {
-                val f = File(path)
-                if (!f.isFile) return@runCatching null
-                val lower = path.lowercase()
-                val mime = when {
-                    lower.endsWith(".png") -> "image/png"
-                    lower.endsWith(".webp") -> "image/webp"
-                    lower.endsWith(".gif") -> "image/gif"
-                    else -> "image/jpeg"
-                }
-                "data:$mime;base64," + android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
-            }.getOrNull()
-        }
+        val imageUris = currentImages.mapNotNull { rawImageUri(it) }
         if (imageUris.isNotEmpty()) Log.i("IrisMobiInfer", "multimodal turn: images=${imageUris.size} chars=${imageUris.sumOf { it.length }}")
         if (apiPort > 0) {
-            val msgs = ArrayList<MobiServerFirst.Msg>(prior.size + 2)
-            if (system.isNotEmpty()) msgs.add(MobiServerFirst.Msg("system", system))
-            for (t in prior) if (t.content.isNotEmpty()) msgs.add(MobiServerFirst.Msg(t.role, t.content))
-            msgs.add(MobiServerFirst.Msg("user", effectiveCurrent, imageUris))
+            fun buildMsgs(uris: List<String>, extraNote: String = ""): ArrayList<MobiServerFirst.Msg> {
+                val out = ArrayList<MobiServerFirst.Msg>(prior.size + 2)
+                if (system.isNotEmpty()) out.add(MobiServerFirst.Msg("system", system))
+                for (t in prior) if (t.content.isNotEmpty()) out.add(MobiServerFirst.Msg(t.role, t.content))
+                val text = if (extraNote.isEmpty()) effectiveCurrent else effectiveCurrent + "\n\n" + extraNote
+                out.add(MobiServerFirst.Msg("user", text, uris))
+                return out
+            }
+            var activeImageUris = imageUris
+            var msgs = buildMsgs(activeImageUris)
             // Native 的 impl->thinking 会被 patch_chat_completions_body 用来覆盖请求里的
             // enable_thinking；思考开/关都必须同步到 native 标志。
             runCatching { e.setEnableThinkingNative(thinkingOn) }
@@ -716,8 +786,12 @@ internal class MobiCore(private val context: Context) {
                 if (system.isNotEmpty()) runCatching { e.processSystemPrompt(system) }
                 serverSystemInstalled = true
             }
-            Log.i("IrisMobiInfer", "server-first turn: msgs=${msgs.size} images=${imageUris.size} maxNew=$maxNew temp=$temperature thinking=$thinkingOn")
+            Log.i("IrisMobiInfer", "server-first turn: msgs=${msgs.size} images=${activeImageUris.size} maxNew=$maxNew temp=$temperature thinking=$thinkingOn")
             var prefillRetries = 0
+            // 3.7.186：视觉编码失败（500 failed to process image）恢复状态：
+            // 0=原始图；1=已降级到 320px 重试；2=已改纯文本继续。避免因一次视觉编码失败整轮任务中断。
+            var visionRecovery = 0
+            var textOnlyNoticeEmitted = false
             while (true) {
                 val sf = MobiServerFirst.stream(
                     port = apiPort,
@@ -733,7 +807,7 @@ internal class MobiCore(private val context: Context) {
                 )
                 if (sf.ok) {
                     hasTrackedState = false
-                    Log.i("IrisMobiInfer", "server-first done reason=${sf.reason} thinking=$thinkingOn promptTok=${sf.promptTokens} prefillMs=${sf.promptMs} decodeTok=${sf.generatedTokens} decodeMs=${sf.decodeMs} cacheN=${sf.cacheN} draftN=${sf.draftN} accepted=${sf.draftAccepted}")
+                    Log.i("IrisMobiInfer", "server-first done reason=${sf.reason} thinking=$thinkingOn promptTok=${sf.promptTokens} prefillMs=${sf.promptMs} decodeTok=${sf.generatedTokens} decodeMs=${sf.decodeMs} cacheN=${sf.cacheN} draftN=${sf.draftN} accepted=${sf.draftAccepted} visionRecovery=$visionRecovery")
                     return MobiGenOutcome(sf.reason, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
                 }
                 if (sf.reason == StopReason.CANCELLED || cancelled) {
@@ -769,7 +843,39 @@ internal class MobiCore(private val context: Context) {
                     Log.w("IrisMobiInfer", "server-first MoE prefill allocation failed after retries: ${sf.error}")
                     return MobiGenOutcome(StopReason.ERROR, prefill.userMessage(), sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
                 }
-                if (imageUris.isNotEmpty()) {
+                if (activeImageUris.isNotEmpty()) {
+                    if (MobiVisionRecovery.isImageProcessFailure(sf.error)) {
+                        if (visionRecovery == 0) {
+                            // 第一次失败：把图片降到 320px 小图再试一次，视觉 token 和编码图显存占用都明显更小。
+                            visionRecovery = 1
+                            Log.w("IrisMobiInfer", "server-first vision encode failed (retry 320px): ${sf.error}")
+                            val smaller = currentImages.mapNotNull { scaledJpegUri(it, maxSide = 320, quality = 82) }
+                            if (smaller.isNotEmpty()) {
+                                activeImageUris = smaller
+                                msgs = buildMsgs(smaller)
+                                try { Thread.sleep(400L) } catch (ie: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                    hasTrackedState = false
+                                    return MobiGenOutcome(StopReason.CANCELLED, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+                                }
+                                if (cancelled) {
+                                    hasTrackedState = false
+                                    return MobiGenOutcome(StopReason.CANCELLED, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+                                }
+                                continue
+                            }
+                        }
+                        // 第二次仍失败（或小图重编码失败）：跳过图片，改纯文本继续，任务不再被截图识图卡死。
+                        visionRecovery = 2
+                        Log.w("IrisMobiInfer", "server-first vision failed twice; falling back to text-only: ${sf.error}")
+                        activeImageUris = emptyList()
+                        msgs = buildMsgs(emptyList(), MobiVisionRecovery.textOnlyNote)
+                        if (!textOnlyNoticeEmitted) {
+                            textOnlyNoticeEmitted = true
+                            runCatching { emit(MobiVisionRecovery.visibleNotice) }
+                        }
+                        continue
+                    }
                     hasTrackedState = false
                     Log.w("IrisMobiInfer", "server-first multimodal failed: ${sf.error}")
                     return MobiGenOutcome(StopReason.ERROR, "MobiInfer 识图请求失败：${sf.error}", sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)

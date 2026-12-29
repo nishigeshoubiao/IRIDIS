@@ -565,8 +565,9 @@ internal suspend fun ChatViewModel.runReply(requester: Requester, reply: ChatMes
         var plan: ContextPlan? = null
         // reasoning budget on top of the answer's limit (0 = shared limit, ≤ 1.7.7).
         val eff0 = c.engine.effective()
-        val budget = if (!disableThinking && details?.supportsThinking == true) ThinkLevel.budget(s.thinkLevel, s.thinkingBudget, details.thinkEffort)
- else 0
+        val budget = if (!disableThinking && details?.supportsThinking == true) ThinkLevel.budget(s.thinkLevel, s.thinkingBudget, details.thinkEffort) else 0
+        // 3.7.183：思考预算上限提高后，必须给正文和工具/代码输出预留空间；按实际上下文窗口计算可用思考空间。
+        val ctxLen = ready?.details?.contextLength?.takeIf { it > 0 } ?: eff0.contextLength
         var thinkBudgetHit = false
 
         /**
@@ -577,9 +578,6 @@ internal suspend fun ChatViewModel.runReply(requester: Requester, reply: ChatMes
             val passSplitter = if (answerOnly) StreamingThinkSplitter(startInThinking = details?.thinkingPrefilled == true && !noThinking) else splitter
             val passStop = if (answerOnly) StopTokenFilter() else stopFilter
             var passStopRequested = false
-            // only the first pass (reasoning on) is metered; the continuation has thinking off.
-            val meter = if (!answerOnly && !noThinking && budget > 0)
-                ThinkingBudget(budget, eff0.maxNewTokens, details?.thinkingPrefilled == true) else null
             var meterStop: ThinkingBudget.Verdict? = null
             fun accept(clean: String) {
                 if (clean.isEmpty() || stopAsked) return
@@ -595,12 +593,24 @@ internal suspend fun ChatViewModel.runReply(requester: Requester, reply: ChatMes
                 }
             }
             val p = plan!!
+            // 3.7.183：思考预算不能挤占正文/工具/代码输出——先扣除提示词占用，再给正文 answerLimit 留足空间，剩余才给思考。
+            val safeThink = if (!answerOnly && !noThinking && budget > 0)
+                budget.coerceAtMost((ctxLen - p.estimatedTokens - eff0.maxNewTokens - 128).coerceAtLeast(0)) else 0
+            val meter = if (safeThink > 0)
+                ThinkingBudget(safeThink, eff0.maxNewTokens, details?.thinkingPrefilled == true) else null
             val sampling = c.engine.samplingFor(noThinking, contextShift = p.contextShift, keepTokens = p.keepTokens)
             promptLog.record(reply.id, if (requester == Requester.VOICE) VoiceStyle.withVoiceSystem(p.messages) else p.messages)
             replyWatchdog?.prompt(p.estimatedTokens)
             act(if (answerOnly) I18n.s(R.string.chat_dd9f3c) else if (p.messages.lastOrNull { it.role == PromptMessage.USER }?.let { pickImages(it) } == true) I18n.s(R.string.chat_5ab804) else I18n.s(R.string.chat_8a3813))
+            val sendMessages = withImages(cardTurn(conversation.value, if (requester == Requester.VOICE) VoiceStyle.withVoiceSystem(p.messages) else p.messages))
+            // 3.7.185：普通聊天推理前同样释放后台隐藏的本地预览 WebView，避免打开网页后内存不足。
+            // 3.7.186：带图片时提高释放阈值，给视觉编码留余量。
+            runCatching {
+                if (sendMessages.any { it.images.isNotEmpty() }) c.agent.browser.releaseMemoryForModel(thresholdMiB = 900L, targetMiB = 700L)
+                else c.agent.browser.releaseMemoryForModel()
+            }
             c.engine.generate(
-                withImages(cardTurn(conversation.value, if (requester == Requester.VOICE) VoiceStyle.withVoiceSystem(p.messages) else p.messages)),
+                sendMessages,
                 if (meter != null) sampling.copy(maxNewTokens = meter.engineLimit()) else sampling,
                 requester,
                 engineOwner,

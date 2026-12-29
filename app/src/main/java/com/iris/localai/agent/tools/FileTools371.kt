@@ -123,7 +123,7 @@ class ConfigView(
     }
 }
 
-private const val READ_MAX_BYTES = 1_000_000L
+private const val READ_MAX_BYTES = 2_000_000L
 
 /** 结果上限 / 遍历上限（不建索引，现场扫，扫到上限就停）。 */
 internal object ListLimits {
@@ -157,7 +157,7 @@ internal fun webOverwriteGuard(path: String, args: JsonObject, env: ToolEnv): To
     val f = env.sandbox.resolve(path)
     if (f == env.sandbox.root || f.isDirectory) return null
     val rel = env.sandbox.relative(f)
-    val oldSize = if (f.isFile) f.length() else (env.external?.read(rel, 1_000_000L)?.size?.toLong() ?: 0L)
+    val oldSize = if (f.isFile) f.length() else (env.external?.read(rel, READ_MAX_BYTES)?.size?.toLong() ?: 0L)
     // 3.7.167：简单 SVG/2D 一次成稿的目标（如 index-2.html）是 App 明确指定的全新文件，
     // 不能被下面「修复已有网页时禁止另建变体」的规则误拦——否则模型会删旧文件来绕过。
     val allowTarget = env.webWriteTarget?.trim()?.trimStart('/')
@@ -395,7 +395,7 @@ object ReadTool : AgentTool {
     override val name = "read"
     override val label = "读取文件"
     override val description = "读取工作区或 config/ 里的文件（文字分段读；图片交给能看图的模型）"
-    override val promptLine = "read(path, offset?, limit?): read from line offset; shows pictures if you can see images; at most 4 reads of the same file per reply, at most 2 of them targeted small reads (offset + limit<=40), and never 2 consecutive reads without an edit — after that edit the original file with what you already read (or answer the user's progress question directly); do NOT read the whole file chunk by chunk and NEVER create a new *_fixed.html to replace it"
+    override val promptLine = "read(path, offset?, limit?): read from line offset; shows pictures if you can see images; targeted of chunks is allowed when needed, only repeating the exact same line range is blocked as a loop; prefer edit with what you already read instead of rereading the whole file, and NEVER create a new *_fixed.html to replace it"
     override val risk = ToolRisk.READ
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
@@ -457,46 +457,8 @@ object ReadTool : AgentTool {
             bytes = doc?.toByteArray(Charsets.UTF_8) ?: return ToolResult(false, "Error: binary file (${bytes.size} bytes), cannot show as text", "二进制文件")
         }
         val lines = String(bytes, Charsets.UTF_8).split("\n")
-        // 3.7.118: stop a small model from reading a whole 700-line file chunk by chunk
-        // (it burned 20+ rounds and overheated without fixing anything). Allow explicit full-file
-        // requests; otherwise cap per-file reads in one reply and point it at the error context.
-        // 3.7.123：达到 5 次后仍允许针对报错行的定向小范围读取（offset + limit<=40，最多到 12 次），
-        // 避免模型因为「读不到完整文件」而另起一个 *_fixed.html 整页重写。
-        val already = env.reads[rel] ?: 0
-        val wantsWhole = Regex("读完|读全|全文|全部读|完整读|整篇|整本|从头到尾|全部检查|全面检查|完整检查|检查一下|检查项目|检查一遍|看看做到哪|做到哪了|现在做到哪|核对项目|盘点").containsMatchIn(env.userText)
-        val explicitOffset = Args.int(args, "offset", "start", "line", "from") != null
-        val rawLimit = Args.int(args, "limit", "lines", "count")
-        val targetedSmall = explicitOffset && rawLimit != null && rawLimit in 1..40
-        val smallAlready = env.smallReads[rel] ?: 0
-        val sinceEdit = env.readsSinceEdit[rel] ?: 0
-        // 3.7.147：用户确认收紧：同一文件最多 4 次读取，其中定向小读取最多 2 次；
-        // 连续 2 次读取同一文件且中间没有 edit 就禁止继续 read（之前允许 12 次小读取，模型把它当成读完整份文件的通道）。
-        if (!wantsWhole && already >= 4) {
-            return ToolResult(
-                false,
-                "Error: 同一个文件本轮已经读取 $already 次（$rel，共 ${lines.size} 行），已达到上限 4 次，已禁止继续 read。" +
-                    "不要改用 browser 打开本地文件、下载 page_source、搜索 127.0.0.1 来绕过读取限制，也不要新建另一个 HTML 文件或整页重写。\n" +
-                    "现在立即停止读取：用已经读到的内容直接 edit(path=\"$rel\", old=\"原文\", new=\"修正代码\")，" +
-                    "或 edit(path=\"$rel\", line=目标行, new=\"要插入的代码\") 插入；如果用户只是问进度/还差多少，直接用计划和已有汇报回答，不要再读文件。",
-                "同一文件已读 $already 次，已达上限",
-            )
-        }
-        if (!wantsWhole && sinceEdit >= 2) {
-            return ToolResult(
-                false,
-                "Error: 已连续读取 $rel $sinceEdit 次且期间没有任何 edit，已禁止继续 read。" +
-                    "现在立即停止读取：用已经读到的内容直接 edit 原文件，或直接回答用户；如果用户只是问进度/还差多少，直接用计划和已有汇报回答，不要再读文件，不要重复整页验证。",
-                "连续读 $sinceEdit 次未修改，已禁止继续读",
-            )
-        }
-        if (!wantsWhole && targetedSmall && smallAlready >= 2) {
-            return ToolResult(
-                false,
-                "Error: $rel 的定向小范围读取已使用 $smallAlready 次（上限 2 次），已禁止继续 read。" +
-                    "现在立即停止读取：用已经读到的内容直接 edit 原文件，或直接回答用户；如果用户只是问进度/还差多少，直接用计划和已有汇报回答，不要再读文件。",
-                "定向小读取已用 $smallAlready 次，已达上限",
-            )
-        }
+        // 3.7.183：删除「同一文件最多 4 次 / 连续 2 次未 edit 禁止 / 定向小读取最多 2 次」硬限制，
+        // 只保留「重复读取完全相同区间」的死循环检测，避免模型为读完整文件绕路或另建 *_fixed.html。
         val offset = (Args.int(args, "offset", "start", "line", "from") ?: 1).coerceAtLeast(1)
         val limit = (Args.int(args, "limit", "lines", "count") ?: defaultLines(env)).coerceIn(1, 2000)
         val from = (offset - 1).coerceAtMost(lines.size)
@@ -508,16 +470,25 @@ object ReadTool : AgentTool {
             if (to > from && used + t > budget) break
             used += t; to++
         }
+        val rangeKey = "$from:$to"
+        val alreadyRanges = env.readRanges[rel]
+        if (alreadyRanges != null && rangeKey in alreadyRanges) {
+            return ToolResult(
+                false,
+                "Error: 已经读过 $rel 的相同区间（第 ${from + 1}-$to 行），已拦截重复读取相同区间的死循环。" +
+                    "请直接用已经读到的内容 edit(path=\"$rel\", old=\"原文\", new=\"修正代码\")，" +
+                    "或改写 offset/limit 读取尚未读过的区间；如果用户只是问进度，直接用计划和已有汇报回答，不要再重复读同一段。",
+                "重复读取相同区间（第 ${from + 1}-$to 行），已拦截",
+            )
+        }
+        env.readRanges.computeIfAbsent(rel) { java.util.concurrent.CopyOnWriteArrayList() }.add(rangeKey)
         val body = lines.subList(from, to).joinToString("\n")
         val partial = !(from == 0 && to == lines.size)
         val header = if (partial) "[lines ${from + 1}-$to of ${lines.size}]\n" else ""
         val times = env.reads.merge(rel, 1, Int::plus) ?: 1
-        if (targetedSmall) env.smallReads.merge(rel, 1, Int::plus)
-        val since = env.readsSinceEdit.merge(rel, 1, Int::plus) ?: 1
         val footer = if (!partial || to >= lines.size) "" else "\n" + progressNote(rel, to, lines.size, times)
-        val stopFooter = if (since >= 2) "\n【必须停止读取】你已连续读取该文件 $since 次且没有 edit，禁止再 read 本文件；现在立即用已读内容 edit，或直接回答用户（问进度/还差多少就直接按计划和已有汇报回答，不要再读文件）。" else ""
         val summary = if (partial) "第 ${from + 1}-$to 行 / 共 ${lines.size} 行" else "${lines.size} 行 · ${bytes.size} 字节"
-        return ToolResult(true, capTokens(header + body, env.outputTokens) + footer + stopFooter, summary)
+        return ToolResult(true, capTokens(header + body, env.outputTokens) + footer, summary)
     }
 }
 

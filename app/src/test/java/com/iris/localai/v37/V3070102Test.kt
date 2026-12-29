@@ -149,8 +149,8 @@ class V3070102Test {
 
     @Test fun readTellsProgressAndStopsPaging() {
         val ws = Files.createTempDirectory("v3712r").toFile()
-        // 8k 窗口：工具结果额度 900（与录屏同一档）
-        assertEquals(900, AgentOutput.toolTokens(8192))
+        // 8k 窗口：3.7.183 起工具结果额度随窗口放大到 1638（不再固定 900）
+        assertEquals(1638, AgentOutput.toolTokens(8192))
         File(ws, "ATRI.txt").writeText((1..11665).joinToString("\n") { "亚托莉：我是高性能的机器人哦。第 $it 行" })
         File(ws, "short.txt").writeText("a\nb\nc")
         val env = ToolEnv(WorkspaceSandbox(ws), UndoStore(File(ws, ".u")), outputTokens = AgentOutput.toolTokens(8192))

@@ -148,10 +148,12 @@ class ToolEnv(
 ) {
     /** 3.7.1 第二包：这次任务里每个文件被 read 了几次（同一个 ToolEnv = 同一次回复），用来提示读到哪了。 */
     internal val reads: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
-    /** 3.7.147：其中「explicit offset + limit<=40」的定向小读取次数（每个文件最多 2 次）。 */
+    /** 3.7.147：旧版定向小读取计数（保留字段兼容旧调用，3.7.183 起不再用它限制读取）。 */
     internal val smallReads: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
-    /** 3.7.147：距离上一次成功 edit 后连续 read 该文件的次数；达到 2 次就禁止继续 read。 */
+    /** 3.7.147：旧版连续 read 计数（保留字段兼容旧调用，3.7.183 起不再用它限制读取）。 */
     internal val readsSinceEdit: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
+    /** 3.7.183：本次回复里每个文件已经读过的行区间；只拦截重复读取完全相同区间的死循环。 */
+    internal val readRanges: MutableMap<String, MutableList<String>> = java.util.concurrent.ConcurrentHashMap()
 }
 
 /** one stand-alone model call (no chat history), used by process_file. */
@@ -209,10 +211,11 @@ fun capTokens(text: String, tokens: Int): String {
     return text.substring(0, lo) + "\n[TRUNCATED by the tool: showing $lo of ${text.length} characters. This note is not part of the content.]"
 }
 
-private const val MAX_FILE_BYTES = 1_000_000L
-private const val MAX_WRITE_CHARS = 200_000
-/** 3.3.4：write_file 覆盖/追加时允许备份的原文件上限（20MB）。 */
-internal const val MAX_UNDO_BYTES = 20L * 1024 * 1024
+// 3.7.183：文件读写/备份阈值提高但保留防 OOM 上限（读取 1MB→2MB、写入 20 万→40 万字符、备份 20MB→50MB）。
+private const val MAX_FILE_BYTES = 2_000_000L
+private const val MAX_WRITE_CHARS = 400_000
+/** 3.3.4/3.7.183：write_file 覆盖/追加时允许备份的原文件上限（20MB→50MB）。 */
+internal const val MAX_UNDO_BYTES = 50L * 1024 * 1024
 
 private fun requirePath(args: JsonObject): String =
     Args.str(args, "path", "file", "file_path", "filename", "name", "target")
@@ -304,6 +307,7 @@ object WriteFileTool : AgentTool {
             val appendMode = Args.bool(args, "append") == true
             val bytes = if (appendMode) ext + content.toByteArray(Charsets.UTF_8) else content.toByteArray(Charsets.UTF_8)
             if (env.external?.write(rel, bytes) != true) return ToolResult(false, "Error: no write access to $rel" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
+            env.readRanges.remove(rel); env.reads.remove(rel)
             return if (appendMode) ToolResult(true, "OK: appended to $rel ($n bytes)", "已追加 $rel · $n 字节")
             else ToolResult(true, "OK: overwrote $rel ($n bytes)", "已覆盖 $rel · $n 字节")
         }
@@ -315,11 +319,13 @@ object WriteFileTool : AgentTool {
             try { f.appendText(content, Charsets.UTF_8) } catch (e: java.io.IOException) {
                 return ToolResult(false, "Error: cannot write $rel: ${e.message}", "无写入权限")
             }
+            env.readRanges.remove(rel); env.reads.remove(rel)
             return ToolResult(true, "OK: appended $n bytes to $rel", "已追加 $rel · $n 字节")
         }
         try { f.writeText(content, Charsets.UTF_8) } catch (e: java.io.IOException) {
             return ToolResult(false, "Error: cannot write $rel: ${e.message}" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
         }
+        env.readRanges.remove(rel); env.reads.remove(rel)
         return ToolResult(true, "OK: ${if (existed) "overwrote" else "created"} $rel ($n bytes)", "${if (existed) "已覆盖" else "已新建"} $rel · $n 字节")
     }
 }
@@ -456,9 +462,9 @@ object EditFileTool : AgentTool {
             if (env.external?.write(rel, finalOut.toByteArray(Charsets.UTF_8)) != true)
                 return ToolResult(false, "Error: no write access to $rel" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
         }
-        // 3.7.152：成功修改后重置该文件的读取额度（新一轮读→改循环可重新读 4 次/定向 2 次），
-        // 否则长文件改几处后累计读满 4 次就被锁死，模型只能反复重试读取。
+        // 3.7.183：成功修改后清除该文件的已读区间，允许重新读取修改后的内容；旧次数计数也一并重置。
         env.reads.remove(rel)
+        env.readRanges.remove(rel)
         env.smallReads.remove(rel)
         env.readsSinceEdit.remove(rel)
         return ToolResult(true, okText, okSummary)

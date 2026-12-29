@@ -72,10 +72,10 @@ class V3060601Test {
 
     @Test fun toolBudgetFollowsWindow() {
         assertEquals(900, AgentOutput.toolTokens(4096))
-        assertEquals(900, AgentOutput.toolTokens(8192))
-        assertEquals(4096, AgentOutput.toolTokens(65536))
-        assertEquals(8000, AgentOutput.toolTokens(524288))
-        // 默认行数 = 200 × 额度 / 900：本地 900 → 200 行；额度封顶 8000 → 1777 行（到不了 2000 的上限，真正限住的是 token 额度）
+        assertEquals(1638, AgentOutput.toolTokens(8192))
+        assertEquals(13107, AgentOutput.toolTokens(65536))
+        assertEquals(16000, AgentOutput.toolTokens(524288))
+        // 默认行数 = 200 × 额度 / 900：本地 900 → 200 行；额度封顶 16000 → 2000 行上限
         assertEquals(200, defaultLines(env(900).second))
         assertEquals(910, defaultLines(env(4096).second))
         assertEquals(1777, defaultLines(env(8000).second))

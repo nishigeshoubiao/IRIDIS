@@ -72,6 +72,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     private val pageErrors = java.util.Collections.synchronizedList(ArrayList<String>())
     /** 3.7.117: main-frame load failure (ERR_CONNECTION_REFUSED etc.), surfaced as 「网页无法打开」. */
     @Volatile private var mainFrameError: String? = null
+    /** 3.7.185：低内存时释放隐藏的本地预览 WebView 后，下次需要浏览器时自动重新加载的地址。 */
+    @Volatile private var restoreUrl: String? = null
 
     /**
      * the `browser` tool and 浏览器搜索 share this one WebView, so every call holds this lock
@@ -201,6 +203,13 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         }
         layoutOffscreen(w)
         view = w
+        // 3.7.185：若上次为给模型预填充腾内存销毁了本地预览，下次创建 WebView 时自动恢复原页面。
+        restoreUrl?.let { u ->
+            restoreUrl = null
+            mainFrameError = null
+            loading = true
+            runCatching { w.loadUrl(u) }
+        }
         return w
     }
 
@@ -214,7 +223,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         w.layout(0, 0, dm.widthPixels, dm.heightPixels)
     }
 
-    private fun <T> onMain(timeoutMs: Long = 10_000, block: (WebView, (T) -> Unit) -> Unit): T? {
+    // 3.7.183：页面主线程可能被 Three.js 首次 Shader 编译占用十几秒；超时从 10s 放宽到 25s，但保留超时避免卡死。
+    private fun <T> onMain(timeoutMs: Long = 25_000, block: (WebView, (T) -> Unit) -> Unit): T? {
         check(Looper.myLooper() != Looper.getMainLooper()) { "browser called on the main thread" }
         val latch = CountDownLatch(1)
         val ref = AtomicReference<T?>(null)
@@ -225,7 +235,7 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         return ref.get()
     }
 
-    private fun js(script: String, timeoutMs: Long = 8_000): String? = onMain<String>(timeoutMs) { w, done ->
+    private fun js(script: String, timeoutMs: Long = 25_000): String? = onMain<String>(timeoutMs) { w, done ->
         w.evaluateJavascript(script) { r -> done(r ?: "null") }
     }
 
@@ -237,7 +247,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     }
 
     /** Waits for a navigation started after [since] to finish (or a short settle when none starts). */
-    private fun settle(since: Long, maxMs: Long = 20_000) {
+    // 3.7.183：Three.js 首次编译 Shader / 首帧渲染较慢，加载稳定等待 20s→30s（仍有超时上限）。
+    private fun settle(since: Long, maxMs: Long = 30_000) {
         val end = System.currentTimeMillis() + maxMs
         pause(400)
         while (System.currentTimeMillis() < end) {
@@ -253,6 +264,7 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         // modules/fetch work (file:// origin blocks them). Preview URL is 127.0.0.1, allowed by NetGuard.allowLocal.
         // 3.7.117: a stale 127.0.0.1:42349 local HTML URL (browser page reload after app restart)
         // maps back to the workspace file and reopens on the current preview server.
+        restoreUrl = null
         var target = if (url.startsWith("file:", ignoreCase = true)) BrowserText.previewUrl(url) else url
         if (target.startsWith("http://127.0.0.1:42349/", true) || target.startsWith("http://localhost:42349/", true)) {
             val u = runCatching { java.net.URI(target) }.getOrNull()
@@ -516,7 +528,7 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val fx = x.coerceIn(0f, 1f)
         val fy = y.coerceIn(0f, 1f)
         val t = System.currentTimeMillis()
-        val sent = onMain<Boolean>(8_000) { w, done ->
+        val sent = onMain<Boolean>(25_000) { w, done ->
             val vw = w.width.coerceAtLeast(1)
             val vh = w.height.coerceAtLeast(1)
             val px = fx * vw
@@ -548,9 +560,13 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val marker = lastTap
         lastTap = null // 红圈只标在紧跟这次操作的那张图上
         var bmp = captureBitmap()
-        if (bmp != null && looksBlank(bmp)) {
-            pause(350)
+        // 3.7.183：Three.js 页面首次着色器编译/首帧出现前 WebView 可能暂时全白或全黑；
+        // 从只重试一次(350ms)改为最多等 25 秒、每 700ms 重试一次，出现非纯色画面就继续，始终无画面则返回 null。
+        val blankDeadline = System.currentTimeMillis() + 25_000
+        var blankRetries = 0
+        while (bmp != null && looksBlank(bmp) && System.currentTimeMillis() < blankDeadline) {
             runCatching { bmp.recycle() }
+            pause(if (blankRetries++ < 2) 500 else 700)
             bmp = captureBitmap()
         }
         val raw = bmp ?: return@exclusive null
@@ -608,7 +624,7 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     }
 
     /** Draws the WebView (same view the user sees in the mini window) into a bitmap. Caller holds [gate]. */
-    private fun captureBitmap(): Bitmap? = onMain<Bitmap?>(10_000) { w, done ->
+    private fun captureBitmap(): Bitmap? = onMain<Bitmap?>(25_000) { w, done ->
         val b = runCatching {
             val vw = w.width.coerceAtLeast(1)
             val vh = w.height.coerceAtLeast(1)
@@ -661,6 +677,56 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     override fun lastDownloadName(): String? = lastDownload
     override fun lastDownloadMessage(): String? = lastDownloadMsg
     override fun lastDownloadSucceeded(): Boolean = lastDownloadOk
+
+    private fun memAvailableMiB(): Long = runCatching {
+        File("/proc/meminfo").readLines().firstOrNull { it.startsWith("MemAvailable:") }
+            ?.trim()?.split(Regex("\\s+"))?.getOrNull(1)?.toLongOrNull()?.div(1024L) ?: -1L
+    }.getOrDefault(-1L)
+
+    /**
+     * 3.7.185：MobiInfer 官方 MoE 预填充硬下限是 512 MiB + 本轮 chunk（约 34 MiB），
+     * 内置浏览器打开本地预览后系统 MemAvailable 常只剩 480–520 MiB，下一轮生成就被官方内存保护拒绝。
+     * 每次模型推理前检查系统可用内存：低于 700 MiB 且本地预览 WebView 处于后台隐藏状态时销毁它，
+     * 真正释放 Chromium 渲染进程内存；下次浏览器操作会自动重建并恢复地址（Cookie/登录态保留）。
+     * 用户正停留在浏览器页面（parent != null）时不销毁，避免打断观看或登录。
+     */
+    fun releaseMemoryForModel(thresholdMiB: Long = 700L, targetMiB: Long = 580L) {
+        val before = memAvailableMiB()
+        if (before < 0 || before >= thresholdMiB) return
+        val done = CountDownLatch(1)
+        main.post {
+            try {
+                val w = view
+                val u = status.value.url
+                val localPreview = u.startsWith("http://127.0.0.1:42349/", true) ||
+                    u.startsWith("http://localhost:42349/", true) ||
+                    u.startsWith("https://iridis.local/", true) ||
+                    u.startsWith("file:", true)
+                if (w != null && w.parent == null && localPreview) {
+                    restoreUrl = u
+                    runCatching { w.stopLoading() }
+                    runCatching { w.onPause() }
+                    runCatching { w.removeAllViews() }
+                    runCatching { w.destroy() }
+                    view = null
+                    _status.value = Status()
+                    android.util.Log.i("IrisWebView", "released hidden local preview to free memory (url=$u)")
+                }
+            } finally {
+                done.countDown()
+            }
+        }
+        runCatching { done.await(1500, TimeUnit.MILLISECONDS) }
+        // 销毁 WebView 后渲染进程退出需要一点时间；等到可用内存至少回到 targetMiB（文字 580 = 512 下限 + 34 chunk；
+        // 3.7.186 识图轮提高到 700，给视觉编码/图片 embedding 留更多余量）或最多 3 秒再开始预填充。
+        val deadline = System.currentTimeMillis() + 3000L
+        while (System.currentTimeMillis() < deadline) {
+            val now = memAvailableMiB()
+            if (now < 0 || now >= targetMiB) break
+            try { Thread.sleep(120L) } catch (ie: InterruptedException) { Thread.currentThread().interrupt(); break }
+        }
+        android.util.Log.i("IrisWebView", "memory guard before=${before}MiB after=${memAvailableMiB()}MiB")
+    }
 
     /** 3.7.46: 关闭浏览器——停止加载并清空当前页面（下次 open 重新加载，Cookie/登录态保留）。 */
     fun closeSession() {
@@ -741,7 +807,7 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val sharedDir = File(ctx.cacheDir, "shared").apply { mkdirs() }
         val temp = File(sharedDir, "iris_rev_${System.currentTimeMillis()}.jpg")
         runCatching { temp.writeBytes(imageBytes) }.getOrNull() ?: return@exclusive null
-        val w = onMain<WebView>(8_000) { v, done -> done(v) }
+        val w = onMain<WebView>(25_000) { v, done -> done(v) }
         val oldUa = w?.settings?.userAgentString
         val pcUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
         try {
@@ -855,7 +921,7 @@ return JSON.stringify({u:location.href||'',title:document.title||'',rec:rec,body
      * 用于补充百度识图（电影/动漫/人物等），失败返回 null。
      */
     fun reverseImageSearch360(imageBytes: ByteArray, progress: ((String) -> Unit)? = null): String? = exclusive {
-        val w = onMain<WebView>(8_000) { v, done -> done(v) }
+        val w = onMain<WebView>(25_000) { v, done -> done(v) }
         val oldUa = w?.settings?.userAgentString
         val pcUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
         try {

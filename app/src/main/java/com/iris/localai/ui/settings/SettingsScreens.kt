@@ -453,10 +453,11 @@ fun GenerationPage(vm: SettingsViewModel, onBack: () -> Unit) {
                 SwitchRow(I18n.s(R.string.v312_fold_default), s.foldThinkingByDefault, icon = IrisIcons.Think) { on -> vm.update { it.copy(foldThinkingByDefault = on) } }
                 Divider()
                 SliderRow(
-                    I18n.s(R.string.settings_1727e1), s.thinkingBudget.toFloat(), 0f..8192f,
+                    // 3.7.183：上限 8192→32768（每档 256）；智能体实际使用时会给正文/工具/代码写入预留空间，不会让思考占满输出额度。
+                    I18n.s(R.string.settings_1727e1), s.thinkingBudget.toFloat(), 0f..32768f,
                     if (s.thinkingBudget == 0) I18n.s(R.string.settings_7ce421) else "${s.thinkingBudget} tokens",
                     subtitle = SettingsText.THINKING_BUDGET + I18n.s(R.string.settings_d852f9),
-                    steps = 31,
+                    steps = 127,
                 ) { v -> vm.update { it.copy(thinkingBudget = (v / 256).toInt() * 256) } }
             }
 
@@ -469,7 +470,8 @@ fun GenerationPage(vm: SettingsViewModel, onBack: () -> Unit) {
 
             SectionTitle(I18n.s(R.string.settings_74de60))
             SettingsGroup {
-                SliderRow(I18n.s(R.string.settings_fa7b28), TokenLimit.toSlider(s.maxNewTokens, 8192, 256), 256f..8448f, TokenLimit.label(s.maxNewTokens, " tokens"), subtitle = SettingsText.MAX_NEW) { v -> vm.update { it.copy(maxNewTokens = TokenLimit.fromSlider(v, 8192, 256)) } }
+                // 3.7.183：上限 8192→16384，最右一档仍是「无限」；智能体不会再把它压回 8192。
+                SliderRow(I18n.s(R.string.settings_fa7b28), TokenLimit.toSlider(s.maxNewTokens, 16384, 256), 256f..16640f, TokenLimit.label(s.maxNewTokens, " tokens"), subtitle = SettingsText.MAX_NEW) { v -> vm.update { it.copy(maxNewTokens = TokenLimit.fromSlider(v, 16384, 256)) } }
                 Divider()
                 Box(Modifier.tourTarget(TourId.TEMPERATURE)) {
                 SliderRow(I18n.s(R.string.settings_c9bf0b), s.temperature, 0f..2f, f2(s.temperature), subtitle = I18n.s(R.string.settings_752316)) { v -> vm.update { it.copy(temperature = (v * 20).toInt() / 20f) } }

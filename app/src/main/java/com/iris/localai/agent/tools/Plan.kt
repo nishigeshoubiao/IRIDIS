@@ -64,7 +64,7 @@ class PlanStore(private val load: () -> String? = { null }, private val save: (S
     }
     fun clear(convId: String) = put(convId, null)
 
-    companion object { const val MAX = 40; const val MAX_STEPS = 12 }
+    companion object { const val MAX = 40; const val MAX_STEPS = 40 }
 }
 
 /** 1.14.0 `plan`: set / update / show the conversation's plan. Replaces the older `todo`. */
@@ -100,14 +100,14 @@ object PlanTool : AgentTool {
                 val list = steps?.take(PlanStore.MAX_STEPS) ?: throw IllegalArgumentException("缺少参数 steps")
                 if (list.isEmpty()) throw IllegalArgumentException("steps 为空")
                 val p = Plan(Args.str(args, "title", "goal", "name").orEmpty().take(60),
-                    list.mapIndexed { i, t -> PlanStep(t.take(120), if (i == 0) PlanStatus.DOING else PlanStatus.TODO) }, now)
+                    list.mapIndexed { i, t -> PlanStep(t.take(240), if (i == 0) PlanStatus.DOING else PlanStatus.TODO) }, now)
                 store.put(id, p)
                 show(p)
             }
             "add", "append" -> {
                 val p = cur ?: Plan(updatedAt = now)
                 val more = steps ?: listOfNotNull(Args.str(args, "text", "item"))
-                val np = p.copy(steps = (p.steps + more.map { PlanStep(it.take(120)) }).take(PlanStore.MAX_STEPS), updatedAt = now)
+                val np = p.copy(steps = (p.steps + more.map { PlanStep(it.take(240)) }).take(PlanStore.MAX_STEPS), updatedAt = now)
                 store.put(id, np); show(np)
             }
             "done", "check", "complete", "tick" -> mark(PlanStatus.DONE)

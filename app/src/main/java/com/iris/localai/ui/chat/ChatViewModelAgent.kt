@@ -202,8 +202,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     val videoGenReady = if (videoRequestNow) c.agent.videoGenOnCached(fresh = true) else c.agent.videoGenOnCached()
     var tools = TurnAgent.tools(AgentTools.enabled(ag, history != null, memoryOn, c.agent.knowledge.nonEmptyCached(), imageGenReady, videoGenReady), { it.name }, ag.agentMode, only)
     val ctxTokens = details?.contextLength?.takeIf { it > 0 } ?: eff.contextLength
-    // the turn cap scales with the window (was min(最大生成长度, 1536) — long writes were cut).
-    val maxNew = AgentOutput.maxNew(eff.maxNewTokens, ctxTokens)
+    // 3.7.183：按剩余上下文动态分配单轮输出额度；用户调大/选「无限」时不再被 8192 硬封顶。
+    val maxNew = AgentOutput.maxNew(eff.maxNewTokens, ctxTokens, measured.value[conversation.value.id] ?: 0)
     // 3.7.170：低/中档思考在智能体循环里也按普通聊天的预算执行（低 1K、中 4K；高档/持续模式不额外限制）。
     val agentThinkBudget = if (disableThinking || continuousForceThink) 0
         else com.iris.localai.engine.ThinkLevel.budget(s.thinkLevel, s.thinkingBudget, details?.thinkEffort.orEmpty())
@@ -303,7 +303,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         voiceStream?.startTurn()
         val stepTag = webStagePrefix.orEmpty()
         act(stepTag + I18n.s(R.string.chat_8a3813))
-        replyWatchdog?.prompt(messages.sumOf { TokenEstimator.message(it.content) })
+        val promptTokensNow = messages.sumOf { TokenEstimator.message(it.content) }
+        replyWatchdog?.prompt(promptTokensNow)
         // 3.7.1 read 图片：只留最新一张、缩到识图尺寸（外部模型给原图）；看不了图的模型去掉
         val toolSeen = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             com.iris.localai.agent.core.ToolImages.prepare(messages, details?.supportsVision == true) { path ->
@@ -313,10 +314,19 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         }
         // 3.7.170：智能体/持续模式恢复思考后，低/中档到预算就停掉思考，再以关闭思考的方式续写答案或工具调用；
         // 高档和持续模式 budget=0，不额外限制思考长度。第二轮的输出接在 sb 后面，由 ThinkParser 正常解析。
+        // 3.7.185：模型推理前释放后台隐藏的本地预览 WebView，避免打开网页后下轮预填充因可用内存不足被拒。
+        // 3.7.186：本轮带截图/图片时更早释放（900 MiB 触发、等到 700 MiB），降低视觉编码 500 failed to process image 的概率。
+        runCatching {
+            if (toolSeen.any { it.images.isNotEmpty() }) c.agent.browser.releaseMemoryForModel(thresholdMiB = 900L, targetMiB = 700L)
+            else c.agent.browser.releaseMemoryForModel()
+        }
         var pass = 0
         while (true) {
-            val passMeter = if (pass == 0 && agentThinkBudget > 0) {
-                com.iris.localai.util.thinking.ThinkingBudget(agentThinkBudget, maxNew, details?.thinkingPrefilled == true)
+            // 3.7.183：思考预算不能挤占正文/工具调用/代码写入——先给本轮输出 maxNew 和提示词预留空间，剩余才给思考。
+            val thinkRoom = (ctxTokens - promptTokensNow - maxNew - 128).coerceAtLeast(0)
+            val passBudget = if (pass == 0 && agentThinkBudget > 0) agentThinkBudget.coerceAtMost(thinkRoom) else 0
+            val passMeter = if (pass == 0 && passBudget > 0) {
+                com.iris.localai.util.thinking.ThinkingBudget(passBudget, maxNew, details?.thinkingPrefilled == true)
             } else null
             val passFilter = if (pass == 0) stopFilter else StopTokenFilter()
             var budgetVerdict: com.iris.localai.util.thinking.ThinkingBudget.Verdict? = null
@@ -603,9 +613,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 3.7.136：持续模式自动启用同一套任务拆解/分批执行，像 GPT 持续执行那样先分析再分批推进。
         val explicitBatchSkill = WebBuild.isBatchSkillSelected(selectedSkillNames)
         val taskForComplexity = if (BatchPlanner.isResumeCommand(userTextNow) && recoveredTaskNow.isNotBlank()) recoveredTaskNow else userTextNow
-        val autoBatchByContinuous = continuousMode && !capabilityQuestion && !auditNow && tools.isNotEmpty() &&
-            !imgRequestNow && !videoRequestNow && !imageOriginFirst && !imageTextOnly && BatchPlanner.isComplex(taskForComplexity)
-        val batchWanted = !progressQuestion && !auditNow && (explicitBatchSkill || autoBatchByContinuous)
+        // 3.7.183：彻底移除持续模式/普通模式的自动分批；只有用户明确在技能里选择「分批次开发」才走 BatchPlanner。
+        val batchWanted = !progressQuestion && !auditNow && explicitBatchSkill
         // 用户用 @ 指定技能时把技能正文直接放进本轮提示（小模型调 skill 工具常漏参数；这样即使不调用也能照做）。
         val selectedSkillBodies = if (selectedSkillNames.isEmpty()) emptyList() else withContext(Dispatchers.IO) {
             selectedSkillNames.map { n ->
@@ -639,17 +648,18 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         val videoDirectNote = if (videoRequestNow && tools.any { it.name == com.iris.localai.agent.tools.GenerateVideoTool.name })
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频（例如「生成一段 3 秒的…视频」），不是让你写提示词/关键词，也绝不能回答「我无法生成视频」。第一步必须直接调用 generate_video(prompt=\"完整的视频画面描述（主体+动作+场景+镜头+光线风格）\", duration=3) 真正生成 MP4；用户说几秒就填 duration=几秒（默认 3）。App 会自动短暂卸载聊天模型、用本机 AI 视频模型生成并保存到工作区 videos/，完成后切回聊天模型。\n</must_generate_video>" else if (videoRequestNow)
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频，但当前没有可用的本机视频模型（或未启用 generate_video 工具）。请如实告诉用户：请先到侧栏「AI 视频」下载 MiniMax H3（带声音）或 Wan 2.2 Turbo 5B，下载完成后在聊天里直接说「生成…视频」即可生成；不要回答「我无法生成视频」，也不要只给关键词。\n</must_generate_video>" else ""
-        // 3.7.123/3.7.180/3.7.181：新建网页/HTML/3D 任务 → App 按 3 个可运行阶段推进并显示总进度；
-        // 3.7.181：即使文本里带 /goal 规则也走 3 阶段（不再落到 3–8 批 BatchRunner），「继续」旧网页任务也从旧分批计划切回 3 阶段。
-        val webResumeText = if ((BatchPlanner.isShortContinue(userTextNow) || BatchPlanner.isResumeCommand(userTextNow)) && recoveredTaskNow.isNotBlank()) recoveredTaskNow else null
+        // 3.7.184：彻底移除默认自动分批/自动阶段计划。未选择「分批次开发」技能时，网页/3D 制作和修复都按普通智能体任务直接执行；
+        // 只有明确选择「分批次开发」技能时才走 BatchPlanner，由模型按复杂度决定批数。
         val webToolNames = tools.map { it.name }.toSet()
-        val webBuild = if (auditNow || tools.isEmpty()) null else
-            WebBuild.detect(userTextNow, c.agent.sandbox.root, webToolNames, forceNew = explicitBatchSkill)
-                ?: webResumeText?.let { rt ->
-                    val oldPlanText = runCatching { c.agent.plans.get(convId)?.steps?.joinToString("\n") { it.text }.orEmpty() }.getOrDefault("")
-                    WebBuild.resumeSpec(rt, c.agent.sandbox.root, webToolNames, oldPlanText)
-                }
-        activeSingleShotTarget = if (webBuild?.singleShot == true) webBuild.target else null
+        // 分批技能下的网页新建任务：沿用唯一目标文件规则，并把目标写进批次提示，避免覆盖工作区旧 HTML。
+        val batchWebSpec = if (batchWanted && !auditNow && tools.isNotEmpty())
+            WebBuild.detect(userTextNow, c.agent.sandbox.root, webToolNames, forceNew = true) else null
+        // 默认路径只用来识别目标文件并生成非阶段的网页制作提示，不创建任何自动计划或阶段进度。
+        val webSpec = if (auditNow || tools.isEmpty() || batchWanted) null else
+            WebBuild.detect(userTextNow, c.agent.sandbox.root, webToolNames, forceNew = false)
+        // 默认不再走 WebBuild 3 阶段/2 阶段或修复 4 阶段自动编排；这些分支保留给历史代码但运行时恒为 null。
+        val webBuild: WebBuild.Spec? = null
+        activeSingleShotTarget = null
         // 3.7.127：修复已有 HTML → 4 阶段进度条（定位报错 / 修改原文件 / 验证页面 / 收尾）。
         // 短回复「继续 / 修复吧 / 接着修」继承上文最近提到的已有 html，避免只说「继续」时看不到进度条。
         val fixRootNow = c.agent.sandbox.root
@@ -669,11 +679,12 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 if (prevHtml != null) prevHtml.content + "\n" + userTextNow else userTextNow
             }
         }
-        val fixBuild = if (goalMode || auditNow || webBuild != null || tools.isEmpty()) null else WebBuild.detectFix(fixInput, fixRootNow, tools.map { it.name }.toSet())
-        // 3.7.136：非网页/非修复任务在开启持续模式或「分批次开发」技能时，由 App 先分析拆批，再逐批执行并更新进度条。
-        // 3.7.140：/goal（goalMode）的复杂任务也走 BatchRunner。以前 goalMode 让它跳过 BatchRunner，退回模型自己调
-        // plan 拆 7~8 批，模型反复 plan(set) 把进度重置回 0/8，还在累计步骤里叠出一串同名“计划·分批次开发”卡片。
-        val useBatchRunner = batchWanted && webBuild == null && fixBuild == null
+        val fixSpec = if (batchWanted || goalMode || auditNow || webSpec != null || tools.isEmpty()) null else
+            WebBuild.detectFix(fixInput, fixRootNow, tools.map { it.name }.toSet())
+        val fixBuild: WebBuild.Spec? = null
+        // 3.7.184：只有显式选择「分批次开发」技能才进入 BatchPlanner（包括网页/3D 制作和网页修复）；
+        // 普通/持续模式不再自动分批、不再自动套 3 阶段或 4 阶段计划。
+        val useBatchRunner = batchWanted
         // 3.7.137：分批执行时进度完全由 App 的 BatchPlanner 维护，移除 plan 工具防止模型调用 plan
         // 把 App 拆好的批次覆盖成一条（或把 steps 写成字符串变成 0/1 进度）。
         if (useBatchRunner) tools = tools.filterNot { it.name == com.iris.localai.agent.tools.PlanTool.name }
@@ -728,14 +739,14 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 c.agent.plans.put(convId, WebBuild.plan(fixBuild, stage))
             }
         }
-        val webBuildNote = (webBuild?.let { WebBuild.baseNote(it) } ?: fixBuild?.let { WebBuild.fixNote(it) }).orEmpty()
+        val webBuildNote = (webSpec?.let { WebBuild.directNote(it) } ?: fixSpec?.let { WebBuild.fixNote(it) }).orEmpty()
         // 3.7.136：App 已经接管拆批与进度（BatchPlanner），模型只需要专注当前批次；
         // 若以后有其他非网页场景显式选技能但不走 BatchRunner，仍保留按 plan 推进的提示。
         val batchNote = if (batchWanted && webBuild == null && fixBuild == null)
             if (useBatchRunner)
-                "\n\n<batch_skill>\n已开启「分批次开发」/持续模式：App 会先让规划模型分析需求并拆成 3–6 个批次，写入进度卡片后逐批把「【分批次执行 · 第 N/M 批：…】」提示交给你。" +
+                "\n\n<batch_skill>\n已开启「分批次开发」技能：App 会先让规划模型按任务复杂度决定批数（简单任务允许 1 批一次写完，复杂任务可拆多批，最多 40 批），写入进度卡片后逐批把「【分批次执行 · 第 N/M 批：…】」提示交给你。" +
                     "每批只完成当前批次，完成并验证后用 1–3 句话汇报本批结果；进度由 App 自动推进，不要调用 plan 工具，不要输出 [GOAL_DONE]，不要一次做完全部批次，也不要问用户要不要继续。" +
-                    "网页/3D 任务由 App 按 3 个可运行阶段推进（第 1 阶段就必须有可见画面和渲染循环），仍然按「网页制作 · 第 N 阶段」提示逐阶段写。\n</batch_skill>"
+                    "网页/3D 任务同样按「分批次执行」提示逐批写；由规划模型按任务复杂度决定批数（简单页面 1 批一次写完），不要再套固定 3 阶段计划。\n</batch_skill>"
             else
                 "\n\n<batch_skill>\n用户已开启「分批次开发」技能。开始前先调用 plan(action=\"set\", title=\"分批次开发\", steps=[...]) 拆分批次并逐批执行，每批完成并验证后用 plan(action=\"done\", step=N) 推进进度；不要问用户要不要继续。\n</batch_skill>"
         else ""
@@ -775,7 +786,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             env = c.agent.env(convId, setOfNotNull(conversation.value.messages.lastOrNull { it.role == Role.USER }?.id, reply.id),
                 // 3.7.98 性能：本地 MobiInfer 的每次工具结果都会重新 prefill，快照预算收紧到 1400 tokens（约少 30% 预填充）。
             llm = chunkLlm, chunkTokens = chunkIn, enabledTools = activeTools,
-            outputTokens = if (mobiAgent) minOf(AgentOutput.toolTokens(ctxTokens), 1400) else AgentOutput.toolTokens(ctxTokens),
+            outputTokens = AgentOutput.toolTokens(ctxTokens),
                 attachments = userAttachments, selectedSkills = selectedSkillNames, vision = browserVision, userText = userTextNow,
                 webWriteTarget = if (webBuild?.singleShot == true) webBuild.target else null),
             // 3.7.133：普通模式 / 修复网页 / 持续模式都不再限制工具调用次数（原固定 8/10/24/60 步上限会
@@ -806,9 +817,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             val existingPlan = c.agent.plans.get(convId)
             // 3.7.144：工作区扫描提前到规划前，规划器能看到已有 HTML/JS/CSS，只规划还没做完的内容。
             val existingWebFiles = webFileSummary(c)
-            val batchTask = if (BatchPlanner.isShortContinue(userTextNow) && recoveredTaskNow.isNotBlank())
+            val batchWebTargetNote = batchWebSpec?.let { "\n\n目标文件：${it.target}（新建，所有代码只写进这个文件，不要覆盖工作区其它旧 HTML）" }.orEmpty()
+            val batchTask = (if (BatchPlanner.isShortContinue(userTextNow) && recoveredTaskNow.isNotBlank())
                 recoveredTaskNow + "\n\n用户当前消息：" + userTextNow
-            else userTextNow
+            else userTextNow) + batchWebTargetNote
             val planContext = buildString {
                 if (lastAssistantReportNow.isNotBlank()) append("最近一次助手进度说明：\n").append(lastAssistantReportNow).append("\n")
                 if (existingWebFiles.isNotEmpty()) append("工作区已有文件（不要整页重写，只增量修改）：").append(existingWebFiles.joinToString("、")).append("\n")
@@ -828,7 +840,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 // 例如 steps 显示成 ["批次1:...","批次2:..."]，恢复时自动展开成真正多个批次。
                 val rawJoined = oldSteps.joinToString("\n")
                 val expanded = if (oldSteps.size <= 1 || oldSteps.any { it.trimStart().startsWith("[") && it.contains("批次") })
-                    BatchPlanner.parseSteps(rawJoined) else emptyList()
+                    BatchPlanner.parseSteps(rawJoined, BatchPlanner.stepTitleLimit(ctxTokens)) else emptyList()
                 planSteps = (if (expanded.size >= 2 && (oldSteps.size < 2 || expanded.size > oldSteps.size)) expanded else oldSteps)
                     .take(BatchPlanner.MAX_STEPS)
                 planTitle = existingPlan!!.title.ifBlank { BatchPlanner.title(batchTask) }
@@ -840,34 +852,34 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     planSteps == oldSteps.take(BatchPlanner.MAX_STEPS) -> open.coerceIn(0, planSteps.size)
                     else -> minOf(open, planSteps.size)
                 }
-                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, startAt))
+                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, startAt, ctxTokens))
                 android.util.Log.i(GEN_TAG, "batch resume: ${startAt + 1}/${planSteps.size} steps=${planSteps}")
             } else {
                 act(I18n.s(R.string.b37136_planning))
                 // 3.7.144：规划输入必须是原任务 + 最近进度/已有文件，不能只传「继续吧」。
-                val planInputTask = when {
+                val planInputTask = (when {
                     BatchPlanner.isShortContinue(userTextNow) && recoveredTaskNow.isNotBlank() -> batchTask
                     BatchPlanner.isShortContinue(userTextNow) && lastAssistantReportNow.isNotBlank() ->
                         "根据下面的进度说明继续完成原任务：\n" + lastAssistantReportNow + "\n用户当前消息：" + userTextNow
                     else -> userTextNow
-                }
-                val planRaw = runCatching { chunkLlm.complete(BatchPlanner.PLAN_SYSTEM, BatchPlanner.planningPrompt(planInputTask, planContext)) }.getOrDefault("")
-                var parsedPlan = BatchPlanner.parseSteps(planRaw)
+                }).let { if (batchWebSpec != null && !it.contains("目标文件：")) it + batchWebTargetNote else it }
+                val planRaw = runCatching { chunkLlm.complete(BatchPlanner.PLAN_SYSTEM, BatchPlanner.planningPrompt(planInputTask, planContext, ctxTokens)) }.getOrDefault("")
+                var parsedPlan = BatchPlanner.parseSteps(planRaw, BatchPlanner.stepTitleLimit(ctxTokens))
                 // 3.7.144：只回「继续吧」时模型容易给通用流程模板；检测到就再规划一次，要求落到具体内容块。
                 if (BatchPlanner.looksGeneric(parsedPlan) && planInputTask.length >= 24) {
                     val retryRaw = runCatching {
                         chunkLlm.complete(BatchPlanner.PLAN_SYSTEM,
-                            BatchPlanner.planningPrompt(planInputTask, planContext) +
-                                "\n\n上一次输出太笼统。禁止「明确目标/梳理结构/执行核心内容/最终验证」这类通用步骤；请按这个任务的具体内容、场景元素或功能模块重新拆成 3–8 批，只输出 JSON 字符串数组：")
+                            BatchPlanner.planningPrompt(planInputTask, planContext, ctxTokens) +
+                                "\n\n上一次输出太笼统。禁止「明确目标/梳理结构/执行核心内容/最终验证」这类通用步骤；请按这个任务的具体内容、场景元素或功能模块重新拆分（批数由你按复杂度决定，简单任务一批即可），只输出 JSON 字符串数组：")
                     }.getOrDefault("")
-                    val retrySteps = BatchPlanner.parseSteps(retryRaw)
+                    val retrySteps = BatchPlanner.parseSteps(retryRaw, BatchPlanner.stepTitleLimit(ctxTokens))
                     if (!BatchPlanner.looksGeneric(retrySteps)) parsedPlan = retrySteps
                     android.util.Log.i(GEN_TAG, "batch plan retry generic=${BatchPlanner.looksGeneric(parsedPlan)} steps=$parsedPlan")
                 }
                 planSteps = parsedPlan
                 planTitle = BatchPlanner.title(if (BatchPlanner.isShortContinue(userTextNow) && recoveredTaskNow.isNotBlank()) recoveredTaskNow else planInputTask)
                 startAt = 0
-                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, 0))
+                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, 0, ctxTokens))
                 android.util.Log.i(GEN_TAG, "batch plan: ${planSteps.size} steps=$planSteps input=${planInputTask.take(120).replace('\n', ' ')} raw=${planRaw.take(300).replace('\n', ' ')}")
             }
             // 3.7.142：把工作区已有网页文件写进每批提示，提前禁止 write 整页覆盖，避免模型写出 4000+ 字才被拒绝白算。
@@ -875,7 +887,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             val existingOutline = webOutline(c)
             // 3.7.153：只有「计划里点名的目标 HTML 已经存在」才从本批工具里移除 write；工作区里有别的
             // 旧 HTML（index.html 等）不能移除 write，否则新建 pelican_bicycle.html 时模型根本建不了文件。
-            val plannedTarget = Regex("(?i)([A-Za-z0-9_\\-./\\u4e00-\\u9fa5]+\\.html?)")
+            // 3.7.184：分批技能新建网页时优先使用 App 选好的干净目标文件，避免被旧 index.html 误判成“改已有文件”而移除 write。
+            val plannedTarget = batchWebSpec?.target ?: Regex("(?i)([A-Za-z0-9_\\-./\\u4e00-\\u9fa5]+\\.html?)")
                 .find(batchTask + "\n" + planSteps.joinToString("\n"))?.value?.trim('"', '\'', '`')?.substringAfterLast('/')
             val plannedTargetExists = plannedTarget != null && java.io.File(c.agent.sandbox.root, plannedTarget).isFile
             val existingWebNote = if (existingWebFiles.isEmpty()) "" else
@@ -897,7 +910,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             var batchIdx = startAt
             while (batchIdx < planSteps.size) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, batchIdx))
+                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, batchIdx, ctxTokens))
                 act(I18n.s(R.string.b37136_batch, (batchIdx + 1).toString(), planSteps.size.toString(), planSteps[batchIdx]))
                 var batchDone = false
                 var batchError: String? = null
@@ -908,7 +921,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     // 3.7.139：每批从已完成批次的内容后面继续显示，旧步骤/旧文字不再整块消失再长出来（聊天界面就不会一批一跳）。
                     stepBase = allSteps.toList()
                     agentTextPrefix = if (reports.isEmpty()) "" else reports.joinToString("\n\n") + "\n\n"
-                    val prompt = BatchPlanner.batchPrompt(batchTask, planSteps, batchIdx, prevReport, if (attempt > 0) batchError else null) + existingWebNote
+                    val prompt = BatchPlanner.batchPrompt(batchTask, planSteps, batchIdx, prevReport, if (attempt > 0) batchError else null, ctxTokens) + existingWebNote
                     // 3.7.153：计划里点名的目标网页已存在时，本批直接移除 write/write_file。
                     // 只靠提示词禁止，模型仍会反复调用 write(path) 且漏写 content，撞上「缺少参数」后被停用，
                     // 接着谎称 write 不可用/文件不存在并让用户手动建文件；移除后只能用 read/edit 改原文件。
@@ -947,7 +960,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     break
                 }
                 completed = batchIdx + 1
-                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, completed))
+                c.agent.plans.put(convId, BatchPlanner.plan(planTitle, planSteps, completed, ctxTokens))
                 prevReport = partialNote ?: lastOutcome?.finalText?.let { ThinkParser.parse(it, expectThinking = prefix.isNotEmpty()).answer.trim() }
                     .orEmpty().let { BatchPlanner.stripEcho(com.iris.localai.agent.core.GoalIntent.stripDone(it).trim()) }
                 // 3.7.144：模型有时把上一批的汇报原样复述一遍，避免聊天里同一段“本批完成”连续出现两次。

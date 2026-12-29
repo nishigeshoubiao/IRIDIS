@@ -834,7 +834,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         if (busy()) { notice.value = I18n.s(R.string.chat_94d50d); return }
         val agentMode = c.agent.settings.current.agentMode
         val ready = c.engine.state.value as? EngineState.Ready
-        val maxNew = if (agentMode) AgentOutput.maxNew(c.engine.effective().maxNewTokens, ready?.details?.contextLength?.takeIf { it > 0 } ?: c.engine.effective().contextLength) else c.engine.effective().maxNewTokens
+        val maxNew = if (agentMode) AgentOutput.maxNew(c.engine.effective().maxNewTokens, ready?.details?.contextLength?.takeIf { it > 0 } ?: c.engine.effective().contextLength, measured.value[conversation.value.id] ?: 0) else c.engine.effective().maxNewTokens
         val n = compactIfNeeded(agentMode, ready, maxNew, manual = true)
         notice.value = if (n > 0) ContextText.compactNotice(n) else I18n.s(R.string.chat_5aa0db)
     }
@@ -1554,7 +1554,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         val memoryOn = c.agent.memorySettings.current.enabled
         val tools = AgentTools.enabled(ag, c.agent.history != null, memoryOn, c.agent.knowledge.nonEmptyCached(), c.agent.imageGenOnCached(), c.agent.videoGenOnCached())
         val eff = c.engine.effective()
-        val maxNew = AgentOutput.maxNew(eff.maxNewTokens, ready?.details?.contextLength?.takeIf { it > 0 } ?: eff.contextLength)
+        val maxNew = AgentOutput.maxNew(eff.maxNewTokens, ready?.details?.contextLength?.takeIf { it > 0 } ?: eff.contextLength, measured.value[conv.id] ?: 0)
         freezeMemory(agentMode = true, ready = ready)
         val p = planFor(conversation.value, ready, voice = false, agent = true, maxNewOverride = maxNew)
         return listOf(PromptMessage(PromptMessage.SYSTEM, agentSystemFor(conversation.value, ready, tools))) +
