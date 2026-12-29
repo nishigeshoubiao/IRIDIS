@@ -639,8 +639,16 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         val videoDirectNote = if (videoRequestNow && tools.any { it.name == com.iris.localai.agent.tools.GenerateVideoTool.name })
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频（例如「生成一段 3 秒的…视频」），不是让你写提示词/关键词，也绝不能回答「我无法生成视频」。第一步必须直接调用 generate_video(prompt=\"完整的视频画面描述（主体+动作+场景+镜头+光线风格）\", duration=3) 真正生成 MP4；用户说几秒就填 duration=几秒（默认 3）。App 会自动短暂卸载聊天模型、用本机 AI 视频模型生成并保存到工作区 videos/，完成后切回聊天模型。\n</must_generate_video>" else if (videoRequestNow)
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频，但当前没有可用的本机视频模型（或未启用 generate_video 工具）。请如实告诉用户：请先到侧栏「AI 视频」下载 MiniMax H3（带声音）或 Wan 2.2 Turbo 5B，下载完成后在聊天里直接说「生成…视频」即可生成；不要回答「我无法生成视频」，也不要只给关键词。\n</must_generate_video>" else ""
-        // 3.7.123/3.7.180：新建网页/HTML 任务 → App 按 3 个可运行阶段推进并显示总进度；第 1 阶段必须可运行含渲染循环。
-        val webBuild = if (goalMode || auditNow || tools.isEmpty()) null else WebBuild.detect(userTextNow, c.agent.sandbox.root, tools.map { it.name }.toSet(), forceNew = explicitBatchSkill)
+        // 3.7.123/3.7.180/3.7.181：新建网页/HTML/3D 任务 → App 按 3 个可运行阶段推进并显示总进度；
+        // 3.7.181：即使文本里带 /goal 规则也走 3 阶段（不再落到 3–8 批 BatchRunner），「继续」旧网页任务也从旧分批计划切回 3 阶段。
+        val webResumeText = if ((BatchPlanner.isShortContinue(userTextNow) || BatchPlanner.isResumeCommand(userTextNow)) && recoveredTaskNow.isNotBlank()) recoveredTaskNow else null
+        val webToolNames = tools.map { it.name }.toSet()
+        val webBuild = if (auditNow || tools.isEmpty()) null else
+            WebBuild.detect(userTextNow, c.agent.sandbox.root, webToolNames, forceNew = explicitBatchSkill)
+                ?: webResumeText?.let { rt ->
+                    val oldPlanText = runCatching { c.agent.plans.get(convId)?.steps?.joinToString("\n") { it.text }.orEmpty() }.getOrDefault("")
+                    WebBuild.resumeSpec(rt, c.agent.sandbox.root, webToolNames, oldPlanText)
+                }
         activeSingleShotTarget = if (webBuild?.singleShot == true) webBuild.target else null
         // 3.7.127：修复已有 HTML → 4 阶段进度条（定位报错 / 修改原文件 / 验证页面 / 收尾）。
         // 短回复「继续 / 修复吧 / 接着修」继承上文最近提到的已有 html，避免只说「继续」时看不到进度条。
@@ -1079,7 +1087,9 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             var lastOutcome: AgentOutcome? = null
             var failedStage = -1
             var failReason: String? = null
-            for (idx in 0 until n) {
+            val startAt = webBuild.startStage.coerceIn(0, n)
+            if (startAt > 0) c.agent.plans.put(convId, WebBuild.plan(webBuild, startAt))
+            for (idx in startAt until n) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 val stage = webBuild.stages[idx]
                 c.agent.plans.put(convId, WebBuild.plan(webBuild, idx))

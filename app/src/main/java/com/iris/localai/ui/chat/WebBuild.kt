@@ -16,7 +16,7 @@ import java.io.File
 internal object WebBuild {
     data class Stage(val title: String, val focus: String)
     data class FileInfo(val lines: Int, val bytes: Long, val tail: String)
-    data class Spec(val target: String, val title: String, val task: String, val stages: List<Stage> = STAGES, val singleShot: Boolean = false)
+    data class Spec(val target: String, val title: String, val task: String, val stages: List<Stage> = STAGES, val singleShot: Boolean = false, val startStage: Int = 0)
 
     /** 每个阶段都往这一个标记前插入代码，保证文件从第 1 阶段起就是完整合法的 HTML。 */
     const val MARKER = "// __IRIDIS_NEXT_PART__"
@@ -55,7 +55,7 @@ internal object WebBuild {
      * 之前长度超过 2500 或没有出现「网页」就跳过阶段式制作，模型会尝试一次写完整页导致写入失败、也没有进度条。
      */
     const val MAX_TASK_CHARS = 16000
-    private val WEB_TOPIC = Regex("(?is)(\\.html?\\b|<!doctype|<html|\\bhtml5?\\b|网页|页面|网站|h5|three\\.?js|webgl|web端|前端|浏览器.*(打开|运行)|小游戏|可视化|三维|3d|微缩|canvas|\\bsvg\\b|2d\\s*动画|二维动画|矢量动画)")
+    private val WEB_TOPIC = Regex("(?is)(\\.html?\\b|<!doctype|<html|\\bhtml5?\\b|网页|页面|网站|h5|three\\.?js|webgl|web端|前端|浏览器.*(打开|运行)|小游戏|可视化|三维|3d|微缩|canvas|\\bsvg\\b|2d\\s*动画|二维动画|矢量动画|\\bvite\\b)")
     private val SVG_2D_TOPIC = Regex("(?is)(\\bsvg\\b|2d\\s*动画|二维动画|矢量动画|矢量图)")
     private val COMPLEX_3D_TOPIC = Regex("(?is)(three\\.?js|webgl|\\b3d\\b|三维|微缩场景|游戏引擎)")
 
@@ -78,7 +78,7 @@ internal object WebBuild {
         val hasVisible = Regex("\\bnew\\s+(three\\.)?(mesh|instancedmesh|points|sprite|line)\\b").containsMatchIn(js)
         return hasLoop && hasRender && hasVisible
     }
-    private val CREATE_VERB = Regex("做|制作|生成|写|创建|搭建|开发|实现|设计|构建|整一|来一|搞一|克隆|仿|重做|重新做|重写|补上|加上|绘制|渲染")
+    private val CREATE_VERB = Regex("做|制作|生成|写|创建|搭建|开发|实现|设计|构建|初始化|建立|搭一个|搭个|做一个|做个|写一个|写个|整一|来一|搞一|克隆|仿|重做|重新做|重写|补上|加上|绘制|渲染")
     private val EDIT_ONLY = Regex("^\\s*(帮我|请|给我)?\\s*(修改|修复|改一下|改下|改一改|优化|调整|完善|补全|修正|更新|继续)")
     private val FILE_NAME = Regex("(?i)([A-Za-z0-9_\\-\\u4e00-\\u9fa5][A-Za-z0-9_\\-./\\u4e00-\\u9fa5]{0,60}\\.html?)")
     private val REBUILD = Regex("(?i)(重做|重新做|重写|重新写|重新生成|新建|全新|全新任务|从零|从头|重新搭|重新开始|不能用已有|不能用已有的文件|不能使用已有|不使用已有|不用已有|remake|rewrite)")
@@ -108,16 +108,49 @@ internal object WebBuild {
         // 3.7.135：选中「分批次开发」技能时 forceNew=true，总是新建一个干净的 unique 目标文件，避免复用旧坏文件。
         val existing = File(root, preferred)
         val rebuild = REBUILD.containsMatchIn(t)
+        // 3.7.181：「初始化 Vite/Three.js 项目」即使工作区已有 index.html 也视为新任务，新建干净目标文件。
+        val initNew = Regex("(?i)(初始化|新建项目|全新项目|从零开始)").containsMatchIn(t)
         val single = isSimpleSvg(t)
         // 3.7.166：简单 SVG/2D 请求总是新建干净的 unique 目标（index-2.html…），不因已有 index.html 就误判成“修改旧页”。
-        if (!forceNew && !single && existing.isFile && existing.length() > 0L && !rebuild) return null
+        if (!forceNew && !single && !initNew && existing.isFile && existing.length() > 0L && !rebuild) return null
         val target = uniqueTarget(root, preferred)
         return Spec(
             target = target,
-            title = if (single) "一次成稿 · $target" else "分批次制作 · $target",
+            title = if (single) "一次成稿 · $target" else "3 阶段制作 · $target",
             task = t.take(600),
             stages = if (single) SINGLE_STAGES else STAGES,
             singleShot = single,
+        )
+    }
+
+    /**
+     * 3.7.181：用户只说「继续」时，若原任务其实是 3D/网页制作（例如旧版被误拆成 7 批的 Vite+Three.js），
+     * 不再恢复旧分批计划，改回 3 个可运行阶段。已有可运行页面就从第 2 阶段接着做，否则新建干净目标。
+     */
+    fun resumeSpec(task: String, root: File, toolNames: Set<String>, planText: String = ""): Spec? {
+        val t = task.trim()
+        if (t.isEmpty() || t.length > MAX_TASK_CHARS) return null
+        if ("write" !in toolNames || "edit" !in toolNames) return null
+        val combined = t + "\n" + planText
+        if (!WEB_TOPIC.containsMatchIn(combined)) return null
+        val rawName = FILE_NAME.find(combined)?.groupValues?.getOrNull(1)
+            ?.replace('\\', '/')?.trim('/')?.substringAfterLast('/')
+            ?.replace(Regex("[^A-Za-z0-9_\\-\\u4e00-\\u9fa5.]"), "_")
+            ?.takeIf { it.length >= 5 && it.contains('.') }
+        val preferred = rawName?.let { if (it.endsWith(".htm", true)) it else if (it.endsWith(".html", true)) it else "$it.html" }
+            ?: root.listFiles().orEmpty().filter { it.isFile && (it.name.endsWith(".html", true) || it.name.endsWith(".htm", true)) }
+                .maxByOrNull { it.lastModified() }?.name ?: "index.html"
+        val single = isSimpleSvg(t)
+        val existing = File(root, preferred)
+        val runnableExisting = !single && existing.isFile && existing.length() > 0L && hasRunnableSkeleton(root, preferred, t)
+        val target = if (runnableExisting) preferred else uniqueTarget(root, preferred)
+        return Spec(
+            target = target,
+            title = if (single) "一次成稿 · $target" else "3 阶段制作 · $target",
+            task = t.take(600),
+            stages = if (single) SINGLE_STAGES else STAGES,
+            singleShot = single,
+            startStage = if (runnableExisting) 1 else 0,
         )
     }
 

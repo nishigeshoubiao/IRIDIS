@@ -8,7 +8,12 @@ import com.iris.localai.ui.theme.IrisSpace
 import com.iris.localai.ui.theme.IrisDimens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -56,7 +61,6 @@ import androidx.compose.ui.unit.dp
 import com.iris.localai.agent.tools.Plan
 import com.iris.localai.agent.tools.PlanStatus
 import com.iris.localai.ui.components.PressableIcon
-import com.iris.localai.ui.components.pulse
 import com.iris.localai.ui.glass.GlassBackdrop
 import com.iris.localai.ui.glass.GlassStyle
 import com.iris.localai.ui.glass.glass
@@ -189,6 +193,11 @@ internal fun FlowNode(n: Int, text: String, status: PlanStatus, first: Boolean, 
         IrisMotion.Color.spec(), label = "nodeColor",
     )
     val check by animateFloatAsState(if (status == PlanStatus.DONE) 1f else 0f, IrisMotion.Gentle.float(), label = "nodeCheck")
+    // 3.7.181：正在做的步骤显示旋转圆环（不点亮实心点），只有真正完成才点亮并画对勾。
+    val spin by rememberInfiniteTransition(label = "nodeSpin").animateFloat(
+        initialValue = 0f, targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)), label = "nodeSpinAngle",
+    )
     val lineDone = c.success.copy(alpha = 0.6f)
     val lineTodo = c.outline
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
@@ -200,12 +209,18 @@ internal fun FlowNode(n: Int, text: String, status: PlanStatus, first: Boolean, 
                 if (!first) drawLine(if (status == PlanStatus.TODO) lineTodo else lineDone, Offset(x, 0f), Offset(x, cy - 7.dp.toPx()), 1.5.dp.toPx())
                 if (!last) drawLine(if (status == PlanStatus.DONE || status == PlanStatus.SKIPPED) lineDone else lineTodo, Offset(x, cy + 7.dp.toPx()), Offset(x, size.height), 1.5.dp.toPx())
             }
-            Box(Modifier.align(Alignment.TopCenter).padding(top = IrisDimens.space4).size(14.dp).pulse(status == PlanStatus.DOING, min = 0.45f)) {
+            Box(Modifier.align(Alignment.TopCenter).padding(top = IrisDimens.space4).size(14.dp)) {
                 Canvas(Modifier.size(14.dp)) {
                     val r = size.minDimension / 2
                     if (status == PlanStatus.DONE) drawCircle(color, r)
                     else drawCircle(color, r - 1.dp.toPx(), style = Stroke(1.5.dp.toPx()))
-                    if (status == PlanStatus.DOING) drawCircle(color, r * 0.42f)
+                    if (status == PlanStatus.DOING) {
+                        // 进行中：旋转的未闭合圆弧（转圈），不画实心点，避免看起来像已完成。
+                        val w = 1.8.dp.toPx()
+                        drawArc(color, startAngle = spin, sweepAngle = 250f, useCenter = false,
+                            style = Stroke(w, cap = StrokeCap.Round),
+                            topLeft = Offset(w / 2, w / 2), size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w))
+                    }
                     if (check > 0f) {
                         // The check draws itself: short stroke, then the long one.
                         val a = Offset(size.width * 0.28f, size.height * 0.52f)

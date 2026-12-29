@@ -21,6 +21,12 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.181：修复 Vite/Three.js 仍走 7 批的问题，计划步骤改为进行中转圈、完成才点亮。
+        Release("3.7.181", listOf(
+            b("修复「初始化 Vite + Three.js 项目」仍被拆成 7 个批次：补上初始化/建立等创建动词识别，Vite/Three.js 任务优先走 3 个可运行阶段，即使文本含 /goal 持续规则也不再落到通用 BatchPlanner 的 3–8 批。"),
+            b("旧聊天里已保存的 7 批计划在回复「继续」时会切回 3 阶段流程：已有可运行页面从第 2 阶段继续，否则新建干净目标重新生成。"),
+            b("计划节点改动：正在进行的步骤显示旋转圆环，只有真正完成后才点亮并打勾。"),
+        )),
         // 3.7.180：3D/网页制作改为 3 个可运行阶段，第 1 阶段必须含渲染循环，修复前几批打开黑屏。
         Release("3.7.180", listOf(
             b("3D/网页制作从 6 阶段精简为 3 个可运行阶段：第 1 阶段「可运行最小场景」必须写出完整 HTML、可见 Mesh、updaters 扩展点和 requestAnimationFrame + renderer.render 渲染循环，打开就有画面；不再把渲染循环留到第 5 阶段，解决前面几批打开必黑屏。"),
