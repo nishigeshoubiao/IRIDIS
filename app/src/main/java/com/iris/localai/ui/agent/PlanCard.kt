@@ -88,9 +88,9 @@ fun PlanCard(
         val open = expanded ?: openState
         val setOpen: (Boolean) -> Unit = { v -> if (onExpandedChange != null) onExpandedChange(v) else openState = v }
         val turn by animateFloatAsState(if (open) 180f else 0f, IrisMotion.Snappy.float(), label = "planChevron")
-        // 3.7.167：进行中的计划按「当前第几步/总步数」显示（如第 2 步显示 2/2），不再显示已完成步数导致
-        // 开始浏览器验证时还停在第 1 步；全部完成后仍显示「计划已完成」。
-        val shownStep = if (p.finished) p.steps.size else (p.current.takeIf { it >= 0 }?.plus(1) ?: p.done)
+        // 3.7.182：计划数字和进度只按已完成的步骤累加（开工显示 0/3，完成第一阶段才变 1/3），
+        // 当前正在做哪一步由「当前制作：…」单独显示，不再把进行中的步骤提前算进去。
+        val shownStep = p.done
         val progress by animateFloatAsState(if (p.steps.isEmpty()) 0f else shownStep.toFloat() / p.steps.size, IrisMotion.Gentle.float(), label = "planProgress")
         var lastDone by remember { mutableStateOf(p.done) }
         LaunchedEffect(p.done, p.finished) {
@@ -161,7 +161,8 @@ fun PlanCard(
 fun PlanChip(plan: Plan?, backdrop: GlassBackdrop, expanded: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     if (plan == null || plan.steps.isEmpty()) return
     val c = Iris.colors
-    val shownStep = if (plan.finished) plan.steps.size else (plan.current.takeIf { it >= 0 }?.plus(1) ?: plan.done)
+    // 3.7.182：小胶囊也只显示已完成步骤数，未完成不加。
+    val shownStep = plan.done
     val progress by animateFloatAsState(if (plan.steps.isEmpty()) 0f else shownStep.toFloat() / plan.steps.size, IrisMotion.Gentle.float(), label = "planChipProgress")
     val turn by animateFloatAsState(if (expanded) 180f else 0f, IrisMotion.Snappy.float(), label = "planChipChevron")
     val shape = IrisRadius.pillShape
@@ -196,7 +197,7 @@ internal fun FlowNode(n: Int, text: String, status: PlanStatus, first: Boolean, 
     // 3.7.181：正在做的步骤显示旋转圆环（不点亮实心点），只有真正完成才点亮并画对勾。
     val spin by rememberInfiniteTransition(label = "nodeSpin").animateFloat(
         initialValue = 0f, targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)), label = "nodeSpinAngle",
+        animationSpec = infiniteRepeatable(tween(750, easing = LinearEasing)), label = "nodeSpinAngle",
     )
     val lineDone = c.success.copy(alpha = 0.6f)
     val lineTodo = c.outline
@@ -209,28 +210,32 @@ internal fun FlowNode(n: Int, text: String, status: PlanStatus, first: Boolean, 
                 if (!first) drawLine(if (status == PlanStatus.TODO) lineTodo else lineDone, Offset(x, 0f), Offset(x, cy - 7.dp.toPx()), 1.5.dp.toPx())
                 if (!last) drawLine(if (status == PlanStatus.DONE || status == PlanStatus.SKIPPED) lineDone else lineTodo, Offset(x, cy + 7.dp.toPx()), Offset(x, size.height), 1.5.dp.toPx())
             }
-            Box(Modifier.align(Alignment.TopCenter).padding(top = IrisDimens.space4).size(14.dp)) {
-                Canvas(Modifier.size(14.dp)) {
+            Box(Modifier.align(Alignment.TopCenter).padding(top = IrisDimens.space4).size(15.dp)) {
+                Canvas(Modifier.fillMaxWidth().fillMaxHeight().graphicsLayer { rotationZ = if (status == PlanStatus.DOING) spin else 0f }) {
                     val r = size.minDimension / 2
-                    if (status == PlanStatus.DONE) drawCircle(color, r)
-                    else drawCircle(color, r - 1.dp.toPx(), style = Stroke(1.5.dp.toPx()))
-                    if (status == PlanStatus.DOING) {
-                        // 进行中：旋转的未闭合圆弧（转圈），不画实心点，避免看起来像已完成。
-                        val w = 1.8.dp.toPx()
-                        drawArc(color, startAngle = spin, sweepAngle = 250f, useCenter = false,
-                            style = Stroke(w, cap = StrokeCap.Round),
-                            topLeft = Offset(w / 2, w / 2), size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w))
+                    val w = 1.9.dp.toPx()
+                    when (status) {
+                        PlanStatus.DONE -> drawCircle(color, r)
+                        PlanStatus.DOING -> {
+                            // 进行中：只画约 1/3 圈的缺口圆弧并持续旋转（转圈），绝不画实心点。
+                            drawCircle(color.copy(alpha = 0.22f), r - w / 2, style = Stroke(w))
+                            drawArc(color, startAngle = -90f, sweepAngle = 110f, useCenter = false,
+                                style = Stroke(w * 1.15f, cap = StrokeCap.Round),
+                                topLeft = Offset(w / 2, w / 2),
+                                size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w))
+                        }
+                        else -> drawCircle(color, r - 1.dp.toPx(), style = Stroke(1.5.dp.toPx()))
                     }
-                    if (check > 0f) {
+                    if (status == PlanStatus.DONE && check > 0f) {
                         // The check draws itself: short stroke, then the long one.
                         val a = Offset(size.width * 0.28f, size.height * 0.52f)
                         val b = Offset(size.width * 0.44f, size.height * 0.68f)
                         val e = Offset(size.width * 0.74f, size.height * 0.36f)
                         val t1 = (check / 0.4f).coerceAtMost(1f)
                         val t2 = ((check - 0.4f) / 0.6f).coerceIn(0f, 1f)
-                        val w = 1.6.dp.toPx()
-                        drawLine(Color.White, a, a + (b - a) * t1, w, StrokeCap.Round)
-                        if (t2 > 0f) drawLine(Color.White, b, b + (e - b) * t2, w, StrokeCap.Round)
+                        val cw = 1.6.dp.toPx()
+                        drawLine(Color.White, a, a + (b - a) * t1, cw, StrokeCap.Round)
+                        if (t2 > 0f) drawLine(Color.White, b, b + (e - b) * t2, cw, StrokeCap.Round)
                     }
                 }
             }
