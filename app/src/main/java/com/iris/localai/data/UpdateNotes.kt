@@ -21,6 +21,12 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.177：修复写代码时「思考中」闪烁与温控暂停后 tok/s 虚高。
+        Release("3.7.177", listOf(
+            b("修复工具正在执行/流式写文件时「思考中」反复消失又出现：工具步骤运行期间不再在主区域渲染流式思考块，也不再把思考文字写回流式预览；进入下一步生成后重新显示思考文字，切换时不再闪烁。"),
+            b("修复长时间温控暂停后 tok/s 虚高（例如 1080.7 tok/s）：现在按主进程实测「首字 → 结束」扣除暂停计算解码耗时，不再把服务端 decodeMs 硬扣成 1ms 导致速度放大；没有首字时间时也不会把分母扣到接近 0。"),
+            b("内存保护错误再兜底：主进程收到生成错误时再次把 moe_prefill_allocation_error 转成中文短提示，任何路径都不再透出原始 503 JSON。"),
+        )),
         // 3.7.176：修复 SSE error 丢弃字段导致预填充内存重试未生效，原始 JSON 不再直接显示。
         Release("3.7.176", listOf(
             b("修复 3.7.175 在分批/智能体任务中仍显示整段 Shared MoE prefill 503 JSON 的问题：SSE error 之前只保留了 message 字段，丢掉了 type/available_mib/reserve_mib/chunk_mib，导致自动重试和中文提示没有触发；现在保留完整错误内容并兼容尾部 llama_decode 诊断，重试和短提示真正生效。"),

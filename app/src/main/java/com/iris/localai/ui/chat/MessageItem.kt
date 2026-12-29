@@ -212,7 +212,8 @@ fun AssistantMessage(
         it == StepStatus.RUNNING || it == StepStatus.ASKING
     }
     val hasThinking by remember(parts, streaming, expectThinking, stepActive) {
-        derivedStateOf { parts.value.hasThinking || (streaming && !stepActive && expectThinking && parts.value.answer.isEmpty()) }
+        // 3.7.177：工具步骤执行/正在写入时，不再在主区域显示流式思考块（否则会只剩空的「思考中」并随 onSteps/onText 闪烁）。
+        derivedStateOf { !stepActive && (parts.value.hasThinking || (streaming && expectThinking && parts.value.answer.isEmpty())) }
     }
     val hasAnswer by remember(parts) { derivedStateOf { parts.value.answer.isNotEmpty() } }
     // D 引用链接: web_search sources of this reply (inline [n] links + 来源 row).

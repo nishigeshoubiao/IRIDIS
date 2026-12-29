@@ -464,6 +464,22 @@ internal data class MobiGenOutcome(
 )
 
 /**
+ * 3.7.177：优先用主进程实测的首字→结束时长（再减去温控暂停）作为解码耗时。
+ * 服务端 timings 可能已扣过暂停或未扣，直接相减会在长暂停时把分母压成 1ms，tok/s 虚高。
+ */
+internal fun effectiveDecodeMs(firstPieceAtMs: Long, doneAtMs: Long, decodePauseMs: Long, rawDecodeMs: Long): Long {
+    if (firstPieceAtMs > 0L && doneAtMs >= firstPieceAtMs) {
+        return (doneAtMs - firstPieceAtMs - decodePauseMs.coerceAtLeast(0L)).coerceAtLeast(1L)
+    }
+    return when {
+        rawDecodeMs <= 0L -> 0L
+        decodePauseMs <= 0L -> rawDecodeMs
+        decodePauseMs >= rawDecodeMs -> rawDecodeMs
+        else -> (rawDecodeMs - decodePauseMs).coerceAtLeast(1L)
+    }
+}
+
+/**
  * Native MobiInfer runtime wrapper. Runs only on the `:mobiinfer` service worker thread (except
  * [cancel], which just raises the native atomic cancel flag).
  */
@@ -1422,6 +1438,7 @@ class MobiEngine(private val context: Context) : InferenceEngine {
         var decodePauseMs = 0L
         var prefillPauseMs = 0L
         var sawFirstPiece = false
+        var firstPieceAtMs = 0L
         fun nowMs() = android.os.SystemClock.elapsedRealtime()
         fun beginPause() { synchronized(pauseLock) { if (pauseStartedMs == 0L) pauseStartedMs = nowMs() } }
         fun endPause() {
@@ -1474,19 +1491,30 @@ class MobiEngine(private val context: Context) : InferenceEngine {
         val listener = object : RemoteMobiInfer.Listener {
             override fun onPiece(text: String) {
                 if (text.isNotEmpty()) {
-                    synchronized(pauseLock) { if (!sawFirstPiece) sawFirstPiece = true }
+                    synchronized(pauseLock) {
+                        if (!sawFirstPiece) {
+                            sawFirstPiece = true
+                            firstPieceAtMs = nowMs()
+                        }
+                    }
                     trySend(GenEvent.Piece(text))
                 }
             }
             override fun onDone(done: RemoteMobiInfer.GenDone) {
                 endPause()
                 if (done.error != null) {
-                    trySend(GenEvent.Done(StopReason.ERROR, null, done.error))
+                    // 3.7.177：主进程入口再兜底一次，保证任何路径的官方内存保护错误都不会把原始 JSON 透出。
+                    val prefill = MobiServerFirst.parsePrefillMemoryError(done.error)
+                    trySend(GenEvent.Done(StopReason.ERROR, null, prefill?.userMessage() ?: done.error))
                 } else {
+                    val doneAtMs = nowMs()
                     val (dPause, pPause) = pauseSnapshot()
-                    val adjDecodeMs = if (done.decodeMs > 0) (done.decodeMs - dPause).coerceAtLeast(1L) else 0L
+                    // 3.7.177：tok/s 改为按主进程实测「首字 → 结束」扣除温控暂停，和服务端 timings 是否
+                    // 已含暂停无关。3.7.106 从服务端 decodeMs 硬扣暂停，暂停很久时会把分母扣到接近 0ms，
+                    // 导致 1080 tok/s 这种被放大的假速度；老逻辑只在没有首字时间时作为兜底。
+                    val adjDecodeMs = effectiveDecodeMs(firstPieceAtMs, doneAtMs, dPause, done.decodeMs)
                     val adjPrefillMs = if (done.prefillMs > 0) (done.prefillMs - pPause).coerceAtLeast(1L) else 0L
-                    if (dPause > 0 || pPause > 0) Log.i("IrisMobiInfer", "thermal pause excluded: decodePause=${dPause}ms prefillPause=${pPause}ms rawDecode=${done.decodeMs}ms -> ${adjDecodeMs}ms")
+                    if (dPause > 0 || pPause > 0) Log.i("IrisMobiInfer", "thermal pause excluded: decodePause=${dPause}ms prefillPause=${pPause}ms rawDecode=${done.decodeMs}ms localFirst=${if (firstPieceAtMs > 0) doneAtMs - firstPieceAtMs else 0}ms -> ${adjDecodeMs}ms")
                     val stats = GenerationStats(
                         promptTokens = done.promptTokens,
                         reusedTokens = 0,

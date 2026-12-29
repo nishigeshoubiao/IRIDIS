@@ -1,3 +1,10 @@
+## 3.7.177
+
+- **修复工具执行/流式写代码时「思考中」反复消失又出现**：当有工具步骤处于运行/询问状态（例如「修改 xxx.html · 正在写入…」）时，主区域不再渲染流式思考块，`onText` 也停止把该轮思考写回 `_stream`；步骤结束后下一轮生成再恢复流式思考，避免空「思考中」跟着 `onSteps/onText` 来回闪。
+- **修复长时间温控暂停后 tok/s 虚高（如 1080.7 tok/s）**：旧口径直接从服务端 `decodeMs` 硬扣温控暂停，暂停远大于服务端原始 decode 耗时时会把分母压到 1ms，而 token 数仍累计，速度被放大约百倍。现在优先用主进程实测「首字 → 结束」并扣除暂停作为解码耗时，和字/秒同口径；没有首字时间时也避免把分母扣成 1ms。
+- **原始内存保护 JSON 再兜底**：主进程 `onDone` 收到错误时再按 `moe_prefill_allocation_error` 转换一次中文短提示，防止任何遗漏路径把 503 JSON 直接展示出来。
+- **补充 `V3070177Test`**：覆盖服务端计时被暂停扣成极小、本地活跃窗口扣暂停、无首字时间兜底三种 tok/s 统计场景。
+
 ## 3.7.176
 
 - **修复 3.7.175 预填充内存不足重试未生效**：官方 v0.5.13 本地 API 通过 SSE `event: error` 返回 `moe_prefill_allocation_error` 时，`MobiServerFirst.stream()` 之前只保留了 `message` 字段，丢掉了判定所需的 `type`、`available_mib`、`reserve_mib`、`chunk_mib`，导致 3.7.175 的解析返回 null、没有自动重试，并回退到 legacy JNI 后把整段 503 JSON 和 `llama_decode: failed to decode, ret = -3` 直接显示出来。现在 SSE error 保留完整数据，解析器宽容处理 `HTTP 503:` / `server error:` 前缀以及尾部 `([soc=...] llama_decode...)` 诊断，自动重试和中文短提示真正生效。

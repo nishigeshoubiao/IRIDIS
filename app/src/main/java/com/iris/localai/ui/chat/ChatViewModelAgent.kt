@@ -441,7 +441,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             try { return d.await() } finally { if (_permissionAsk.value?.answer === d) _permissionAsk.value = null }
         }
         override fun onSteps(steps: List<AgentStep>) {
-            // 3.7.176：进入工具执行/写入预览时收起上一轮思考流，避免旧思考挂在工具卡下面。
+            // 3.7.177：进入工具执行/写入预览时收起上一轮思考流；步骤更新期间不再恢复，避免「思考中」反复消失又出现。
             if (steps.isNotEmpty() && _stream.value != null) _stream.value = null
             setSteps(steps)
             fixProgressHook?.invoke(steps)
@@ -459,8 +459,13 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         }
         override fun onText(text: String) {
             // 3.7.176：恢复智能体/持续模式生成中的流式文字，否则界面只显示空的「思考中」看不到思考文字。
-            // 3.7.153 为防多轮覆盖曾完全屏蔽；现在每轮开始（complete）和工具开始（onSteps）都会清掉旧预览，
-            // 同一轮内只做追加更新，不会把上一轮/重试内容整段覆盖进来，最终仍由 outcome 统一落成。
+            // 3.7.177：正在执行工具/流式写文件时不要再往主思考块塞流式文字，否则工具卡下方会反复闪出
+            // 空的「思考中」；步骤结束后下一轮生成会由 complete() 清旧预览并重新流式显示。
+            val activeStep = steps.lastOrNull()?.status.let { it == StepStatus.RUNNING || it == StepStatus.ASKING }
+            if (activeStep) {
+                if (_stream.value != null) _stream.value = null
+                return
+            }
             _stream.value = StreamingText(reply.id, agentTextPrefix + text)
         }
         override fun onAlwaysAllowCall(tool: AgentTool, call: ToolCall) {
