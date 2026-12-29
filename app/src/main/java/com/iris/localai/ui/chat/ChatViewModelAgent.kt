@@ -168,11 +168,15 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     // a spoken run answers without reasoning (as the plain voice reply always did).
     val lastUserFast = conversation.value.messages.lastOrNull { it.role == Role.USER }
     val fastReply = com.iris.localai.agent.core.FastReply.noThink(lastUserFast?.content.orEmpty(), !lastUserFast?.attachments.isNullOrEmpty())
-    // 3.7.85：MobiInfer 智能体工具循环禁用思考：思考开启时每一轮工具调用前都会先写一大段
-    // reasoning（32K/64K 下最多到 8K tokens），工具调用要等几分钟；关掉后工具步骤直接出调用，
-    // 复用 server-first KV 前缀。普通聊天仍保留思考开关。
+    // 3.7.170：撤销 3.7.85 对 MobiInfer 智能体强制关闭思考的提速逻辑。持续/智能体模式仍按用户的
+    // 思考开关走：默认开启，每轮工具调用前会先思考，画页面/写代码质量更好（代价是更慢、更热）。
     val mobiAgent = ready?.model?.format == ModelFormat.MOBI
-    val disableThinking = !eff.thinking || voiceOut != null || fastReply || mobiAgent
+    // 持续模式（设置开关、长按档位条或 /持续 /goal）一律强制思考；用户明确要求持续模式必须按最高思考运行，
+    // 不受之前保存的思考关闭状态影响（也不会每轮再弹开关）。
+    val continuousForceThink = details?.supportsThinking != false && (ag.continuousMode ||
+        com.iris.localai.agent.core.GoalIntent.isContinuousCommand(lastUserFast?.content.orEmpty()) ||
+        com.iris.localai.agent.core.GoalIntent.isGoal(lastUserFast?.content.orEmpty()))
+    val disableThinking = voiceOut != null || fastReply || (!eff.thinking && !continuousForceThink)
     var toolCues = 0
     // 边生成边开口: the answer turn is spoken sentence by sentence while it streams.
     val voiceStream = voiceOut?.let { AgentVoiceStream(it) }
@@ -192,6 +196,9 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     val ctxTokens = details?.contextLength?.takeIf { it > 0 } ?: eff.contextLength
     // the turn cap scales with the window (was min(最大生成长度, 1536) — long writes were cut).
     val maxNew = AgentOutput.maxNew(eff.maxNewTokens, ctxTokens)
+    // 3.7.170：低/中档思考在智能体循环里也按普通聊天的预算执行（低 1K、中 4K；高档/持续模式不额外限制）。
+    val agentThinkBudget = if (disableThinking || continuousForceThink) 0
+        else com.iris.localai.engine.ThinkLevel.budget(s.thinkLevel, s.thinkingBudget, details?.thinkEffort.orEmpty())
     val sampling = c.engine.samplingFor(disableThinking).copy(maxNewTokens = maxNew, contextShift = false)
     streamingId.value = reply.id
     val timer = ReplyTimer().also { liveTimer = it }
@@ -292,51 +299,84 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 else com.iris.localai.util.io.Attachments.visionCopy(path, com.iris.localai.util.VisionPrompt.maxSide(details?.visionMaxSide ?: 0, c.settings.current.visionSide))
             }
         }
-        c.engine.generate(withImages(toolSeen), sampling, Requester.CHAT, engineOwner).collect { ev ->
-            when (ev) {
-                is GenEvent.Piece -> {
-                    GenerationMonitor.tick()
-                    replyWatchdog?.output()
-                    if (cut) return@collect
-                    val clean = stopFilter.push(ev.text)
-                    if (stopFilter.stopped) { cut = true; c.engine.cancel(engineOwner) }
-                    if (clean.isNotEmpty()) {
-                        timer.onText(clean)
-                        sb.append(clean)
-                        val fullSoFar = prefix + sb
-                        // 3.7.142：一旦看到 write 调用的 path 指向已存在的网页源文件，立刻停住（不等几千字正文生成完）。
-                        if (earlyBlockedPath == null) earlyBlockedWebWrite(fullSoFar, c.agent.sandbox.root)?.let { p ->
-                            earlyBlockedPath = p
-                            cut = true
-                            c.engine.cancel(engineOwner)
-                            android.util.Log.i(GEN_TAG, "early block whole-page write: $p (${sb.length} chars streamed)")
+        // 3.7.170：智能体/持续模式恢复思考后，低/中档到预算就停掉思考，再以关闭思考的方式续写答案或工具调用；
+        // 高档和持续模式 budget=0，不额外限制思考长度。第二轮的输出接在 sb 后面，由 ThinkParser 正常解析。
+        var pass = 0
+        while (true) {
+            val passMeter = if (pass == 0 && agentThinkBudget > 0) {
+                com.iris.localai.util.thinking.ThinkingBudget(agentThinkBudget, maxNew, details?.thinkingPrefilled == true)
+            } else null
+            val passFilter = if (pass == 0) stopFilter else StopTokenFilter()
+            var budgetVerdict: com.iris.localai.util.thinking.ThinkingBudget.Verdict? = null
+            val passSampling = when {
+                pass > 0 -> c.engine.samplingFor(true).copy(maxNewTokens = maxNew, contextShift = false)
+                passMeter != null -> sampling.copy(maxNewTokens = passMeter.engineLimit())
+                else -> sampling
+            }
+            c.engine.generate(withImages(toolSeen), passSampling, Requester.CHAT, engineOwner).collect { ev ->
+                when (ev) {
+                    is GenEvent.Piece -> {
+                        GenerationMonitor.tick()
+                        replyWatchdog?.output()
+                        if (passMeter != null && budgetVerdict == null) {
+                            val v = passMeter.onPiece(ev.text)
+                            if (v != com.iris.localai.util.thinking.ThinkingBudget.Verdict.NONE) {
+                                budgetVerdict = v
+                                android.util.Log.i(GEN_TAG, "agent thinking budget: $v (thinking≈${passMeter.thinkingPieces}/${passMeter.budget}, answer≈${passMeter.answerPieces}/${passMeter.answerLimit})")
+                                c.engine.cancel(engineOwner)
+                            }
                         }
-                        // A complete call: stop here, the rest would be the model inventing the result.
-                        // 只有新片段可能闭合调用（含 > ) } ] ` 或换行）时才扫描整段，避免每个 token 都 O(n) 重扫。
-                        if (!cut && clean.any { it in CALL_END_CHARS }) ToolCallParser.callEnd(prefix + sb)?.let { end ->
-                            sb.setLength((end - prefix.length).coerceIn(0, sb.length)); cut = true; c.engine.cancel(engineOwner)
-                        }
-                        val now = System.currentTimeMillis()
-                        // 3.7.112：本地长回复智能体的主进程刷新降到 ~12.5fps；phaseOf 全串正则单独 250ms 节流，
-                        // 减少每帧整段扫描 / Compose 重排的 CPU、GPU 负载（模型推理不受影响）。
-                        if (cut || now - lastPub >= AGENT_FRAME_MS) {
-                            val full = prefix + sb
-                            lastPub = now; onText(full)
-                            voiceStream?.update(ThinkParser.parse(full, expectThinking = prefix.isNotEmpty()).answer)
-                            if (cut || now - lastPhaseAt >= AGENT_PHASE_MS) {
-                                lastPhaseAt = now
-                                act(stepTag + Activity.phaseOf(full))
+                        if (cut) return@collect
+                        val clean = passFilter.push(ev.text)
+                        if (passFilter.stopped) { cut = true; c.engine.cancel(engineOwner) }
+                        if (clean.isNotEmpty()) {
+                            timer.onText(clean)
+                            sb.append(clean)
+                            val fullSoFar = prefix + sb
+                            // 3.7.142：一旦看到 write 调用的 path 指向已存在的网页源文件，立刻停住（不等几千字正文生成完）。
+                            // 3.7.170：思考内容里可能只是提到修改哪个文件，只看 </think> 之后的真实工具调用。
+                            if (earlyBlockedPath == null) earlyBlockedWebWrite(ToolCallParser.outsideThink(fullSoFar), c.agent.sandbox.root)?.let { p ->
+                                earlyBlockedPath = p
+                                cut = true
+                                c.engine.cancel(engineOwner)
+                                android.util.Log.i(GEN_TAG, "early block whole-page write: $p (${sb.length} chars streamed)")
+                            }
+                            // A complete call: stop here, the rest would be the model inventing the result.
+                            // 只有新片段可能闭合调用（含 > ) } ] ` 或换行）时才扫描整段，避免每个 token 都 O(n) 重扫。
+                            if (!cut && clean.any { it in CALL_END_CHARS }) ToolCallParser.callEnd(prefix + sb)?.let { end ->
+                                sb.setLength((end - prefix.length).coerceIn(0, sb.length)); cut = true; c.engine.cancel(engineOwner)
+                            }
+                            val now = System.currentTimeMillis()
+                            // 3.7.112：本地长回复智能体的主进程刷新降到 ~12.5fps；phaseOf 全串正则单独 250ms 节流，
+                            // 减少每帧整段扫描 / Compose 重排的 CPU、GPU 负载（模型推理不受影响）。
+                            if (cut || now - lastPub >= AGENT_FRAME_MS) {
+                                val full = prefix + sb
+                                lastPub = now; onText(full)
+                                voiceStream?.update(ThinkParser.parse(full, expectThinking = prefix.isNotEmpty()).answer)
+                                if (cut || now - lastPhaseAt >= AGENT_PHASE_MS) {
+                                    lastPhaseAt = now
+                                    act(stepTag + Activity.phaseOf(full))
+                                }
                             }
                         }
                     }
-                }
-                is GenEvent.Done -> {
-                    if (!cut) sb.append(stopFilter.flush())
-                    done = ev
-                    lastStats = ev.stats
-                    runStats = runStats.plusPass(ev.stats)
+                    is GenEvent.Done -> {
+                        if (!cut) sb.append(passFilter.flush())
+                        done = if (budgetVerdict == com.iris.localai.util.thinking.ThinkingBudget.Verdict.ANSWER_EXHAUSTED)
+                            ev.copy(reason = StopReason.MAX_TOKENS) else ev
+                        lastStats = ev.stats
+                        runStats = runStats.plusPass(ev.stats)
+                    }
                 }
             }
+            if (budgetVerdict == com.iris.localai.util.thinking.ThinkingBudget.Verdict.THINKING_EXHAUSTED && pass == 0 && !cut) {
+                val parts = ThinkParser.parse(prefix + sb, expectThinking = prefix.isNotEmpty())
+                sb.append(com.iris.localai.util.thinking.ThinkOnlyPolicy.bridge(parts))
+                onText(prefix + sb)
+                pass = 1
+                continue
+            }
+            break
         }
         onText(prefix + sb)
         voiceStream?.update(ThinkParser.parse(prefix + sb, expectThinking = prefix.isNotEmpty()).answer)

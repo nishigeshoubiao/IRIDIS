@@ -694,6 +694,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
     fun setContinuousMode(on: Boolean) {
         if (on) {
             c.agent.settings.update { it.copy(continuousMode = true, agentMode = true) }
+            // 3.7.170：持续模式默认就是最高思考（高 = 不单独限制思考预算），并强制打开思考开关，
+            // 避免之前关过思考的模型/存档把持续模式变成“无思考直答”。
+            setThinkLevel(3)
             notice.value = I18n.s(R.string.b37134_continuous_on)
         } else {
             if (!c.agent.settings.current.continuousMode) return
@@ -713,7 +716,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
     fun setDeepThinking(on: Boolean) {
         // r5：总写全局；目标模型（就绪 / 加载中 / 上次用的）有自己的思考设置时也写它——不再被模型设置盖回「开」。
         val id = thinkTargetId()
-        // MobiInfer 默认关闭思考（对齐官方），开关只写该模型自己的覆盖值，不污染其他模型的全局思考默认。
+        // 3.7.170：MobiInfer 思考默认开启（跟随全局），开关只写该模型自己的覆盖值。
         val isMobi = (c.engine.state.value as? EngineState.Ready)?.model?.format == ModelFormat.MOBI ||
             (c.engine.state.value as? EngineState.Loading)?.model?.format == ModelFormat.MOBI
         if (id != null && isMobi) {

@@ -165,8 +165,8 @@ data class EffectiveModelConfig(
                 flashAttention = m.flashAttention ?: s.flashAttention,
                 useMmap = m.useMmap ?: s.useMmap,
                 warmup = m.warmup ?: s.warmup,
-                // MobiInfer 官方 Qwen4 默认不开启深度思考（官方 App 默认直答）；用户可在聊天页手动打开。
-                thinking = m.thinking ?: if (format == ModelFormat.MOBI) false else s.deepThinking,
+                // 3.7.170：MobiInfer 不再默认关闭思考；跟随全局默认（默认开启），用户仍可在聊天页手动关闭。
+                thinking = m.thinking ?: s.deepThinking,
                 systemPrompt = m.systemPrompt ?: s.systemPrompt,
                 mmproj = m.mmproj,
                 mtp = m.mtp ?: false,
