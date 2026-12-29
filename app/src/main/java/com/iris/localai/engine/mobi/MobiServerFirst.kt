@@ -27,6 +27,47 @@ internal object MobiServerFirst {
 
     data class Msg(val role: String, val content: String, val imageDataUris: List<String> = emptyList())
 
+    /**
+     * 3.7.175：官方 v0.5.13 的 Shared MoE prefill 内存保护错误。按官方 isRecoverableClientError 的口径，
+     * 只有「可用 < 保留 + 本轮分块」且三项数值齐全时才是瞬时可恢复，模型保持加载，重试即可。
+     */
+    data class PrefillMemory(
+        val availableMiB: Int?,
+        val reserveMiB: Int?,
+        val chunkMiB: Int?,
+        val requiredSlots: Int = 0,
+    ) {
+        val neededMiB: Int? get() = if (reserveMiB != null && chunkMiB != null) reserveMiB + chunkMiB else null
+        val recoverable: Boolean get() = availableMiB != null && neededMiB != null && availableMiB < neededMiB!!
+
+        /** 给界面的中文短提示，不把整段 503 JSON 直接甩给用户。 */
+        fun userMessage(): String = if (availableMiB != null && reserveMiB != null && chunkMiB != null) {
+            "共享内存不足（NPU 预填充需保留 ${reserveMiB} MiB + 本轮 ${chunkMiB} MiB，当前仅 ${availableMiB} MiB），请关闭后台应用后重试。"
+        } else {
+            "NPU 共享内存不足，请关闭后台应用后重试。"
+        }
+    }
+
+    private fun optIntOrNull(o: JSONObject, key: String): Int? =
+        if (o.has(key) && !o.isNull(key)) o.optInt(key, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE } else null
+
+    /** 从 `HTTP 503: {"type":"moe_prefill_allocation_error",...}` 或 SSE error body 中解析内存字段。 */
+    fun parsePrefillMemoryError(error: String?): PrefillMemory? {
+        val s = error ?: return null
+        val start = s.indexOf('{')
+        val end = s.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        val root = runCatching { JSONObject(s.substring(start, end + 1)) }.getOrNull() ?: return null
+        val details = root.optJSONObject("error") ?: root
+        if (details.optString("type") != "moe_prefill_allocation_error") return null
+        return PrefillMemory(
+            availableMiB = optIntOrNull(details, "available_mib"),
+            reserveMiB = optIntOrNull(details, "reserve_mib"),
+            chunkMiB = optIntOrNull(details, "chunk_mib"),
+            requiredSlots = optIntOrNull(details, "required_slots") ?: 0,
+        )
+    }
+
     data class Result(
         val ok: Boolean,
         val error: String? = null,
@@ -87,7 +128,7 @@ internal object MobiServerFirst {
             if (m.imageDataUris.isEmpty()) {
                 sb.append(",\"content\":").append(jsonString(m.content)).append('}')
             } else {
-                // 官方 MobiInfer v0.5.10 Local API 多模态格式：content 数组里 image_url 为 base64 data URI。
+                // 官方 MobiInfer v0.5.13 Local API 多模态格式：content 数组里 image_url 为 base64 data URI。
                 sb.append(",\"content\":[")
                 var part = 0
                 for (uri in m.imageDataUris) {

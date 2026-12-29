@@ -1,7 +1,10 @@
 package com.mobiinfer.demo
 
+/** 3.7.171: v0.5.13 新加，官方在 nativeSetCacheDir 前注册 Context.filesDir（内存压力恢复用）。 */
+internal external fun nativeSetFilesDir(filesDir: String)
+
 /**
- * Minimal JNI surface for the prebuilt MobiInfer engine (v0.5.10) bundled in IRIDIS.
+ * Minimal JNI surface for the prebuilt MobiInfer engine (v0.5.13) bundled in IRIDIS.
  *
  * The native methods are implemented by libmobishim.so, which dlopens libmobiinfer.so with
  * RTLD_LOCAL so MobiInfer's llama/ggml symbols stay isolated from IRIDIS's own libiris_llama /
@@ -46,6 +49,10 @@ class LlamaEngine {
     external fun nativeGetBackendDescription(): String?
     external fun lastErrorNative(): String?
     external fun nativeMoeStats(): String?
+    /** v0.5.13 新增：最近一次请求诊断信息（供日志/排障用）。 */
+    external fun nativeReadLastRequestDiagnostics(): String?
+    /** v0.5.13 新增：直接 RGB 视觉预填充入口（官方直连路径使用；IRIDIS 本地 HTTP 多模态路径暂不调用）。 */
+    external fun prefillImageRgb(rgbData: ByteArray, width: Int, height: Int): Int
     external fun resetPerformanceStatsNative()
     external fun readPerformanceStatsNative(): DoubleArray
     external fun wasContextTruncatedNative(): Boolean

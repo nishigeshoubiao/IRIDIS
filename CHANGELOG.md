@@ -1,3 +1,35 @@
+## 3.7.175
+
+- **NPU 预填充共享内存不足自动重试**：HQ4 等纯 NPU Qwen4 模型首次生成可能遇到官方 `moe_prefill_allocation_error`（如可用 969 MiB，而安全线要求 944 MiB 保留 + 34 MiB 本轮分块 = 978 MiB，差约 9 MiB）。这种错误官方按可恢复处理、模型保持加载；现在 server-first 失败后先等 400ms 自动重试一次，再等 1000ms 重试一次，成功则无感继续，不再直接把红色 503 JSON 甩给用户。
+- **仍失败改为中文短提示**：两次重试仍不足时不落入必然失败的 legacy JNI 回退，也不再显示整段原始 JSON；只提示「共享内存不足（NPU 预填充需保留 … MiB + 本轮 … MiB，当前仅 … MiB），请关闭后台应用后重试」。
+- **与智能体开关无关**：普通聊天/智能体共用同一 NPU 运行时，该内存保护只影响当前一次请求；自动重试后关智能体也能正常回复。
+
+## 3.7.174
+
+- **一次成稿 write 漏 `path` 自动补目标**：简单 SVG/2D 一次成稿任务只有唯一目标文件（如 `index.html` / `index-2.html`），模型调用 `write` 只发 `content`、漏了 `path` 时，App 自动把 `path` 补成当前目标并按原有写入守卫/`append` 流程执行，不再先失败一轮、把超长 Usage 回灌上下文让模型重新思考重写。
+- **缩短缺 `path` 的失败提示**：确实无法推断目标文件时，只返回一句「下次调用必须带 path」的短提示，不再追加整段 Usage 和长注意事项，减少无效 token、预填充和发热。
+- **代码与测试**：新增 `fillSingleShotWritePath()`（`FileTools371.kt`，并在 `AgentLoop` 解析完调用后现场补全，步骤卡/历史记录保持一致）及 `V3070174Test` 单元测试。
+
+## 3.7.173
+
+- **修复一次成稿 append=true 被流式拦截误杀（连续写入失败的根因）**：此前流式提前拦截只检查 write 调用开头 900 字内有没有 append，而模型按提示把 `append=true` 写在长 `content` 后面，导致合法的续写请求在生成到 path 时就被截断并合成为空 content 的整页 write，守卫返回“请用 append=true 续写已有目标”，模型反复重试都失败。现在一次成稿目标不再走这段早期截断，由完整解析后的 `webOverwriteGuard` 按真实 append 参数判断。
+- **截断后改用独立续写上下文**：目标文件已有半成品且未闭合时，不再带最初“第一次写完整页”的提示去催，而是用干净的上下文 + 当前行数/末尾 16 行片段，只要求 `write(... append=true)` 写剩余代码；最多自动续写 3 轮，文件不增长就停止，避免无意义的失败卡片循环。
+- **明确目标归属**：一次成稿写入守卫报错文案明确提示“这是本次任务刚创建的文件，不是旧项目文件”，不再诱导模型新建第二个 HTML。
+
+## 3.7.172
+
+- **移植 v0.5.13 HTP 启动崩溃保护**：按官方 `HtpProbeLog` 在 `noBackupFilesDir` 记录 `htp-probe.pending`，native 探测正常完成后自动改名 `.done`；若上次进程在 `libcdsprpc` 内崩溃导致标记残留，本次启动自动关闭 HTP、回退 Vulkan GPU/CPU，并在模型信息中显示「HTP已回退」，避免反复崩溃循环。MediaTek 设备同官方策略直接关闭 HTP。
+- **新 H-Quant 草稿自动补全**：`downloadDraft()` 不再只支持旧 Q2_K，按当前模型规格自动下载对应草稿（旧 DFlash2 或新版 DFlashSpine IQ2/IQ4，约 318–328 MB），逐块显示进度并校验文件大小与 SHA-256；新 H-Quant 缺草稿时会自动从 ModelScope 补齐。
+- **补齐官方 v0.5.13 生图引擎**：用 v0.5.13 的 `imagegen.cpp/h`、`image_jni.cpp` 重新编译 `libimagegen.so`，并迁移 IRIDIS 自定义的 `nativeGenerateImg2Img` / `nativeSetenv`（MOSS-Image NPU 以图生图继续可用）；同步替换官方 v0.5.13 的 `libstable-diffusion.so` 与 `libggml-htp-img-v73/75/79/81/85.so`，接入新的 `nativeConfigureRuntime` / `nativeCheckCpuSupport`。
+- **补齐 v0.5.13 文本 JNI 表面**：`libmobishim.so` 增加 `nativeReadLastRequestDiagnostics`、`prefillImageRgb` 转发声明（IRIDIS 当前仍走本地 HTTP 多模态路径）。
+- **修复继续项目却强制新建文件**：在系统规则、分批规划/批次提示、持续模式提示和现有文件提示中明确：「全新任务 / 不能查记忆 / 不能用已有的文件」只是评分防作弊（禁止复用无关旧作品），不是禁止继续修改自己在本任务里创建的文件；用户说「继续」时必须 edit 原文件，禁止另建第二个 HTML 或换新文件名。
+
+## 3.7.171
+
+- **整合 MobiInfer v0.5.13**：换用官方 v0.5.13 的 Hexagon NPU 文本推理运行库（`libmobiinfer` / `llama` / `ggml` / `mtmd` / `omni` / HTP skeleton 等），同步获得长上下文稀疏 FA、QLoRA/投机草稿、Q8_0 KV、SM8850 平台 Q3_K 崩溃修复、HTP 动态探测等官方提速与稳定性改动。MOSS-Image 生图与以图生图的自定义 `libimagegen` / `libstable-diffusion` 保留旧库，不被替换。
+- **Qwen4-35B-A3B 新增五档 H-Quant**：下载页新增 HQ2、Mix23（HQ2+HQ3）、HQ3（官方推荐）、HQ4、HQ5 五个 Hexagon NPU 分块包，全部带视觉投影与新版 DFlashSpine 草稿（替代旧 DFlash2），走 ModelScope 国内直连；包体约 24.2 / 25.5 / 28.3 / 32.3 / 38.9 GB。旧 Qwen4 K-quant（Q2_K/Q3_K/Q4_0/GSQ）已安装目录仍可识别与运行，但按官方 v0.5.13 的弃用策略不再出现在下载推荐列表。
+- **适配 v0.5.13 初始化**：补齐 `nativeSetFilesDir(filesDir)` JNI 并重建 `libmobishim.so`；默认设置 `KMP_AFFINITY=disabled` 对齐官方 OpenMP 绑核策略，降低异构核调度崩溃风险。
+
 ## 3.7.170
 
 - **恢复智能体/持续模式的思考**：撤销 3.7.85 对 MobiInfer 模型智能体工具循环的强制关闭思考；MobiInfer 现在跟随用户思考开关（默认开启），普通智能体模式下低/中/高档思考预算也会生效（低 1K、中 4K、高档不额外限制），每轮写代码/调工具前会先思考，画页面和写代码质量更好，代价是速度变慢、发热增加。

@@ -88,6 +88,10 @@ object MossNpuNative {
             System.load(File(dir, "libstable-diffusion.so").absolutePath)
             System.load(File(dir, "libimagegen.so").absolutePath)
             val e = ImageEngine()
+            // v0.5.13: configure runtime/log path and ADSP_LIBRARY_PATH before any HTP allocation.
+            e.nativeConfigureRuntime(context.filesDir.absolutePath, context.applicationInfo.nativeLibraryDir)
+            val cpuErr = runCatching { e.nativeCheckCpuSupport() }.getOrNull()
+            if (!cpuErr.isNullOrBlank()) throw IllegalStateException(cpuErr)
             // Same env as MobiInfer's official ImageEngine: these matter when new_sd_ctx starts HTP.
             e.nativeSetenv("GGML_HEXAGON_HOSTBUF", "1")
             adspPath?.let { e.nativeSetenv("ADSP_LIBRARY_PATH", it) }

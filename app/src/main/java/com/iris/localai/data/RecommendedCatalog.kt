@@ -196,8 +196,8 @@ object RecommendedCatalog {
             MINICPM5_LCO_BYTES, Engine.GGUF, Kind.Gguf(MINICPM5_LCO_REPO, MINICPM5_LCO_FILE, MINICPM5_LCO_BYTES, sha256 = MINICPM5_LCO_SHA256),
             quant = "Q3_gud LCO", licence = APACHE, variant = "LCO",
         ),
-        // 3.7.96: MobiInfer 官方目录全部 13 个 Hexagon NPU 分块包（ModelScope 国内直连）。
-        // 3.7.89: Qwen4-35B-A3B Q2_K 排第一。
+        // 3.7.171: MobiInfer v0.5.13 目录（5 个 Qwen4 H-Quant + 其余官方包，ModelScope 国内直连）。
+        // Qwen4 H-Quant HQ2 → HQ5 排在最前（按官方顺序）。
         // 实验: Edge0-35B（Qwen3.6-35B-A3B 底座 + LoRA + prerouter，SSD 流式专家，仅 CPU / i8mm）。
         Item(
             Edge0Assets.REPO, Section.CHAT, "Edge0-35B（实验）", I18n.s(R.string.e265_purpose),
@@ -211,7 +211,7 @@ object RecommendedCatalog {
         Item("moss-image-fp16", Section.IMAGE, "MOSS-Image FP16", "画质上限 · 4 步 · GPU（Vulkan），需大内存", 16_201_363_721L, Engine.GGUF, Kind.Image("moss-image-fp16"), top = true, quant = "FP16", licence = APACHE, variant = "FP16"),
     ) + mobiItems() + voiceItems() + translateItems() + KbEmbedModels.catalogItems() // 知识库嵌入模型
 
-    private fun mobiItems(): List<Item> = MobiBundle.SPECS.map { s ->
+    private fun mobiItems(): List<Item> = MobiBundle.CATALOG_SPECS.map { s ->
         Item(
             s.repo, Section.MOBI, s.displayName, MobiBundle.purpose(s),
             s.downloadBytes, Engine.MOBI, Kind.Hub(s.repo), top = true,

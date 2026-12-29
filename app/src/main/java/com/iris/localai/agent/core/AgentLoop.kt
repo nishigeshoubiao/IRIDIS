@@ -178,6 +178,7 @@ object AgentPrompt {
                 append("- 调用 generate_video 时，prompt 要写成完整具体的视频描述：主体+动作+场景+镜头运动+光线/色调+风格；用户说得简短时先补齐细节，但必须保留用户指定的主体和时长，用户说 3 秒就传 duration=3（默认 3 秒）。App 会自动短暂卸载聊天模型、生成带声音的视频保存到工作区 videos/，完成后切回聊天模型。\n")
             }
             if (tools.any { it.name == WriteTool.name || it.name == WriteFileTool.name }) {
+                append("- 任务文字里的「全新任务 / 不能查记忆 / 不能用已有的文件 / 不能剽窃其他文件夹」只是评分防作弊要求：禁止参考或复用与本任务无关的旧作品、旧记忆；**不禁止**你继续修改自己在本次任务中已经创建的文件。用户发「继续」或在同一任务里多轮推进时，必须在原文件上用 read/edit 补全，绝不能因为这句话拒绝修改已有文件，也不能另建第二个 HTML 或换新文件名。\n")
                 append("- 用户让你做网页/HTML 或代码文件时：必须用 write 把内容写进工作区 .html/.js/.css 文件（大文件分轮写，下一轮用 write(append=true) 接着写），禁止把整页代码贴在聊天正文里；没写完就继续写，禁止写到一半停下来问「要继续推进吗 / 要不要继续」，直到生成完整、可直接打开的 .html 文件并确认路径后再简短汇报。\n")
                 append("- 修已有 HTML/JS/CSS 的脚本报错时：只能用 browser 拿报错行号 → read(path, offset=报错行-15, limit=30) 读报错附近 → edit(path, old, new) 改原文件那几行；如果只是要在某行前补一段代码（例如补一个缺失的 const 定义），直接用 edit(path, line=行号, new=\"要插入的完整代码\") 插入，不需要 old；line 和 new 必须在同一次 edit 调用里，代码放进 new 字符串，不能只传 line 或把代码写在工具调用之后。edit 报「找不到 old」时先 read 原文并原样复制，再用 edit 重试；绝对禁止改用 write 重建、另存 xxx_fixed.html / xxx_new.html / xxx_complete.html 或整页重写。\n")
             }
@@ -803,6 +804,15 @@ class AgentLoop(
                     // optional input files that do not exist (generate_image image="notes/x.png"
                     // invented by a small model) are dropped, so the call runs without them.
                     if (tool != null) call = call.copy(args = dropMissingInputs(tool.name, call.args, env))
+                    // 3.7.174：一次成稿网页只有一个目标文件，模型 write 只发 content 漏了 path 时现场补全，
+                    // 让步骤卡标题、执行参数和历史记录都是完整调用，避免一整个失败回合白算。
+                    if (tool != null && call.name in AgentOutput.WRITE_TOOLS) {
+                        val filled = fillSingleShotWritePath(call.args, env.webWriteTarget)
+                        if (filled != call.args) {
+                            android.util.Log.i(AGENT_TAG, "write path auto-filled: ${Args.summary(call.args)} -> ${Args.summary(filled)}")
+                            call = call.copy(args = filled)
+                        }
+                    }
                     // 3.7.5: MCP 工具参数修复（{arguments:{query:…}} 多包一层、query 写成 q/keyword/arg0、数组 query…）
                     if (tool is McpTool) {
                         val fixed = McpSchema.repairArgs(call.args, tool.info.schemaJson())
@@ -949,6 +959,8 @@ class AgentLoop(
                         return finishAfterPrompt(msgs, fixed, AgentStop.STUCK)
                     }
                     if (!result.ok && tool != null && !readCapError) {
+                        val missingWritePath = (call.name == "write" || call.name == "write_file") &&
+                            result.summary == "缺少参数 path"
                         val n = (failedToolCount[call.name] ?: 0) + 1
                         failedToolCount[call.name] = n
                         val fSig = call.name + "|" + result.summary.take(80)
@@ -984,7 +996,12 @@ class AgentLoop(
                         } else if (editSoft) {
                             result = result.copy(output = result.output + "\n（提示：这是 edit 的参数或原文匹配问题，不是文件不能用；按上面的正确写法修正参数后继续用 edit 只改报错的那几行，不要改用 write 整页覆盖已有 HTML/JS/CSS 文件。）")
                         } else if (writeSoft) {
-                            result = result.copy(output = result.output + "\n（提示：这次 write 失败只是参数/写法问题，不是 App 没有写入能力，也不代表文件不存在。要修改已有 HTML/JS/CSS 请改用 edit(path=原文件名, old=…, new=…) 或 edit(path=原文件名, line=行号, new=要插入的代码)；不要把临时失败说成 write 不可用，更不要要求用户手动创建或修改文件。）")
+                            // 3.7.174：缺 path 的 write 已尽量自动补全；确实补不了时只回一句短指令，
+                            // 不再追加一屏 Usage/提示占满上下文，避免模型为同一处格式问题反复思考。
+                            result = result.copy(output = result.output + if (missingWritePath)
+                                "\n（提示：下一次 write 必须把目标文件名写进 path 参数，例如 path=\"index.html\"，不要省略 path 或只发 content。）"
+                            else
+                                "\n（提示：这次 write 失败只是参数/写法问题，不是 App 没有写入能力，也不代表文件不存在。要修改已有 HTML/JS/CSS 请改用 edit(path=原文件名, old=…, new=…) 或 edit(path=原文件名, line=行号, new=要插入的代码)；不要把临时失败说成 write 不可用，更不要要求用户手动创建或修改文件。）")
                         }
                     }
                     // 3.7.52: 明确的登录/扫码页面——本次运行不再让模型碰浏览器，迫使它停下请用户扫码。

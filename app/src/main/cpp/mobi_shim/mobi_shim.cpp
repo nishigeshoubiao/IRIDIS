@@ -51,6 +51,14 @@ Java_com_mobiinfer_demo_LlamaEngine_init(JNIEnv *env, jobject thiz, jstring nati
     if (fn) fn(env, thiz, nativeLibDir, allowHtp, probePath);
 }
 
+// v0.5.13: top-level Kotlin external fun in LlamaEngine.kt -> JNI class LlamaEngineKt.
+extern "C" JNIEXPORT void JNICALL
+Java_com_mobiinfer_demo_LlamaEngineKt_nativeSetFilesDir(JNIEnv *env, jclass /*clazz*/, jstring dir) {
+    using Fn = void (*)(JNIEnv *, jclass, jstring);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngineKt_nativeSetFilesDir"));
+    if (fn) fn(env, nullptr, dir);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_mobiinfer_demo_LlamaEngine_nativeSetCacheDir(JNIEnv *env, jobject thiz, jstring dir) {
     using Fn = void (*)(JNIEnv *, jobject, jstring);
@@ -266,4 +274,19 @@ Java_com_mobiinfer_demo_LlamaEngine_stopLocalApiNative(JNIEnv *env, jobject thiz
     using Fn = void (*)(JNIEnv *, jobject);
     auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_stopLocalApiNative"));
     if (fn) fn(env, thiz);
+}
+
+// ---- v0.5.13 additions ----
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_nativeReadLastRequestDiagnostics(JNIEnv *env, jobject thiz) {
+    using Fn = jstring (*)(JNIEnv *, jobject);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_nativeReadLastRequestDiagnostics"));
+    return fn ? fn(env, thiz) : nullptr;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_prefillImageRgb(JNIEnv *env, jobject thiz, jbyteArray rgb, jint width, jint height) {
+    using Fn = jint (*)(JNIEnv *, jobject, jbyteArray, jint, jint);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_prefillImageRgb"));
+    return fn ? fn(env, thiz, rgb, width, height) : 0;
 }

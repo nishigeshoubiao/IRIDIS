@@ -169,7 +169,7 @@ enum class ModelFormat(val label: String, val extensions: Set<String>) {
     QAIRT("GenieX · QAIRT", emptySet()),
     /** 实验: an Edge0 asset folder (model.json + base/lora/prerouter.gguf + assets.tsv), run by edge0-infer, CPU only. */
     EDGE0("Edge0", emptySet()),
-    /** MobiInfer v0.5.10 NPU bundle (models/qwen4-les-hexagon.gguf + experts-htp-tiled/), Hexagon NPU only. */
+    /** MobiInfer v0.5.13 NPU bundle (models/qwen4-les-hexagon.gguf + experts-htp-tiled/), Hexagon NPU only. */
     MOBI("MobiInfer · Hexagon NPU", emptySet()),
     /** 3.3.6：外部模型（OpenAI 兼容 API），不是文件；条目来自 [com.iris.localai.engine.remote.RemoteProviders]。 */
     REMOTE("API", emptySet());

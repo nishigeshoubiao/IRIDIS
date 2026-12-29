@@ -11,6 +11,10 @@ import androidx.annotation.Keep
  */
 @Keep
 class ImageEngine {
+    /** v0.5.13: null = CPU supports bundled ggml kernels, else diagnostic reason. */
+    external fun nativeCheckCpuSupport(): String?
+    /** v0.5.13: register filesDir (pipeline.log) and merge nativeLibraryDir into ADSP_LIBRARY_PATH. */
+    external fun nativeConfigureRuntime(filesDir: String, adspLibDir: String)
     external fun nativeSetenv(key: String, value: String)
     external fun nativeInit(
         diffusionModelPath: String, llmPath: String, vaePath: String,
@@ -28,6 +32,13 @@ class ImageEngine {
         seed: Long, outPngPath: String,
         initRgb: ByteArray, initWidth: Int, initHeight: Int, strength: Float,
     ): Long
+    external fun nativeInitEx(
+        diffusionModelPath: String, llmPath: String, vaePath: String,
+        tokenizerPath: String, connectorsPath: String,
+        moeManifestPath: String, moeMode: Int, moeBackend: String, moeBudgetMb: Long,
+        nThreads: Int, backend: String, hexagonArch: String,
+    ): Boolean
+    external fun nativeMoeReportedBytes(): Long
     external fun nativeLastError(): String
     external fun nativeSetProgressListener(listener: Any?)
     external fun nativeModelVersion(): String

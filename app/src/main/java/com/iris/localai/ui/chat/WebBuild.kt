@@ -209,6 +209,7 @@ internal object WebBuild {
         append("6) 验证后确认没有脚本错误再结束，用一两句话汇报完成；不要问用户「要不要继续」，不要输出大段代码到聊天正文。\n")
         if (info != null && info.lines > 0) {
             append("文件现状：已有 ").append(info.lines).append(" 行；如果它还没写完，继续补全而不是从头重写。\n")
+            if (info.tail.isNotBlank()) append("末尾内容（只作衔接，不要重复整页）：\n<existing_tail>\n").append(info.tail).append("\n</existing_tail>\n")
         }
         if (retry) {
             append("注意：上一轮没有把目标文件写出来。这次第一步必须直接调用 write 写完整 HTML，不能再只输出文字说明或空计划。\n")
@@ -226,11 +227,26 @@ internal object WebBuild {
         return true
     }
 
-    /** 文件被截断或没写完时，催促用 append 一次补齐到闭合。 */
-    fun singleContinuePrompt(spec: Spec): String =
-        "【网页制作 · 补齐文件】${spec.target} 还没写完（缺少 </html> 或 </svg>）。\n" +
-            "现在立刻调用 write(path=\"${spec.target}\", content=\"从文件末尾接下来要写的剩余代码，包含所有还没写的元素和 </svg></body></html> 闭合标签\", append=true) 一次补齐；\n" +
-            "不要重写整页，不要新建文件，不要在聊天正文贴代码。补齐后再 browser(action=\"open\", url=\"${spec.target}\") 验证一次。"
+    /** 文件被截断或没写完时，用全新的续写提示让模型只补剩余部分（带当前行数和末尾片段，避免重新整页生成）。 */
+    fun singleContinuePrompt(spec: Spec, info: FileInfo? = null): String = buildString {
+        append("【网页制作 · 补齐文件】\n")
+        append("目标文件 ").append(spec.target).append(" 已经存在")
+        if (info != null) append("（当前 ").append(info.lines).append(" 行 / ").append(info.bytes).append(" 字节）")
+        append("，但还没写完（缺少 </html 或 </svg>）。\n")
+        append("这是你本次任务刚创建的文件，不是旧项目文件；现在只能从文件末尾继续追加，禁止整页重写，禁止新建另一个文件。\n")
+        append("你下一次工具调用必须是：write(path=\"").append(spec.target).append("\", content=\"只写第 ")
+            .append(((info?.lines ?: 0) + 1)).append(" 行开始的剩余代码，包含所有还没写的元素和 </svg></body></html> 闭合标签\", append=true)\n")
+        append("硬性要求：\n")
+        append("1) 必须带 append=true；不带 append=true 的 write 会被直接丢弃。\n")
+        append("2) content 只放文件末尾之后的新增内容，绝对不要重复写已有的 <!DOCTYPE html>、<head>、<body> 和前面已经写好的 SVG/脚本。\n")
+        if (info != null && info.tail.isNotBlank()) {
+            append("3) 文件末尾最后几行（只作衔接参考，不要重复写）：\n<existing_tail>\n").append(info.tail).append("\n</existing_tail>\n")
+        } else {
+            append("3) 接着文件末尾继续写，直到闭合标签完整。\n")
+        }
+        append("4) 补齐后直接用 browser(action=\"open\", url=\"").append(spec.target).append("\") 验证一次；不要在聊天正文贴代码。\n")
+        append("现在立刻调用 write append=true，只输出剩余代码。")
+    }
 
     /** 写完后由 App 补的一轮验证提示（只打开一次；有错最小修正）。 */
     fun singleVerifyPrompt(spec: Spec): String =

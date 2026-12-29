@@ -107,16 +107,24 @@ private val EARLY_PY_PATH = Regex("[,({\\s]\\s*(?:path|file|file_path|filename)\
 private val EARLY_XML_PATH = Regex("(?is)<parameter\\s*(?:=\\s*|name\\s*=\\s*)[\"']?(?:path|file|file_path|filename)[\"']?\\s*>(.*?)<\\s*/\\s*parameter\\s*>")
 private val EARLY_APPEND = Regex("\"(?:append|mode)\"\\s*:\\s*(?:true|\"append\")|\\bappend\\s*=\\s*(?:true|True)")
 
-private fun earlyBlockedWebWrite(raw: String, root: java.io.File): String? {
+private fun normalizeRelPath(path: String): String =
+    path.trim().trim('"', '\'', '`').replace('\\', '/').removePrefix("./").removePrefix("/")
+
+private fun earlyBlockedWebWrite(raw: String, root: java.io.File, exemptTarget: String? = null): String? {
     val m = EARLY_WRITE_CALL.find(raw) ?: return null
     val from = m.range.first
     val seg = raw.substring(from, minOf(raw.length, from + 900))
     if (EARLY_APPEND.containsMatchIn(seg)) return null
     val path = EARLY_JSON_PATH.find(seg)?.groupValues?.get(1) ?: EARLY_PY_PATH.find(seg)?.groupValues?.get(1) ?: EARLY_XML_PATH.find(seg)?.groupValues?.get(1) ?: return null
-    val clean = path.trim().trim('"', '\'', '`').removePrefix("./").removePrefix("/")
+    val clean = normalizeRelPath(path)
     if (clean.isEmpty() || clean.contains("..")) return null
-    // 3.7.168：不再对一次成稿目标无条件放行——目标文件已有内容且这次不是 append=true 的整页 write，
-    // 一看到 path 就提前截断，避免模型整页生成完（13KB+）才被 webOverwriteGuard 拒绝白算算力。
+    // 3.7.173 关键修复：一次成稿目标不能再按「前 900 字里没看到 append」就提前截断。
+    // 模型按提示写 write(path="index.html", content="…很长的剩余代码…", append=true)，append 在 content 之后，
+    // 早期只看 900 字必然看不到，结果把合法的 append=true 续写误判成整页重写，模型反复重试都失败。
+    // 这个目标交给完整生成后的 webOverwriteGuard 按真实 append 参数处理。
+    val exempt = exemptTarget?.let { normalizeRelPath(it) }
+    if (exempt != null && clean == exempt) return null
+    // 3.7.168：其他已有网页源文件的整页 write 仍可提前截断，避免生成 13KB+ 正文后才被拒绝。
     val ext = clean.substringAfterLast('.', "").lowercase()
     if (ext !in setOf("html", "htm", "xhtml", "js", "css")) return null
     val f = java.io.File(root, clean)
@@ -277,6 +285,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         }
         conversation.update { conv -> conv.copy(messages = conv.messages.map { if (it.id == reply.id) it.copy(agentSteps = shown) else it }) }
     }
+    // 3.7.173：model 闭包在 webBuild 计算之前创建；用可变引用把当前一次成稿目标传进去。
+    var activeSingleShotTarget: String? = null
     val model = object : AgentModel {
       override suspend fun complete(messages: List<PromptMessage>, onText: (String) -> Unit): ModelTurn {
         val sb = StringBuilder()
@@ -335,7 +345,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                             val fullSoFar = prefix + sb
                             // 3.7.142：一旦看到 write 调用的 path 指向已存在的网页源文件，立刻停住（不等几千字正文生成完）。
                             // 3.7.170：思考内容里可能只是提到修改哪个文件，只看 </think> 之后的真实工具调用。
-                            if (earlyBlockedPath == null) earlyBlockedWebWrite(ToolCallParser.outsideThink(fullSoFar), c.agent.sandbox.root)?.let { p ->
+                            if (earlyBlockedPath == null) earlyBlockedWebWrite(
+                                ToolCallParser.outsideThink(fullSoFar), c.agent.sandbox.root,
+                                exemptTarget = activeSingleShotTarget,
+                            )?.let { p ->
                                 earlyBlockedPath = p
                                 cut = true
                                 c.engine.cancel(engineOwner)
@@ -383,6 +396,17 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 3.7.142：提前拦截时把流式内容替换成一个极小的 write(path, content="") 调用，让 webOverwriteGuard
         // 立刻回「禁止整页覆盖，请用 edit/read」；原调用里 4000+ 字正文不再生成。
         earlyBlockedPath?.let { p ->
+            // 3.7.173：一次成稿目标已有半成品时，模型又发来不带 append 的整页 write：
+            // 不再合成一次「写入失败」的工具卡让模型在循环里撞墙，直接结束本轮，由外层用全新的 append 续写提示接手。
+            val oneShotTarget = activeSingleShotTarget
+            if (oneShotTarget != null && normalizeRelPath(p) == normalizeRelPath(oneShotTarget)) {
+                val root = c.agent.sandbox.root
+                val info = WebBuild.fileInfo(root, oneShotTarget)
+                if (info != null && info.lines > 0 && !WebBuild.looksComplete(root, oneShotTarget)) {
+                    android.util.Log.i(GEN_TAG, "whole-page write on partial one-shot target -> hand to append continuation: $p")
+                    return ModelTurn("继续用 append=true 补齐 $oneShotTarget 的剩余代码。", truncated = false)
+                }
+            }
             val before = ToolCallParser.visibleText(prefix + sb).trim()
             val q = p.replace("\\", "\\\\").replace("\"", "\\\"")
             val synth = (if (before.isNotEmpty()) before + "\n" else "") +
@@ -597,6 +621,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频，但当前没有可用的本机视频模型（或未启用 generate_video 工具）。请如实告诉用户：请先到侧栏「AI 视频」下载 MiniMax H3（带声音）或 Wan 2.2 Turbo 5B，下载完成后在聊天里直接说「生成…视频」即可生成；不要回答「我无法生成视频」，也不要只给关键词。\n</must_generate_video>" else ""
         // 3.7.123：新建网页/HTML 任务 → App 固定拆成 6 个阶段并显示总进度；模型只负责每阶段写文件。
         val webBuild = if (goalMode || auditNow || tools.isEmpty()) null else WebBuild.detect(userTextNow, c.agent.sandbox.root, tools.map { it.name }.toSet(), forceNew = explicitBatchSkill)
+        activeSingleShotTarget = if (webBuild?.singleShot == true) webBuild.target else null
         // 3.7.127：修复已有 HTML → 4 阶段进度条（定位报错 / 修改原文件 / 验证页面 / 收尾）。
         // 短回复「继续 / 修复吧 / 接着修」继承上文最近提到的已有 html，避免只说「继续」时看不到进度条。
         val fixRootNow = c.agent.sandbox.root
@@ -630,7 +655,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 3.7.139：明确生图/生视频是单次工具任务，完成后直接收尾，不走 [GOAL_DONE] 续轮（否则小模型会在出图后再来几轮“好的，我将…”并重复生图）。
         val directMediaTask = imgRequestNow || videoRequestNow
         val goalBlock = if (continuousMode && webBuild == null && !useBatchRunner && !directMediaTask && !progressQuestion && !auditNow)
-            "\n\n<goal_mode>\n你正在执行持续模式/长期任务：可以并且必须执行多轮，直到 task.md / 用户要求全部完成并实际验证。每轮只做一个工具调用；不要在中途写总结、状态汇报或结束语，也不要问用户要不要继续。只有全部要求都完成、并经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]。未完成前禁止输出 [GOAL_DONE]。\n</goal_mode>"
+            "\n\n<goal_mode>\n注意：任务文本里的「全新任务 / 不能查记忆 / 不能用已有的文件」只表示不要复用无关旧作品，绝不禁止继续修改你自己在本任务中创建的文件；用户说「继续」时直接在现有文件上 edit 补全，禁止另建第二个 HTML 或换新文件名。\n你正在执行持续模式/长期任务：可以并且必须执行多轮，直到 task.md / 用户要求全部完成并实际验证。每轮只做一个工具调用；不要在中途写总结、状态汇报或结束语，也不要问用户要不要继续。只有全部要求都完成、并经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]。未完成前禁止输出 [GOAL_DONE]。\n</goal_mode>"
         else ""
         if (webBuild != null) {
             c.agent.plans.put(convId, WebBuild.plan(webBuild, 0))
@@ -831,7 +856,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                         "目标文件 $plannedTarget 已经存在，本批工具列表已移除 write：只能用 read/edit 修改它；"
                     else
                         "如果目标文件已经存在，只能用 read/edit 修改，禁止调用 write 重写或整页覆盖它；只有确实是新建尚不存在的文件才用 write；") +
-                    "缺 import/缺一行用 edit(path=\"文件名\", line=1, new=\"要插入的代码\") 插入，不要重建整个文件，也不要新建变体。不得声称「工作区没有现成文件」，更不得要求用户手动创建空文件、手动粘贴代码或重新启用 write——所有修改必须由你直接用 edit 完成。写入的 content/new 只放纯代码，不要带 ``` 围栏，也不要把「批次N完成」的汇报写进文件内容。" +
+                    "任务描述里的「全新任务/不能用已有的文件/不能查记忆」只是不要复用无关旧作品，不是禁止继续修改本任务已经创建的文件；用户说继续时必须在现有原文件上 edit 补全，绝不能新建第二个 HTML/新文件名。缺 import/缺一行用 edit(path=\"文件名\", line=1, new=\"要插入的代码\") 插入，不要重建整个文件，也不要新建变体。不得声称「工作区没有现成文件」，更不得要求用户手动创建空文件、手动粘贴代码或重新启用 write——所有修改必须由你直接用 edit 完成。写入的 content/new 只放纯代码，不要带 ``` 围栏，也不要把「批次N完成」的汇报写进文件内容。" +
                     (if (existingOutline.isNotBlank()) "\n\n<file_outline>\n$existingOutline\n</file_outline>\n需要改哪里就 read(offset=目标行-5, limit<=30) 看附近并 edit；不要整份分段读完。" else "") +
                     "\n</existing_files>"
             val allSteps = ArrayList<AgentStep>()
@@ -951,10 +976,14 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             act(webStagePrefix!!.trim().trimEnd('·', ' '))
             for (attempt in 0 until 2) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val targetFile = WebBuild.resolve(root, webBuild.target)
                 val info = WebBuild.fileInfo(root, webBuild.target)
-                val prompt = WebBuild.singlePrompt(webBuild, info, retry = attempt > 0)
+                val partial = targetFile.isFile && targetFile.length() > 0L && !WebBuild.looksComplete(root, webBuild.target)
+                val prompt = if (partial) WebBuild.singleContinuePrompt(webBuild, info) else WebBuild.singlePrompt(webBuild, info, retry = attempt > 0)
                 val prev = lastOutcome
-                val runInput = if (prev?.transcript?.isNotEmpty() == true) {
+                // 3.7.173：文件已有半成品时用干净的 runBase + 续写提示，不把最初「第一次写完整页」的提示带进上下文，
+                // 否则小模型会一直重新整页写而不是 append 剩余部分。
+                val runInput = if (!partial && prev?.transcript?.isNotEmpty() == true) {
                     prev.transcript + PromptMessage(PromptMessage.USER, prompt)
                 } else {
                     runBase + PromptMessage(PromptMessage.USER, prompt)
@@ -973,15 +1002,20 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 val msg = "网页还没生成出来：没有把内容写进 ${webBuild.target}。\n回复「继续」可以重试一次。"
                 o = AgentOutcome(msg, lastOutcome?.steps ?: steps, AgentStop.ERROR, "没有写入 ${webBuild.target}")
             } else {
-                // 文件如果没写到 </html>（被截断/模型提前停下），先催促 append 补齐，再兜底闭合。
-                if (!WebBuild.looksComplete(root, webBuild.target)) {
-                    val prev = lastOutcome
-                    val contInput = if (prev?.transcript?.isNotEmpty() == true) {
-                        prev.transcript + PromptMessage(PromptMessage.USER, WebBuild.singleContinuePrompt(webBuild))
-                    } else {
-                        runBase + PromptMessage(PromptMessage.USER, WebBuild.singleContinuePrompt(webBuild))
-                    }
-                    lastOutcome = loop.run(contInput)
+                // 3.7.173：文件没写到 </html>（被截断/模型提前停下）时，用全新的 runBase + 续写提示只让模型补剩余部分，
+                // 不带最初的「第一次写完整页」提示；每一轮都重新带当前行数和末尾片段，最多补 3 次，文件没有增长就停止。
+                var contAttempt = 0
+                var lastBytes = WebBuild.resolve(root, webBuild.target).let { if (it.isFile) it.length() else 0L }
+                while (contAttempt < 3 && !WebBuild.looksComplete(root, webBuild.target)) {
+                    contAttempt++
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    val info = WebBuild.fileInfo(root, webBuild.target)
+                    lastOutcome = loop.run(
+                        runBase + PromptMessage(PromptMessage.USER, WebBuild.singleContinuePrompt(webBuild, info))
+                    )
+                    val nowBytes = WebBuild.resolve(root, webBuild.target).let { if (it.isFile) it.length() else 0L }
+                    if (nowBytes <= lastBytes) break
+                    lastBytes = nowBytes
                 }
                 WebBuild.ensureClosed(root, webBuild.target)
                 var verified = WebBuild.isBrowserVerified(lastOutcome?.steps.orEmpty(), webBuild.target)

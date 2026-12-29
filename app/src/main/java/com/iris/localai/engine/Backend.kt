@@ -185,7 +185,7 @@ object BackendCapabilities {
                 BackendOption(Backend.GPU, false, "需安装 full 版本"),
                 BackendOption(Backend.NPU, false, "需安装 full 版本"),
             ) else listOf(
-                BackendOption(Backend.NPU, true, detail = "Hexagon HTP · MobiInfer v0.5.10"),
+                BackendOption(Backend.NPU, true, detail = "Hexagon HTP · MobiInfer v0.5.13"),
                 BackendOption(Backend.GPU, false, "MobiInfer 分块专家包仅支持 Hexagon NPU"),
                 BackendOption(Backend.CPU, false, "MobiInfer 分块专家包仅支持 Hexagon NPU"),
             )

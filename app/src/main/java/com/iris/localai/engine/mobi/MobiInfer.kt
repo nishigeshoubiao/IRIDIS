@@ -79,12 +79,14 @@ data class MobiSpec(
     val imageMaxTokens: Int = -1,
     val minicpmvVersion: Int = 0,
     val parameterCount: Long = 35_000_000_000L,
+    /** 旧版 v0.5.10 K-quant：v0.5.13 官方已标弃用，仅保留本地识别/兼容，不再放进下载推荐。 */
+    val legacy: Boolean = false,
 ) {
     val hasVision: Boolean get() = mmprojPath != null
     val officialMmprojName: String? get() = mmprojPath?.substringAfterLast('/')
 }
 
-/** Layout + metadata of a MobiInfer Hexagon NPU bundle (same catalog and layout as the official Android app v0.5.10). */
+/** Layout + metadata of a MobiInfer Hexagon NPU bundle (same catalog and layout as the official Android app v0.5.13). */
 object MobiBundle {
     const val ENGINE_ID = "mobiinfer"
     // Qwen4-35B-A3B Q2_K（默认/兼容旧字段）
@@ -105,26 +107,45 @@ object MobiBundle {
         draftPath: String? = null, mmprojPath: String? = null, mmprojBytes: Long = 0L,
         imageMinTokens: Int = -1, imageMaxTokens: Int = -1,
         minicpmvVersion: Int = 0, parameterCount: Long = 35_000_000_000L,
+        legacy: Boolean = false,
     ) = MobiSpec(repo, displayName, family, quant, mainPath, expertsDir, draftPath, mmprojPath, mmprojBytes,
-        downloadBytes, totalBytes, imageMinTokens, imageMaxTokens, minicpmvVersion, parameterCount)
+        downloadBytes, totalBytes, imageMinTokens, imageMaxTokens, minicpmvVersion, parameterCount, legacy)
 
     val QWEN4_Q2K = spec(REPO, DISPLAY_NAME, "Qwen4-35B-A3B", "Q2_K",
         "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", DOWNLOAD_BYTES, TOTAL_BYTES,
         "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L,
-        64, 1024)
+        64, 1024, legacy = true)
 
-    /** 官方 MobiInfer v0.5.10 的全部 13 个可下载 Hexagon NPU 分块包（4 个 Qwen4、3 个 Qwen3.5、2 个 MiniCPM5、2 个 MiniCPM-V、Sage、Qwen3-30B）。 */
+    // v0.5.13 新 H-Quant 五档（纯 NPU + DFlashSpine 投机草稿）；全部走魔搭 ModelScope 国内直连。
+    val QWEN4_HQ2 = spec("fengerhu1/Qwen4-35B-A3B-gguf-hexagon-iq2-nl-g16", "Qwen4-35B-A3B (HQ2, NPU)", "Qwen4-35B-A3B", "HQ2",
+        "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", 24247988061L, 24247988197L,
+        "models/Qwen4-35B-A3B-DFlashSpine-IQ2.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024)
+    val QWEN4_MIX23 = spec("fengerhu1/Qwen4-35B-A3B-gguf-hexagon-iq2-iq3-mix12", "Qwen4-35B-A3B (Mix23 · HQ2+HQ3, NPU)", "Qwen4-35B-A3B", "Mix23",
+        "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", 25455943390L, 25455944230L,
+        "models/Qwen4-35B-A3B-DFlashSpine-IQ2.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024)
+    val QWEN4_HQ3 = spec("fengerhu1/Qwen4-35B-A3B-gguf-hexagon-iq3-nl-g16", "Qwen4-35B-A3B (HQ3, NPU)", "Qwen4-35B-A3B", "HQ3",
+        "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", 28274519658L, 28274519707L,
+        "models/Qwen4-35B-A3B-DFlashSpine-IQ4.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024)
+    val QWEN4_HQ4 = spec("fengerhu1/Qwen4-35B-A3B-gguf-hexagon-iq4-nl", "Qwen4-35B-A3B (HQ4, NPU)", "Qwen4-35B-A3B", "HQ4",
+        "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", 32301047113L, 32301046653L,
+        "models/Qwen4-35B-A3B-DFlashSpine-IQ4.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024)
+    val QWEN4_HQ5 = spec("fengerhu1/Qwen4-35B-A3B-gguf-hexagon-iq5-nl-g16", "Qwen4-35B-A3B (HQ5, NPU)", "Qwen4-35B-A3B", "HQ5",
+        "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", 38888281441L, 38888282046L,
+        "models/Qwen4-35B-A3B-DFlashSpine-IQ4.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024)
+
+    /** 官方 MobiInfer v0.5.13 可下载目录（5 个 Qwen4 H-Quant + 3 个 Qwen3.5 + 2 个 MiniCPM5 + 2 个 MiniCPM-V + Sage + Qwen3-30B）；旧 Qwen4 K-quant 仅留兼容识别。 */
     val SPECS: List<MobiSpec> = listOf(
+        QWEN4_HQ2, QWEN4_MIX23, QWEN4_HQ3, QWEN4_HQ4, QWEN4_HQ5,
         QWEN4_Q2K,
         spec("fengerhu1/Qwen4-35B-A3B-gguf-hexagon-q3k-compact", "Qwen4-35B-A3B (Q3_K Compact, NPU)", "Qwen4-35B-A3B", "Q3_K",
             "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", 28067808478L, 28936224386L,
-            "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024),
+            "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024, legacy = true),
         spec("fengerhu1/Qwen4-35B-A3B-gguf-hexagon-q4_0", "Qwen4-35B-A3B (Q4_0, NPU)", "Qwen4-35B-A3B", "Q4_0",
             "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", 32345997528L, 33245277855L,
-            "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024),
+            "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024, legacy = true),
         spec("fengerhu1/Qwen4-35B-A3B-gguf-hexagon-gsq-rco-q3k", "Qwen4-35B-A3B (Max IQ · GSQ-RCO, NPU)", "Qwen4-35B-A3B", "Q3_K",
             "models/qwen4-les-hexagon.gguf", "experts-htp-tiled", 28986896221L, 28986894129L,
-            "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024),
+            "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf", "models/mmproj-Qwen4-35B-A3B-Q8_0-pad4320.gguf", 489748896L, 64, 1024, legacy = true),
         spec("fengerhu1/Qwen3.5-35B-A3B-gguf-hexagon-q2k", "Qwen3.5-35B-A3B (Q2_K, NPU)", "Qwen3.5-35B-A3B", "Q2_K",
             "models/qwen35-les-hexagon.gguf", "experts-htp-tiled", 14865570559L, 14865566116L,
             "models/dspark-Qwen3.5-35B-A3B-Q4_0.gguf", "models/mmproj-Qwen3.5-35B-A3B-Q8_0.gguf", 614194656L, 1024, 1024),
@@ -153,6 +174,9 @@ object MobiBundle {
             "models/qwen3-30b-a3b-les-hexagon.gguf", "experts-htp-tiled", 20331063446L, 20331058440L,
             null, null, 0L, -1, -1, 0, 30_000_000_000L),
     )
+
+    /** 推荐/下载页展示的目录；legacy 旧 Qwen4 只参与本地目录识别。 */
+    val CATALOG_SPECS: List<MobiSpec> = SPECS.filter { !it.legacy }
 
     private val BY_REPO = SPECS.associateBy { it.repo.lowercase() }
     private val BY_NAME = SPECS.associateBy { it.repo.substringAfter('/').lowercase() }
@@ -249,30 +273,44 @@ object MobiBundle {
         return File(dir, rel).takeIf { it.isFile && it.length() > 0L }
     }
 
-    // 官方 Q2_K 包里的 DFlash2 草稿（ModelScope 国内直连）。缺少它时解码只能逐 token，速度和发热都会明显变差。
+    // 草稿文件元数据（ModelScope 国内直连）。旧 Qwen4 用 DFlash2，v0.5.13 新 H-Quant 用 DFlashSpine。
     const val DRAFT_NAME = "models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf"
-    const val DRAFT_URL = "https://modelscope.cn/models/fengerhu1/Qwen4-35B-A3B-gguf-hexagon-q2k/resolve/master/models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf"
     const val DRAFT_BYTES = 328_298_720L
     const val DRAFT_SHA256 = "ba43e1c6c960162b23119a2f2d05908bac73a9893eaf15af233469685d2a7fe3"
+    private data class DraftMeta(val bytes: Long, val sha256: String)
+    private val DRAFT_META: Map<String, DraftMeta> = mapOf(
+        DRAFT_NAME to DraftMeta(DRAFT_BYTES, DRAFT_SHA256),
+        "models/Qwen4-35B-A3B-DFlashSpine-IQ2.gguf" to DraftMeta(
+            317_882_528L, "6386972c63de1128ae39216c575173987913d30f9c00b3d8dc57cbda285d5b5e"),
+        "models/Qwen4-35B-A3B-DFlashSpine-IQ4.gguf" to DraftMeta(
+            317_882_528L, "29afa1cea5cc12c3fec1b07140e00b5852dcb348ea8445282fce45d1e99e8467"),
+    )
 
-    /** 旧版 Qwen4-Q2_K 没下草稿时的自动补下（仅 Qwen4 Q2K 使用，328 MB）。 */
+    /** 任意 Qwen4 模型缺少草稿时按当前规格自动补下（旧 DFlash2 / 新 DFlashSpine，约 300MB）。 */
     fun downloadDraft(dir: File, onProgress: (Float) -> Unit = {}): Boolean {
-        val target = File(dir, DRAFT_NAME)
+        val spec = specForDir(dir) ?: QWEN4_Q2K
+        val rel = spec.draftPath ?: return false
+        val meta = DRAFT_META[rel] ?: run {
+            Log.w("IrisMobiInfer", "no draft metadata for $rel; skip auto-download")
+            return false
+        }
+        val url = "https://modelscope.cn/models/${spec.repo}/resolve/master/$rel"
+        val target = File(dir, rel)
         val part = File(target.path + ".part")
         val parent = target.parentFile ?: return false
         if (!parent.isDirectory && !parent.mkdirs()) return false
         if (part.exists()) part.delete()
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL(DRAFT_URL).openConnection() as HttpURLConnection).apply {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
                 connectTimeout = 15_000
                 readTimeout = 30_000
-                setRequestProperty("User-Agent", "IRIDIS/3.7.81")
+                setRequestProperty("User-Agent", "IRIDIS/3.7.172")
             }
             val code = conn.responseCode
             if (code !in 200..299) throw IOException("HTTP $code")
-            val total = conn.contentLengthLong.takeIf { it > 0 } ?: DRAFT_BYTES
+            val total = conn.contentLengthLong.takeIf { it > 0 } ?: meta.bytes
             var done = 0L
             var lastReport = 0L
             conn.inputStream.use { inp ->
@@ -291,7 +329,7 @@ object MobiBundle {
                     out.fd.sync()
                 }
             }
-            if (part.length() != DRAFT_BYTES) throw IOException("size ${part.length()} != $DRAFT_BYTES")
+            if (part.length() != meta.bytes) throw IOException("size ${part.length()} != ${meta.bytes}")
             val md = MessageDigest.getInstance("SHA-256")
             FileInputStream(part).use { inp ->
                 val buf = ByteArray(1 shl 20)
@@ -302,13 +340,13 @@ object MobiBundle {
                 }
             }
             val sha = md.digest().joinToString("") { "%02x".format(it) }
-            if (!sha.equals(DRAFT_SHA256, true)) throw IOException("sha256 mismatch: $sha")
+            if (!sha.equals(meta.sha256, true)) throw IOException("sha256 mismatch: $sha")
             if (target.exists()) target.delete()
             if (!part.renameTo(target)) throw IOException("rename failed")
-            Log.i("IrisMobiInfer", "DFlash2 draft downloaded: ${target.absolutePath} (${target.length()} bytes)")
+            Log.i("IrisMobiInfer", "draft downloaded: ${target.absolutePath} (${target.length()} bytes)")
             return true
         } catch (t: Throwable) {
-            Log.w("IrisMobiInfer", "DFlash2 draft download failed: ${t.message ?: t.javaClass.simpleName}")
+            Log.w("IrisMobiInfer", "draft download failed ($rel): ${t.message ?: t.javaClass.simpleName}")
             runCatching { part.delete() }
             return false
         } finally {
@@ -353,6 +391,9 @@ object MobiBundle {
 internal object MobiNativeHolder {
     private const val TAG = "IrisMobiInfer"
     @Volatile private var instance: LlamaEngine? = null
+    /** 上次 HTP 探测进程崩溃时，这次启动自动回退 GPU/CPU（官方 v0.5.13 行为）。 */
+    @Volatile var htpCrashedFallback: Boolean = false
+        private set
 
     private fun cpuFeatureSet(): Set<String> = runCatching {
         File("/proc/cpuinfo").readLines().firstOrNull { it.startsWith("Features") }
@@ -375,6 +416,8 @@ internal object MobiNativeHolder {
             runCatching {
                 android.system.Os.setenv("KMP_BLOCKTIME", "0", true)
                 android.system.Os.setenv("OMP_WAIT_POLICY", "PASSIVE", true)
+                // v0.5.12+ 官方默认关闭 OpenMP 绑核，避免异构核调度崩溃。
+                android.system.Os.setenv("KMP_AFFINITY", "disabled", true)
             }
             val feats = cpuFeatureSet()
             if ("i8mm" in feats && "bf16" in feats) {
@@ -383,8 +426,22 @@ internal object MobiNativeHolder {
                     .onFailure { Log.w(TAG, "preload v86 failed: ${it.message}") }
             }
             System.load(File(dir, "libmobishim.so").absolutePath)
+            // v0.5.13 HTP 崩溃保护：native 在 HTP 探测前写入 pending，正常返回后改名 .done；
+            // 如果上次进程在 libcdsprpc 内崩溃，本次直接跳过 HTP，回退 Vulkan GPU/CPU。
+            val decision = HtpProbeLog(context.noBackupFilesDir).resolveInitDecision(isMediaTekDevice())
+            htpCrashedFallback = decision.crashedFallback
+            if (decision.crashedFallback) {
+                Log.w(TAG, "previous HTP probe interrupted; falling back to Vulkan GPU / CPU")
+            }
             val e = LlamaEngine()
-            e.init(dir.absolutePath, true, null)
+            e.init(
+                dir.absolutePath,
+                decision.allowHtp,
+                decision.probePath.takeIf { it.isNotEmpty() },
+            )
+            // 3.7.171: v0.5.13 官方初始化流程要求注册 filesDir/cacheDir（内存压力与 KV 回收路径会用到）。
+            runCatching { com.mobiinfer.demo.nativeSetFilesDir(context.filesDir.absolutePath) }
+                .onFailure { Log.w(TAG, "setFilesDir failed: ${it.message}") }
             runCatching { e.nativeSetCacheDir(context.cacheDir.absolutePath) }
                 .onFailure { Log.w(TAG, "setCacheDir failed: ${it.message}") }
             runCatching {
@@ -444,8 +501,8 @@ internal class MobiCore(private val context: Context) {
         val ctx = requestedCtx.coerceIn(2_048, 262_144)
         val draftExpected = spec.draftPath != null
         var draftOk = !draftExpected || MobiBundle.draftFile(dir) != null
-        if (draftExpected && !draftOk && spec.repo == MobiBundle.REPO) {
-            Log.i("IrisMobiInfer", "DFlash2 draft missing; downloading official 328MB draft from ModelScope")
+        if (draftExpected && !draftOk) {
+            Log.i("IrisMobiInfer", "draft missing: ${spec.draftPath}; downloading from ModelScope")
             draftOk = MobiBundle.downloadDraft(dir, onProgress)
         }
         val mi = ActivityManager.MemoryInfo()
@@ -544,12 +601,16 @@ internal class MobiCore(private val context: Context) {
             else -> Backend.CPU
         }
         val desc = runCatching { e.nativeGetBackendDescription() }.getOrNull().orEmpty().trim()
-        val backendText = "MobiInfer v0.5.10" + if (desc.isNotEmpty()) " · $desc" else if (code.isNotEmpty()) " · $code" else ""
+        val htpFallback = MobiNativeHolder.htpCrashedFallback
+        val backendText = "MobiInfer v0.5.13" +
+            (if (desc.isNotEmpty()) " · $desc" else if (code.isNotEmpty()) " · $code" else "") +
+            (if (htpFallback) " · HTP已回退" else "")
+        if (htpFallback) Log.w("IrisMobiInfer", "HTP crash-guard fallback active; backendCode=$code")
         if (draftExpected && !draftOk) Log.w("IrisMobiInfer", "draft not found: ${spec.draftPath}（decode 会明显变慢）")
         Log.i("IrisMobiInfer", "loaded ${main.name} ctx=$ctx budget=${budgetMb}MB elastic=true backendCode=$code desc=$desc")
         onProgress(1f)
         return ModelDetails(
-            description = "${spec.family} · MobiInfer Hexagon NPU" + (if (!draftExpected || draftOk) "" else " · 未找到草稿") + visionFail,
+            description = "${spec.family} · MobiInfer Hexagon NPU" + (if (!draftExpected || draftOk) "" else " · 未找到草稿") + visionFail + (if (htpFallback) " · 上次HTP探测中断，已回退" else ""),
             parameterCount = spec.parameterCount,
             contextLength = ctx,
             trainContextLength = 262_144,
@@ -622,39 +683,67 @@ internal class MobiCore(private val context: Context) {
                 serverSystemInstalled = true
             }
             Log.i("IrisMobiInfer", "server-first turn: msgs=${msgs.size} images=${imageUris.size} maxNew=$maxNew temp=$temperature thinking=$thinkingOn")
-            val sf = MobiServerFirst.stream(
-                port = apiPort,
-                token = apiToken,
-                modelId = "mobiinfer",
-                messages = msgs,
-                maxNew = maxNew,
-                temperature = temperature,
-                enableThinking = thinkingOn,
-                register = { activeHttp = it },
-                isCancelled = { cancelled },
-                emit = emit,
-            )
-            if (sf.ok) {
-                hasTrackedState = false
-                Log.i("IrisMobiInfer", "server-first done reason=${sf.reason} thinking=$thinkingOn promptTok=${sf.promptTokens} prefillMs=${sf.promptMs} decodeTok=${sf.generatedTokens} decodeMs=${sf.decodeMs} cacheN=${sf.cacheN} draftN=${sf.draftN} accepted=${sf.draftAccepted}")
-                return MobiGenOutcome(sf.reason, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+            var prefillRetries = 0
+            while (true) {
+                val sf = MobiServerFirst.stream(
+                    port = apiPort,
+                    token = apiToken,
+                    modelId = "mobiinfer",
+                    messages = msgs,
+                    maxNew = maxNew,
+                    temperature = temperature,
+                    enableThinking = thinkingOn,
+                    register = { activeHttp = it },
+                    isCancelled = { cancelled },
+                    emit = emit,
+                )
+                if (sf.ok) {
+                    hasTrackedState = false
+                    Log.i("IrisMobiInfer", "server-first done reason=${sf.reason} thinking=$thinkingOn promptTok=${sf.promptTokens} prefillMs=${sf.promptMs} decodeTok=${sf.generatedTokens} decodeMs=${sf.decodeMs} cacheN=${sf.cacheN} draftN=${sf.draftN} accepted=${sf.draftAccepted}")
+                    return MobiGenOutcome(sf.reason, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+                }
+                if (sf.reason == StopReason.CANCELLED || cancelled) {
+                    hasTrackedState = false
+                    return MobiGenOutcome(StopReason.CANCELLED, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+                }
+                if (!sf.beforeFirstPiece) {
+                    hasTrackedState = false
+                    Log.w("IrisMobiInfer", "server-first failed mid-stream: ${sf.error}")
+                    return MobiGenOutcome(StopReason.ERROR, sf.error, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+                }
+                // 3.7.175：Shared MoE prefill 内存保护是瞬时错误（官方保持模型加载、只拒当前请求）。
+                // 先静默重试两次再说；不要再落入注定失败的 legacy JNI，也不把原始 503 JSON 甩给用户。
+                val prefill = MobiServerFirst.parsePrefillMemoryError(sf.error)
+                if (prefill != null) {
+                    if (prefill.recoverable && prefillRetries < 2) {
+                        prefillRetries++
+                        Log.w("IrisMobiInfer", "server-first MoE prefill memory guard (retry $prefillRetries/2): ${sf.error}")
+                        try {
+                            Thread.sleep(if (prefillRetries == 1) 400L else 1000L)
+                        } catch (ie: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            hasTrackedState = false
+                            return MobiGenOutcome(StopReason.CANCELLED, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+                        }
+                        if (cancelled) {
+                            hasTrackedState = false
+                            return MobiGenOutcome(StopReason.CANCELLED, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+                        }
+                        continue
+                    }
+                    hasTrackedState = false
+                    Log.w("IrisMobiInfer", "server-first MoE prefill allocation failed after retries: ${sf.error}")
+                    return MobiGenOutcome(StopReason.ERROR, prefill.userMessage(), sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+                }
+                if (imageUris.isNotEmpty()) {
+                    hasTrackedState = false
+                    Log.w("IrisMobiInfer", "server-first multimodal failed: ${sf.error}")
+                    return MobiGenOutcome(StopReason.ERROR, "MobiInfer 识图请求失败：${sf.error}", sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+                }
+                Log.w("IrisMobiInfer", "server-first failed before first piece (${sf.error}); falling back to legacy JNI")
+                runCatching { e.nativeCancelGeneration() }
+                break
             }
-            if (sf.reason == StopReason.CANCELLED || cancelled) {
-                hasTrackedState = false
-                return MobiGenOutcome(StopReason.CANCELLED, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
-            }
-            if (!sf.beforeFirstPiece) {
-                hasTrackedState = false
-                Log.w("IrisMobiInfer", "server-first failed mid-stream: ${sf.error}")
-                return MobiGenOutcome(StopReason.ERROR, sf.error, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
-            }
-            if (imageUris.isNotEmpty()) {
-                hasTrackedState = false
-                Log.w("IrisMobiInfer", "server-first multimodal failed: ${sf.error}")
-                return MobiGenOutcome(StopReason.ERROR, "MobiInfer 识图请求失败：${sf.error}", sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
-            }
-            Log.w("IrisMobiInfer", "server-first failed before first piece (${sf.error}); falling back to legacy JNI")
-            runCatching { e.nativeCancelGeneration() }
         }
         val effectiveSystem = legacySystem
         var firstPieceAt = 0L
@@ -1202,7 +1291,7 @@ internal class RemoteMobiInfer private constructor(private val context: Context)
 }
 
 /**
- * IRIDIS engine backed by the bundled MobiInfer v0.5.10 Hexagon NPU runtime, executed in the
+ * IRIDIS engine backed by the bundled MobiInfer v0.5.13 Hexagon NPU runtime, executed in the
  * dedicated `:mobiinfer` process (IPC proxy). Keeping the runtime out of the main process prevents
  * MobiInfer's libggml 与 libllama 运行库 (same SONAMEs as GenieX) from breaking other models' NPU loads.
  */

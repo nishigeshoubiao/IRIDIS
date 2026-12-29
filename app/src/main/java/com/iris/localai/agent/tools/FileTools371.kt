@@ -167,10 +167,10 @@ internal fun webOverwriteGuard(path: String, args: JsonObject, env: ToolEnv): To
         // 必须 append=true 续写或 edit 修局部，明确告诉模型别重新生成整页浪费算力。
         return ToolResult(
             false,
-            "Error: $rel 已有 $oldSize 字节内容，继续写一次成稿文件必须追加续写，禁止整页重写。\n" +
-                "立即调用：write(path=\"$rel\", content=\"从文件末尾接下来要写的剩余代码（包含所有还没写的元素和 </svg></body></html> 闭合标签）\", append=true)。\n" +
+            "Error: $rel 是本次任务刚创建、已有 $oldSize 字节内容的半成品（不是旧项目文件），继续写一次成稿文件必须追加续写，禁止整页重写。\n" +
+                "立即调用：write(path=\"$rel\", content=\"只写从文件末尾接下来要写的剩余代码（包含所有还没写的元素和 </svg></body></html> 闭合标签）\", append=true)。\n" +
                 "不要重新生成整页，也不要新建另一个文件；只有局部修错才用 edit(path=\"$rel\", old=\"原样复制的旧代码\", new=\"修正代码\")。",
-            "请用 append=true 续写已有目标",
+            "请用 append=true 续写本次目标（不要新建）",
         )
     }
     // 3.7.123 / 3.7.125：用户在修已有 HTML 的报错时，禁止另起 xxx_fixed / xxx_complete / xxx_v2 等新文件整页重写
@@ -549,11 +549,27 @@ object WriteTool : AgentTool {
     override val risk = ToolRisk.WRITE
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {
-        val path = Args.str(args, "path", "file", "file_path", "filename", "name", "target")
-            ?: throw IllegalArgumentException("缺少参数 path（收到参数：${gotArgs(args)}）。正确写法：{\"path\":\"文件名\",\"content\":\"...\"}")
+        // 3.7.174：一次成稿的网页任务只有一个目标文件；模型漏写 path、只发 content 时直接补齐目标，
+        // 不再先判失败一次、把超长 Usage 塞回上下文再让模型重新思考重写。
+        val fixed = fillSingleShotWritePath(args, env.webWriteTarget)
+        val path = Args.str(fixed, "path", "file", "file_path", "filename", "name", "target")
+            ?: return ToolResult(false,
+                "Error: write 缺少 path。下一次调用必须带 path，例如 write(path=\"文件.html\", content=\"...\")；不要只发 content。",
+                "缺少参数 path")
         writeGuard(path, env)?.let { return it }
-        return WriteFileTool.run(args, env)
+        return WriteFileTool.run(fixed, env)
     }
+}
+
+/**
+ * 3.7.174：一次成稿网页任务（[webWriteTarget] 非空）中，write 只带了 content 而漏了 path 时，
+ * 自动补上当前唯一的目标文件。已有 path（含别名或空字符串以外的值）或没有 content 时原样返回。
+ */
+internal fun fillSingleShotWritePath(args: JsonObject, webWriteTarget: String?): JsonObject {
+    val target = webWriteTarget?.trim()?.trimStart('/')?.takeIf { it.isNotEmpty() } ?: return args
+    if (Args.str(args, "path", "file", "file_path", "filename", "name", "target") != null) return args
+    if (Args.str(args, "content", "text", "data")?.isNotBlank() != true) return args
+    return JsonObject(args + ("path" to JsonPrimitive(target)))
 }
 
 /** edit：查找替换一段（old/new），或 line=N 在第 N 行前插入；修改前备份，可撤销。 */

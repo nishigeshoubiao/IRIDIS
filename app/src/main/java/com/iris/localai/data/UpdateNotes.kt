@@ -21,6 +21,36 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.175：NPU 预填充共享内存不足自动重试，仍失败改中文短提示。
+        Release("3.7.175", listOf(
+            b("修复 HQ4 等纯 NPU 模型首次生成偶发「NPU 上首次生成失败：Shared MoE prefill pool could not allocate…」：遇到官方可恢复的 moe_prefill_allocation_error（可用内存仅比安全线少几 MiB）时，自动等待 400ms 重试一次、再等 1000ms 重试一次，成功则正常回复，不再出现一次红字失败后手动再发才好的情况。"),
+            b("两次重试仍不足时不再落入 legacy JNI 二次失败，也不把整段 503 JSON 显示给用户，改为中文短提示「共享内存不足（NPU 预填充需保留 … + 本轮 …，当前仅 …），请关闭后台应用后重试」。"),
+        )),
+        // 3.7.174：防止简单网页一次成稿 write 漏 path 白烧一轮。
+        Release("3.7.174", listOf(
+            b("修复简单 SVG/2D 一次成稿时模型 write 只发 content、漏了 path 导致「缺少参数 path」失败并重新思考重写：当前目标只有 index.html 时自动补全 path 继续写入（带 append=true 照常追加），不再浪费一轮 token 和发热。"),
+            b("确实无法推断目标文件时，缺 path 错误改为一句短提示，不再回灌整段 Usage 和长注意事项，避免撑爆上下文和重复 prefill。"),
+        )),
+        // 3.7.173：修复一次成稿 append=true 被流式拦截误杀与截断续写循环。
+        Release("3.7.173", listOf(
+            b("修复简单 SVG/2D 一次成稿时反复出现「写入 index.html 失败：请用 append=true 续写已有目标」：流式提前拦截以前只看 write 调用前 900 字里有没有 append，而 append=true 写在长 content 后面时会被误判成整页重写并合成失败调用；现在一次成稿目标不再提前截断，按完整解析到的真实 append 参数处理。"),
+            b("文件只写到一半时，续写改用独立上下文并附上当前行数和文件末尾片段，只让模型 append 剩余代码；最多自动续写 3 轮，文件没有增长就停止，不再出现连续失败卡片。"),
+            f("一次成稿写入守卫文案明确「这是本次任务刚创建的文件，不是旧项目文件」，避免模型误以为不能修改而另建第二个 HTML。"),
+        )),
+        // 3.7.172：补全官方 HTP 崩溃保护和 H-Quant 草稿自动补全。
+        Release("3.7.172", listOf(
+            b("移植官方 v0.5.13 的 HTP 启动崩溃保护：上次 HTP 探测若在原生层崩溃，下次启动自动跳过 HTP 回退 Vulkan GPU/CPU，避免反复崩溃循环；模型信息会标注「HTP已回退」。"),
+            f("Qwen4 草稿自动补全扩展到全部规格：无论旧 DFlash2 还是新 H-Quant 的 DFlashSpine 草稿，缺失时都会从 ModelScope 自动下载并校验大小/SHA-256，不再只对旧 Q2_K 生效。"),
+            f("补齐官方 v0.5.13 生图引擎：重新编译带 IRIDIS 以图生图补丁的 libimagegen.so，并升级 libstable-diffusion.so 与图片 HTP skels 到 v0.5.13，MOSS-Image NPU 文生图与以图生图都保留。"),
+            b("补齐 v0.5.13 新增文本 JNI 转发（请求诊断/直连 RGB 视觉预填充）；当前多模态仍走本地 HTTP 路径。"),
+            b("修复继续已有项目时模型以「全新任务不能用已有文件」为由拒绝修改旧文件、强行新建第二个 HTML 的问题：现在明确该要求只禁止复用无关旧作品，继续任务必须 edit 原文件补全。"),
+        )),
+        // 3.7.171：整合官方 MobiInfer v0.5.13 运行时与 Qwen4 五档 H-Quant。
+        Release("3.7.171", listOf(
+            f("整合 Official MobiInfer v0.5.13：升级 Hexagon NPU 文本推理运行库，带来长上下文稀疏 FA/投机解码、SM8850 Q3_K 崩溃修复和 HTP 动态探测等官方提速与稳定性改进。"),
+            f("Qwen4-35B-A3B 新增 HQ2 / Mix23 / HQ3（官方推荐）/ HQ4 / HQ5 五档 H-Quant + 新版 DFlashSpine 草稿加速，带视觉投影、ModelScope 国内直连；旧 Qwen4 K-quant 已安装模型继续兼容，但不再显示在推荐下载页。"),
+            b("同步 v0.5.13 初始化：注册 filesDir 做内存压力恢复、默认关闭 OpenMP 绑核（KMP_AFFINITY=disabled）；MOSS-Image NPU 生图/图生图保持原自定义库不受影响。"),
+        )),
         // 3.7.170：恢复 MobiInfer 智能体/持续模式思考，持续模式默认最高思考档。
         Release("3.7.170", listOf(
             b("恢复 MobiInfer 模型在智能体/持续模式下的思考：撤销 3.7.85 对本地 MobiInfer 智能体工具循环强制关闭思考的提速逻辑，普通智能体恢复尊重思考开关和低/中/高思考档位，画页面、写代码前会先推理，质量更好（会更慢、发热更高）。"),
