@@ -383,6 +383,15 @@ object MobiBundle {
 }
 
 /**
+ * 3.7.179：官方 v0.5.13 的 MoE prefill 内存保护水位（MB）。默认 16GB 机型为 1200MB，
+ * 会把同步预填充硬下限抬到 944 MiB（1200-256），要求 MemAvailable >= 944+34=978 MiB；
+ * IRIDIS 主进程（Compose+WebView 3D 预览）常驻后仅剩 ~824 MiB，预填充会被误拒绝。
+ * 显式降到 768MB（高于官方 8GB 档 600MB），硬下限变 512 MiB，只需 512+34=546 MiB 即可继续，
+ * 同时保留官方最低 512 MiB 安全余量，避免 CDSP 崩溃。
+ */
+internal const val MOBI_PREFILL_SHRINK_LOW_MB = 768
+
+/**
  * Extract and load the prebuilt MobiInfer runtime. This object is only ever touched inside the
  * dedicated `:mobiinfer` process: MobiInfer ships its own libggml 与 libllama 运行库 with the same
  * SONAMEs as GenieX's runtime, so sharing a process with IRIDIS's other engines breaks their NPU
@@ -418,6 +427,15 @@ internal object MobiNativeHolder {
                 android.system.Os.setenv("OMP_WAIT_POLICY", "PASSIVE", true)
                 // v0.5.12+ 官方默认关闭 OpenMP 绑核，避免异构核调度崩溃。
                 android.system.Os.setenv("KMP_AFFINITY", "disabled", true)
+                // 3.7.179：降低 MoE prefill 的内存安全水位，给 16GB 机型的 IRIDIS 主进程/内置网页留出空间；
+                // 若用户或调试属性已显式配置则尊重原值。
+                if (android.system.Os.getenv("LLAMA_MOE_CHUNK_SHRINK_LOW_MB").isNullOrBlank()) {
+                    android.system.Os.setenv(
+                        "LLAMA_MOE_CHUNK_SHRINK_LOW_MB",
+                        MOBI_PREFILL_SHRINK_LOW_MB.toString(),
+                        true,
+                    )
+                }
             }
             val feats = cpuFeatureSet()
             if ("i8mm" in feats && "bf16" in feats) {

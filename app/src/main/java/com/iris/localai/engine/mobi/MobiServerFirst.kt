@@ -42,9 +42,9 @@ internal object MobiServerFirst {
 
         /** 给界面的中文短提示，不把整段 503 JSON 直接甩给用户。 */
         fun userMessage(): String = if (availableMiB != null && reserveMiB != null && chunkMiB != null) {
-            "共享内存不足（NPU 预填充需保留 ${reserveMiB} MiB + 本轮 ${chunkMiB} MiB，当前仅 ${availableMiB} MiB），请关闭后台应用后重试。"
+            "可用内存不足（MoE 预填充安全下限 ${reserveMiB} MiB + 本轮 ${chunkMiB} MiB，当前仅 ${availableMiB} MiB），请关闭后台应用或内置网页后重试。"
         } else {
-            "NPU 共享内存不足，请关闭后台应用后重试。"
+            "手机可用内存不足，请关闭后台应用或内置网页后重试。"
         }
     }
 

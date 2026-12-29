@@ -21,7 +21,7 @@ class V3070175Test {
         assertEquals(978, e.neededMiB)
         assertTrue(e.recoverable)
         val msg = e.userMessage()
-        assertTrue(msg, msg.contains("共享内存不足"))
+        assertTrue(msg, msg.contains("可用内存不足"))
         assertTrue(msg, msg.contains("969"))
         assertFalse(msg, msg.contains("\"code\""))
     }
