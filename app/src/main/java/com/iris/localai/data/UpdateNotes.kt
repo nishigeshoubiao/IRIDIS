@@ -21,6 +21,12 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.176：修复 SSE error 丢弃字段导致预填充内存重试未生效，原始 JSON 不再直接显示。
+        Release("3.7.176", listOf(
+            b("修复 3.7.175 在分批/智能体任务中仍显示整段 Shared MoE prefill 503 JSON 的问题：SSE error 之前只保留了 message 字段，丢掉了 type/available_mib/reserve_mib/chunk_mib，导致自动重试和中文提示没有触发；现在保留完整错误内容并兼容尾部 llama_decode 诊断，重试和短提示真正生效。"),
+            b("即使回退到 legacy JNI，也把 moe_prefill_allocation_error 统一转成「共享内存不足……请关闭后台应用后重试」的中文提示，不再把原始 JSON 和 llama_decode 错误直接展示给用户。"),
+            b("修复智能体/持续模式只显示「思考中」标题、看不到思考文字：恢复生成过程中的流式思考显示，每轮开始和进入工具执行时清掉上一轮预览，不再多轮互相覆盖。"),
+        )),
         // 3.7.175：NPU 预填充共享内存不足自动重试，仍失败改中文短提示。
         Release("3.7.175", listOf(
             b("修复 HQ4 等纯 NPU 模型首次生成偶发「NPU 上首次生成失败：Shared MoE prefill pool could not allocate…」：遇到官方可恢复的 moe_prefill_allocation_error（可用内存仅比安全线少几 MiB）时，自动等待 400ms 重试一次、再等 1000ms 重试一次，成功则正常回复，不再出现一次红字失败后手动再发才好的情况。"),

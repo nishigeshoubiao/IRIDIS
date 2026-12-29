@@ -298,6 +298,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         var lastPhaseAt = 0L
         promptLog.record(reply.id, messages)
         agentCalls++
+        // 3.7.176：每轮生成开始清掉上一轮流式预览，恢复思考文字显示的流式更新时不把旧轮内容叠进来。
+        if (_stream.value != null) _stream.value = null
         voiceStream?.startTurn()
         val stepTag = webStagePrefix.orEmpty()
         act(stepTag + I18n.s(R.string.chat_8a3813))
@@ -439,6 +441,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             try { return d.await() } finally { if (_permissionAsk.value?.answer === d) _permissionAsk.value = null }
         }
         override fun onSteps(steps: List<AgentStep>) {
+            // 3.7.176：进入工具执行/写入预览时收起上一轮思考流，避免旧思考挂在工具卡下面。
+            if (steps.isNotEmpty() && _stream.value != null) _stream.value = null
             setSteps(steps)
             fixProgressHook?.invoke(steps)
             val run = steps.lastOrNull()?.takeIf { it.status == StepStatus.RUNNING || it.status == StepStatus.ASKING }
@@ -454,10 +458,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             }
         }
         override fun onText(text: String) {
-            // 3.7.153：智能体运行中可能连续多轮生成、调用工具、重试，过程文字不再直接写进回复气泡。
-            // 以前每轮/每次重试都把气泡里的文字整段覆盖（看起来像「回答没写完就重新思考重新回复」）。
-            // 现在气泡保持占位，状态胶囊继续显示阶段/工具进度，最终结果由 outcome 一次性落成。
-            if (_stream.value != null) _stream.value = null
+            // 3.7.176：恢复智能体/持续模式生成中的流式文字，否则界面只显示空的「思考中」看不到思考文字。
+            // 3.7.153 为防多轮覆盖曾完全屏蔽；现在每轮开始（complete）和工具开始（onSteps）都会清掉旧预览，
+            // 同一轮内只做追加更新，不会把上一轮/重试内容整段覆盖进来，最终仍由 outcome 统一落成。
+            _stream.value = StreamingText(reply.id, agentTextPrefix + text)
         }
         override fun onAlwaysAllowCall(tool: AgentTool, call: ToolCall) {
             // 总是允许 on an MCP tool trusts its whole server.

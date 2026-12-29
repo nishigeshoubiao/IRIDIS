@@ -51,13 +51,20 @@ internal object MobiServerFirst {
     private fun optIntOrNull(o: JSONObject, key: String): Int? =
         if (o.has(key) && !o.isNull(key)) o.optInt(key, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE } else null
 
-    /** 从 `HTTP 503: {"type":"moe_prefill_allocation_error",...}` 或 SSE error body 中解析内存字段。 */
-    fun parsePrefillMemoryError(error: String?): PrefillMemory? {
-        val s = error ?: return null
+    /** 宽容解析 JSON：错误文本可能带 `HTTP 503: ` / `server error: ` 前缀，或尾部追加 `([soc=...] llama_decode...)` 诊断。 */
+    private fun parseJsonTolerant(raw: String): JSONObject? {
+        val s = raw.trim()
+        if (s.isEmpty()) return null
+        runCatching { JSONObject(s) }.getOrNull()?.let { return it }
         val start = s.indexOf('{')
         val end = s.lastIndexOf('}')
         if (start < 0 || end <= start) return null
-        val root = runCatching { JSONObject(s.substring(start, end + 1)) }.getOrNull() ?: return null
+        return runCatching { JSONObject(s.substring(start, end + 1)) }.getOrNull()
+    }
+
+    /** 从 `HTTP 503: {"type":"moe_prefill_allocation_error",...}` 或 SSE error body 中解析内存字段。 */
+    fun parsePrefillMemoryError(error: String?): PrefillMemory? {
+        val root = parseJsonTolerant(error ?: return null) ?: return null
         val details = root.optJSONObject("error") ?: root
         if (details.optString("type") != "moe_prefill_allocation_error") return null
         return PrefillMemory(
@@ -237,14 +244,12 @@ internal object MobiServerFirst {
                     done = true
                     return
                 }
-                val root = runCatching { JSONObject(payload) }.getOrNull() ?: return
-                if (root.has("error")) {
-                    val eo = root.optJSONObject("error")
-                    val msg = eo?.let { optStr(it, "message") }.orEmpty().ifEmpty { payload.take(400) }
-                    throw IOException("server error: $msg")
-                }
+                val root = parseJsonTolerant(payload) ?: return
+                // 3.7.176：保留完整错误 JSON（type / available_mib / reserve_mib / chunk_mib 等），
+                // 不再只取 message 丢掉 moe_prefill_allocation_error 的判定字段，供 3.7.175 的重试与中文提示使用。
+                if (root.has("error")) throw IOException("server error: $payload")
                 if (eventType == "error" && (root.has("message") || root.has("code"))) {
-                    throw IOException("server error: ${optStr(root, "message").ifEmpty { payload.take(400) }}")
+                    throw IOException("server error: $payload")
                 }
                 root.optJSONObject("timings")?.let { t ->
                     promptN = t.optInt("prompt_n", promptN)
@@ -315,8 +320,8 @@ internal object MobiServerFirst {
                         val raw = data.toString(); data.setLength(0)
                         val et = eventType; eventType = null
                         if (et == "error") {
-                            val root = runCatching { JSONObject(raw) }.getOrNull()
-                            throw IOException("server error: ${root?.let { optStr(it, "message") }?.ifEmpty { raw.take(400) } ?: raw.take(400)}")
+                            // 3.7.176：SSE error 保留完整 data，避免丢弃 type/available_mib 等字段。
+                            throw IOException("server error: ${raw.trim()}")
                         }
                         handlePayload(raw)
                     }
@@ -330,7 +335,10 @@ internal object MobiServerFirst {
                     data.append(v)
                 }
             }
-            if (!done && data.isNotEmpty()) handlePayload(data.toString())
+            if (!done && data.isNotEmpty()) {
+                if (eventType == "error") throw IOException("server error: ${data.toString().trim()}")
+                handlePayload(data.toString())
+            }
             val now = System.currentTimeMillis()
             val wall = (now - started).coerceAtLeast(1)
             val first = firstPieceAt.takeIf { it > 0 } ?: now

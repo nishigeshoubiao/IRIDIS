@@ -861,6 +861,12 @@ internal class MobiCore(private val context: Context) {
             val msg = t.message ?: t.javaClass.simpleName
             val err = runCatching { e.lastErrorNative() }.getOrNull()?.trim().orEmpty()
             val text = if (err.isNotEmpty() && !msg.contains(err)) "$msg（$err）" else msg
+            // 3.7.176：即使 server-first 不可用而落到 legacy JNI，也把官方内存保护 JSON 翻成中文短提示。
+            val prefill = MobiServerFirst.parsePrefillMemoryError(text)
+            if (prefill != null) {
+                Log.w("IrisMobiInfer", "legacy MoE prefill memory guard: ${text.take(500)}")
+                return MobiGenOutcome(StopReason.ERROR, prefill.userMessage(), 0, 0, 0, 0)
+            }
             Log.w("IrisMobiInfer", "generate failed: $text")
             return MobiGenOutcome(StopReason.ERROR, text, 0, 0, 0, 0)
         }

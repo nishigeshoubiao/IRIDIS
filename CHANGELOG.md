@@ -1,3 +1,10 @@
+## 3.7.176
+
+- **修复 3.7.175 预填充内存不足重试未生效**：官方 v0.5.13 本地 API 通过 SSE `event: error` 返回 `moe_prefill_allocation_error` 时，`MobiServerFirst.stream()` 之前只保留了 `message` 字段，丢掉了判定所需的 `type`、`available_mib`、`reserve_mib`、`chunk_mib`，导致 3.7.175 的解析返回 null、没有自动重试，并回退到 legacy JNI 后把整段 503 JSON 和 `llama_decode: failed to decode, ret = -3` 直接显示出来。现在 SSE error 保留完整数据，解析器宽容处理 `HTTP 503:` / `server error:` 前缀以及尾部 `([soc=...] llama_decode...)` 诊断，自动重试和中文短提示真正生效。
+- **legacy JNI 出口兜底**：即使 server-first 不可用而走到 legacy JNI，只要失败文本里包含 `moe_prefill_allocation_error`，也转换成「共享内存不足（NPU 预填充需保留 … MiB + 本轮 … MiB，当前仅 … MiB），请关闭后台应用后重试」，不再把原始 JSON 展示给用户。
+- **恢复智能体/持续模式思考文字显示**：3.7.153 为防多轮文字互相覆盖把 `onText` 的流式更新完全屏蔽，导致界面只显示「思考中」标题却看不到思考文字。现在恢复同一轮内的流式思考显示，并在每轮生成开始和进入工具执行/写入预览时清掉上一轮预览，既能看到思考文字，也不会把旧轮内容叠进气泡。
+- **补充测试**：新增 `V3070176Test`，覆盖 SSE error 完整负载、legacy 诊断尾巴、中文括号包裹和嵌套 `error` 对象。
+
 ## 3.7.175
 
 - **NPU 预填充共享内存不足自动重试**：HQ4 等纯 NPU Qwen4 模型首次生成可能遇到官方 `moe_prefill_allocation_error`（如可用 969 MiB，而安全线要求 944 MiB 保留 + 34 MiB 本轮分块 = 978 MiB，差约 9 MiB）。这种错误官方按可恢复处理、模型保持加载；现在 server-first 失败后先等 400ms 自动重试一次，再等 1000ms 重试一次，成功则无感继续，不再直接把红色 503 JSON 甩给用户。
