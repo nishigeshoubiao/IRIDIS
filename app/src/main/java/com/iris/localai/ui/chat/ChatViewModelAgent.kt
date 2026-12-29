@@ -639,7 +639,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         val videoDirectNote = if (videoRequestNow && tools.any { it.name == com.iris.localai.agent.tools.GenerateVideoTool.name })
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频（例如「生成一段 3 秒的…视频」），不是让你写提示词/关键词，也绝不能回答「我无法生成视频」。第一步必须直接调用 generate_video(prompt=\"完整的视频画面描述（主体+动作+场景+镜头+光线风格）\", duration=3) 真正生成 MP4；用户说几秒就填 duration=几秒（默认 3）。App 会自动短暂卸载聊天模型、用本机 AI 视频模型生成并保存到工作区 videos/，完成后切回聊天模型。\n</must_generate_video>" else if (videoRequestNow)
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频，但当前没有可用的本机视频模型（或未启用 generate_video 工具）。请如实告诉用户：请先到侧栏「AI 视频」下载 MiniMax H3（带声音）或 Wan 2.2 Turbo 5B，下载完成后在聊天里直接说「生成…视频」即可生成；不要回答「我无法生成视频」，也不要只给关键词。\n</must_generate_video>" else ""
-        // 3.7.123：新建网页/HTML 任务 → App 固定拆成 6 个阶段并显示总进度；模型只负责每阶段写文件。
+        // 3.7.123/3.7.180：新建网页/HTML 任务 → App 按 3 个可运行阶段推进并显示总进度；第 1 阶段必须可运行含渲染循环。
         val webBuild = if (goalMode || auditNow || tools.isEmpty()) null else WebBuild.detect(userTextNow, c.agent.sandbox.root, tools.map { it.name }.toSet(), forceNew = explicitBatchSkill)
         activeSingleShotTarget = if (webBuild?.singleShot == true) webBuild.target else null
         // 3.7.127：修复已有 HTML → 4 阶段进度条（定位报错 / 修改原文件 / 验证页面 / 收尾）。
@@ -671,7 +671,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         if (useBatchRunner) tools = tools.filterNot { it.name == com.iris.localai.agent.tools.PlanTool.name }
         // 3.7.141：明确生图/改图时移除识图出处工具，避免小模型先 360 识图再被错误识别结果带偏。
         if (imgRequestNow || videoRequestNow) tools = tools.filterNot { it.name == ImageSearchTool.name }
-        // 持续模式：要求模型不要在取得成果前停下写总结；web 6 阶段制作 / 分批执行由 App 自己推进，不叠加 [GOAL_DONE] 约束。
+        // 持续模式：要求模型不要在取得成果前停下写总结；web 阶段式制作 / 分批执行由 App 自己推进，不叠加 [GOAL_DONE] 约束。
         // 3.7.139：明确生图/生视频是单次工具任务，完成后直接收尾，不走 [GOAL_DONE] 续轮（否则小模型会在出图后再来几轮“好的，我将…”并重复生图）。
         val directMediaTask = imgRequestNow || videoRequestNow
         val goalBlock = if (continuousMode && webBuild == null && !useBatchRunner && !directMediaTask && !progressQuestion && !auditNow)
@@ -727,7 +727,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             if (useBatchRunner)
                 "\n\n<batch_skill>\n已开启「分批次开发」/持续模式：App 会先让规划模型分析需求并拆成 3–6 个批次，写入进度卡片后逐批把「【分批次执行 · 第 N/M 批：…】」提示交给你。" +
                     "每批只完成当前批次，完成并验证后用 1–3 句话汇报本批结果；进度由 App 自动推进，不要调用 plan 工具，不要输出 [GOAL_DONE]，不要一次做完全部批次，也不要问用户要不要继续。" +
-                    "网页/3D 任务由 App 固定 6 阶段推进，仍然按「网页制作 · 第 N 阶段」提示逐阶段写。\n</batch_skill>"
+                    "网页/3D 任务由 App 按 3 个可运行阶段推进（第 1 阶段就必须有可见画面和渲染循环），仍然按「网页制作 · 第 N 阶段」提示逐阶段写。\n</batch_skill>"
             else
                 "\n\n<batch_skill>\n用户已开启「分批次开发」技能。开始前先调用 plan(action=\"set\", title=\"分批次开发\", steps=[...]) 拆分批次并逐批执行，每批完成并验证后用 plan(action=\"done\", step=N) 推进进度；不要问用户要不要继续。\n</batch_skill>"
         else ""
@@ -1073,7 +1073,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 }
             }
         } else {
-            // 3.7.123：6 个阶段逐个跑；只有文件真的发生变化才把进度推进到下一阶段。
+            // 3.7.180：3 个可运行阶段逐个跑；第 1 阶段必须通过「可运行骨架」校验，收尾自动补一次浏览器验证。
             val n = webBuild.stages.size
             val root = c.agent.sandbox.root
             var lastOutcome: AgentOutcome? = null
@@ -1088,6 +1088,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 val before = WebBuild.fingerprint(root, webBuild.target)
                 var attempt = 0
                 var changed = false
+                var skeletonMissing = false
                 while (attempt < 2) {
                     val info = WebBuild.fileInfo(root, webBuild.target)
                     val prompt = WebBuild.stagePrompt(webBuild, idx, info, retry = attempt > 0)
@@ -1099,27 +1100,56 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     }
                     lastOutcome = loop.run(runInput)
                     val after = WebBuild.fingerprint(root, webBuild.target)
-                    changed = if (idx == 0) after != null && !after.startsWith("0:") else after != null && after != before
+                    val fileChanged = if (idx == 0) after != null && !after.startsWith("0:") else after != null && after != before
+                    val runnable = idx != 0 || WebBuild.hasRunnableSkeleton(root, webBuild.target, webBuild.task)
+                    changed = fileChanged && runnable
                     if (changed) break
+                    skeletonMissing = fileChanged && !runnable
                     attempt++
-                    android.util.Log.w(GEN_TAG, "web build stage ${idx + 1}/$n no file change (attempt $attempt)")
+                    android.util.Log.w(GEN_TAG, "web build stage ${idx + 1}/$n no valid file change (attempt $attempt)")
                 }
                 if (!changed) {
                     failedStage = idx
-                    failReason = "第 ${idx + 1}/$n 阶段「${stage.title}」没有把代码写进 ${webBuild.target}"
+                    failReason = if (skeletonMissing) {
+                        "第 ${idx + 1}/$n 阶段「${stage.title}」写出的页面缺少渲染循环或可见对象，打开会黑屏/空白"
+                    } else {
+                        "第 ${idx + 1}/$n 阶段「${stage.title}」没有把代码写进 ${webBuild.target}"
+                    }
                     break
                 }
                 android.util.Log.i(GEN_TAG, "web build stage ${idx + 1}/$n done: ${WebBuild.fileInfo(root, webBuild.target)?.lines ?: 0} lines")
                 c.agent.plans.put(convId, WebBuild.plan(webBuild, idx + 1))
             }
+            var verified = false
+            if (failedStage < 0) {
+                WebBuild.ensureClosed(root, webBuild.target)
+                verified = WebBuild.isBrowserVerified(lastOutcome?.steps.orEmpty(), webBuild.target)
+                if (!verified) {
+                    // 3.7.180：最后一阶段若没真正打开验证，App 再补一轮只做浏览器验证/最小修复。
+                    val prev = lastOutcome
+                    val prompt = WebBuild.verifyPrompt(webBuild)
+                    val verifyInput = if (prev?.transcript?.isNotEmpty() == true) {
+                        prev.transcript + PromptMessage(PromptMessage.USER, prompt)
+                    } else {
+                        runBase + PromptMessage(PromptMessage.USER, prompt)
+                    }
+                    lastOutcome = loop.run(verifyInput)
+                    WebBuild.ensureClosed(root, webBuild.target)
+                    verified = WebBuild.isBrowserVerified(lastOutcome?.steps.orEmpty(), webBuild.target)
+                }
+                if (!verified) {
+                    failedStage = n - 1
+                    failReason = "浏览器验证未通过（页面空白、黑屏或有脚本错误）"
+                }
+            }
             webStagePrefix = null
             if (failedStage >= 0) {
                 c.agent.plans.put(convId, WebBuild.plan(webBuild, failedStage))
+                val info = WebBuild.fileInfo(root, webBuild.target)
                 val msg = "网页还没生成完成：停在第 ${failedStage + 1}/$n 阶段「${webBuild.stages[failedStage].title}」，$failReason。\n" +
-                    "已写入的部分保存在工作区 ${webBuild.target}；回复「继续」可以接着做。"
+                    "已写入的部分保存在工作区 ${webBuild.target}" + (info?.let { "（${it.lines} 行）" } ?: "") + "；回复「继续」可以接着做。"
                 o = AgentOutcome(msg, lastOutcome?.steps ?: steps, AgentStop.ERROR, failReason)
             } else {
-                WebBuild.ensureClosed(root, webBuild.target)
                 c.agent.plans.put(convId, WebBuild.plan(webBuild, n))
                 val info = WebBuild.fileInfo(root, webBuild.target)
                 val rawFinal = lastOutcome?.finalText?.trim().orEmpty()
@@ -1128,7 +1158,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     if (tail.isNotBlank()) append(tail).append("\n\n")
                     append("网页已按 ").append(n).append(" 个阶段完成并写入工作区：").append(webBuild.target)
                     if (info != null) append("（").append(info.lines).append(" 行 / ").append(info.bytes).append(" 字节）")
-                    append("。")
+                    append("，并已通过浏览器打开检查。")
                 }
                 o = AgentOutcome(summary, lastOutcome?.steps ?: steps, AgentStop.DONE, transcript = lastOutcome?.transcript ?: runBase)
             }

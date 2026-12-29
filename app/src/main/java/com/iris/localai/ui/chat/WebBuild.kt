@@ -7,11 +7,11 @@ import java.io.File
 
 /**
  * 3.7.123：网页/HTML 分阶段制作。
+ * 3.7.180：3D/网页任务从 6 阶段精简为 3 个「始终可运行」的阶段，第 1 阶段就必须写出可见画面和
+ * 渲染循环，避免前面几批只写空场景导致黑屏；同时减少一半工具轮次和预填充开销。
  *
- * 本地小模型一次生成整页 Three.js/HTML 时会在 8192 token 被截断，或者把整篇代码输出在聊天正文里、
- * 写完一段又问「要继续推进吗？」。这里把网页任务固定拆成 6 个阶段，由 App 逐阶段驱动模型
- * 把代码用 write/edit 写进同一个 .html；每阶段真的写到文件才把计划进度 +1，PlanCard 显示
- * 总进度条和当前制作项目。阶段全部完成后才汇报完成。
+ * 本地小模型一次生成整页 Three.js/HTML 时会在 8192 token 被截断，所以仍保留阶段拆分，但不再按
+ * 骨架/主体/物件/配饰/灯光机械切碎，而是按「可运行最小场景 → 主体与细节 → 灯光动效与验证」推进。
  */
 internal object WebBuild {
     data class Stage(val title: String, val focus: String)
@@ -23,33 +23,28 @@ internal object WebBuild {
 
     val STAGES: List<Stage> = listOf(
         Stage(
-            "页面骨架（HTML/CSS/脚本）",
-            "建立可直接打开的 HTML 最小骨架：用一次 write(path=\"目标文件\", content=\"...\") 写完整闭合的 <!DOCTYPE html> ... </html>，包含 <head>、<style>、<body>、一个 <script type=\"module\"> 入口、Three.js 的 `import * as THREE from 'three';`（不要 CDN）、渲染器/场景/相机/基础灯光初始化，并在 </script> 前单独留一行标记 `$MARKER`。" +
-                "这次 write 必须控制在 20–35 行以内（单次输出含思考只有约 1400 token，写 60 行以上会被截断导致写入失败）；如果骨架内容还放不下，先用 edit(path=\"目标文件\", old=\"$MARKER\", new=\"<补充代码>\\n$MARKER\") 插到标记前，不要用 write(append=true) 往闭合标签后追加。import、<script>、</script></body></html> 只保留一份。",
+            "可运行最小场景（含渲染循环）",
+            "写出可直接打开的最小可运行页面：用一次 write(path=\"目标文件\", content=\"...\") 写完整闭合的 <!DOCTYPE html> ... </html>（含 <head>/<style>/<body>/<script type=\"module\">）。" +
+                "Three.js/3D 页面必须包含：import * as THREE from 'three';（不要 CDN）、renderer（WebGLRenderer + setSize + 挂到 body）、scene、camera（position + lookAt 对准场景）、基础灯光、至少一个可见 Mesh（地面/盒子等，不能是空场景）、const updaters = []; 以及完整的 requestAnimationFrame 渲染循环（循环里调用 renderer.render(scene, camera)）和 resize 处理；在渲染循环定义前单独留一行标记 `$MARKER`，后续阶段只往这里插代码。" +
+                "普通网页/2D 页面则替换为可见主体内容、样式和主循环/交互绑定，同样要求本阶段结束即可打开看到内容。" +
+                "本阶段结束时页面打开就必须有画面、不是黑屏/空白，不能把 animate() 或 renderer.render() 留到后面阶段。" +
+                "单次 write/edit 控制在 20–35 行以内（输出含思考约 1400 token，超过会被截断）；一次放不下就用 edit(path=\"目标文件\", old=\"$MARKER\", new=\"<补充代码>\\n$MARKER\") 插到标记前补齐，直到最小页面完整可运行；不要用 write(append=true)，import、<script>、</script></body></html> 只保留一份。",
         ),
         Stage(
-            "主体结构（核心场景/内容）",
-            "只做页面主体：例如场景地面/道路、建筑或店铺主体、墙体、屋顶、门窗等核心结构；用 edit(path=\"...\", old=\"$MARKER\", new=\"<本阶段代码>\\n$MARKER\") 把代码插到标记前，new 的末尾保留标记。每次只写 20–35 行（不要超过 35 行），内容长就分 2–4 次以上 edit 把本阶段写完整再结束本阶段；不要重复文件里已有的代码。",
+            "主体场景与细节",
+            "只扩展主体内容：例如场景地面/道路、建筑或店铺主体、墙体、屋顶、门窗，以及主要物件（货架、饮料柜、便当区、收银台、冰柜、角色或页面核心内容区块）。" +
+                "统一用 edit(path=\"目标文件\", old=\"$MARKER\", new=\"<本阶段代码>\\n$MARKER\") 插到标记前，new 的末尾保留标记；每次 20–35 行，内容多就分 2–4 次以上 edit 把本阶段写完整再结束本阶段。" +
+                "复用第 1 阶段的 scene/camera/updaters，需要动的对象用 updaters.push((t)=>{...}) 注册；不要重复文件里已有的代码，不要整页覆盖，保证每个 edit 后页面仍可运行。",
         ),
         Stage(
-            "主要物件（货架/陈设）",
-            "只做主要物件与内容：例如店内货架、饮料柜、便当区、收银台、咖啡机、冰柜等陈设（或页面核心内容区块）；同样用 edit 插到 `$MARKER` 前，每次 20–35 行，分多次 edit 把本阶段写完整再结束，不要重复已有代码。",
-        ),
-        Stage(
-            "细节配饰（街角/装饰）",
-            "只做细节配饰：例如自动贩卖机、自行车、雨伞架、垃圾桶、路灯、路牌、招牌文字、材质和装饰细节；同样用 edit 插到 `$MARKER` 前，每次 20–35 行，分多次 edit 把本阶段写完整再结束，不要重复已有代码。",
-        ),
-        Stage(
-            "灯光动效（雨夜/交互）",
-            "只做灯光、氛围和动效：灯光系统、霓虹招牌、雨滴/雨夜粒子、地面反光、招牌闪烁、开关门、红绿灯变化、动画循环等（或页面的动效/交互）；用 edit 插到 `$MARKER` 前，每次 20–35 行，分多次 edit 把本阶段写完整再结束。本阶段结束前保留这一行注释标记，不需要删除。",
-        ),
-        Stage(
-            "自检修复（浏览器验证）",
-            "收尾并验证：先用 browser(action=\"open\", url=\"目标文件\") 打开页面；如果返回 [页面脚本错误]/[脚本错误]/空白/无法打开，按报错行用 read(offset=报错行-15, limit=30) 看上下文，再用 edit(path=\"目标文件\", old=\"报错原文\", new=\"修正代码\") 只改报错附近，不要整页重写；修完再 open 验证一次。确认页面能正常加载（画布/内容出现、没有脚本错误）后，用一两句话汇报完成，不要编造成功。",
+            "灯光氛围、动效与浏览器验证",
+            "只做灯光、氛围、动效和最终验证：例如灯光系统、霓虹招牌、雨滴/雨夜粒子、地面反光、招牌闪烁、开关门、红绿灯变化、交互等；仍用 edit(path=\"目标文件\", old=\"$MARKER\", new=\"<代码>\\n$MARKER\") 插到标记前，动画用 updaters.push((t)=>{...}) 注册。" +
+                "写完立即用 browser(action=\"open\", url=\"目标文件\") 验证：如果返回 [页面脚本错误]/[脚本错误]/黑屏/空白/无法打开，先 read(path=\"目标文件\", offset=报错行-15, limit=30) 看上下文，再用 edit(path=\"目标文件\", old=\"报错原文\", new=\"修正代码\") 最小修复并重新 open；直到无脚本错误、画布/页面有可见画面才汇报完成，不要只写文字或编造成功。" +
+                "文件末尾必须闭合 </script></body></html>。",
         ),
     )
 
-    /** 3.7.166：简单单文件 SVG / 2D 动画一次成稿，不再强套 6 阶段分批。 */
+    /** 3.7.166：简单单文件 SVG / 2D 动画一次成稿，不再强套多阶段分批。 */
     val SINGLE_STAGES: List<Stage> = listOf(
         Stage("完整生成页面（HTML/SVG/动画）", "一次写出完整可打开的 HTML 和 SVG 构图，不拆批次。"),
         Stage("浏览器验证（只验证一次）", "写完后用 browser 打开目标文件验证一次，有错只做最小修复。"),
@@ -57,7 +52,7 @@ internal object WebBuild {
 
     /**
      * 3.7.135：识别长任务提示（几百到几千字的需求+评分细则）和 3D/微缩场景类需求；
-     * 之前长度超过 2500 或没有出现「网页」就跳过 6 阶段分批制作，模型会尝试一次写完整页导致写入失败、也没有进度条。
+     * 之前长度超过 2500 或没有出现「网页」就跳过阶段式制作，模型会尝试一次写完整页导致写入失败、也没有进度条。
      */
     const val MAX_TASK_CHARS = 16000
     private val WEB_TOPIC = Regex("(?is)(\\.html?\\b|<!doctype|<html|\\bhtml5?\\b|网页|页面|网站|h5|three\\.?js|webgl|web端|前端|浏览器.*(打开|运行)|小游戏|可视化|三维|3d|微缩|canvas|\\bsvg\\b|2d\\s*动画|二维动画|矢量动画)")
@@ -66,6 +61,23 @@ internal object WebBuild {
 
     /** 简单单文件 SVG/2D 动画（没有 Three.js/3D/WebGL 需求）→ 一次性完整写入，最后只验证一次。 */
     fun isSimpleSvg(task: String): Boolean = SVG_2D_TOPIC.containsMatchIn(task) && !COMPLEX_3D_TOPIC.containsMatchIn(task)
+
+    /** 3.7.180：任务是否要求 3D/WebGL 页面（决定第 1 阶段是否必须校验渲染循环）。 */
+    fun needsRunnable3d(task: String): Boolean = COMPLEX_3D_TOPIC.containsMatchIn(task)
+
+    /** 3.7.180：第 1 阶段完成后必须已经能看到画面：3D 页面要有渲染循环、render() 调用和可见对象。 */
+    fun hasRunnableSkeleton(root: File, target: String, task: String): Boolean {
+        val f = resolve(root, target)
+        if (!f.isFile) return false
+        val text = runCatching { f.readText() }.getOrNull() ?: return false
+        if (!text.contains("</html", ignoreCase = true)) return false
+        if (!needsRunnable3d(task)) return true
+        val js = text.substringAfter("<script", "").lowercase()
+        val hasLoop = js.contains("requestanimationframe") || js.contains("setanimationloop")
+        val hasRender = Regex("\\.render\\s*\\(").containsMatchIn(js)
+        val hasVisible = Regex("\\bnew\\s+(three\\.)?(mesh|instancedmesh|points|sprite|line)\\b").containsMatchIn(js)
+        return hasLoop && hasRender && hasVisible
+    }
     private val CREATE_VERB = Regex("做|制作|生成|写|创建|搭建|开发|实现|设计|构建|整一|来一|搞一|克隆|仿|重做|重新做|重写|补上|加上|绘制|渲染")
     private val EDIT_ONLY = Regex("^\\s*(帮我|请|给我)?\\s*(修改|修复|改一下|改下|改一改|优化|调整|完善|补全|修正|更新|继续)")
     private val FILE_NAME = Regex("(?i)([A-Za-z0-9_\\-\\u4e00-\\u9fa5][A-Za-z0-9_\\-./\\u4e00-\\u9fa5]{0,60}\\.html?)")
@@ -190,7 +202,7 @@ internal object WebBuild {
         } else {
             "\n\n<web_build>\n这是一个网页/HTML 制作任务，App 已把任务拆成 ${spec.stages.size} 个批次（阶段）并按批次推进并显示进度条：目标文件是工作区里的 ${spec.target}。" +
                 "所有代码必须通过 write/edit 写进这个文件，路径必须原样使用 ${spec.target}，禁止改用其他文件名或另建 .html；禁止在聊天正文里贴代码；单次 write/edit 只写 20–35 行，太长会被截断导致失败。" +
-                "第 1 阶段用一次 write 写完整闭合的最小骨架，后续阶段都用 edit 把代码插到 `$MARKER` 标记前（不要整页覆盖），每个阶段写完后 App 会自动进入下一阶段并推进总进度，不需要问用户要不要继续。" +
+                "第 1 阶段用一次 write 写完整闭合的「可运行最小页面」：必须包含可见对象、动画/渲染循环（Three.js 页面需 requestAnimationFrame + renderer.render）和 `$MARKER` 标记，打开不能是黑屏/空白；后续阶段都用 edit 把代码插到 `$MARKER` 标记前（不要整页覆盖），每个阶段写完后 App 会自动进入下一阶段并推进总进度，不需要问用户要不要继续。" +
                 "当前阶段的具体要求见随后附加的「网页制作 · 第 N 阶段」提示。\n</web_build>"
         }
 
@@ -305,7 +317,14 @@ internal object WebBuild {
                 }
             }
             if (retry) {
-                append("注意：上一轮没有把本阶段代码写进 ").append(spec.target).append("（文件没有变化）。这次必须立刻调用 write/edit 把代码写进文件，不要再只输出文字说明或只写计划。\n")
+                if (index == 0) {
+                    append("注意：上一轮没有写出完整可运行页面（缺少渲染循环/可见对象或 HTML 未闭合，打开会黑屏/空白）。这次必须先用 write 写闭合页面，并用 edit 插到 `").append(MARKER).append("` 前补齐 requestAnimationFrame 循环、renderer.render(scene, camera) 和至少一个可见 Mesh；不要只输出文字说明或计划。\n")
+                } else {
+                    append("注意：上一轮没有把本阶段代码写进 ").append(spec.target).append("（文件没有变化）。这次必须立刻调用 write/edit 把代码写进文件，不要再只输出文字说明或只写计划。\n")
+                }
+            }
+            if (index == 0) {
+                append("硬性要求：本阶段结束时文件必须是完整可打开的：包含 `").append(MARKER).append("` 标记、renderer/scene/camera/灯光/至少一个可见 Mesh，以及 requestAnimationFrame + renderer.render 渲染循环；不能只有空场景，也不能等后续阶段再加 animate()。\n")
             }
             if (index == n - 1) {
                 append("如果文件末尾缺少 </script>、</body> 或 </html>，先补齐再用 browser 打开检查；不要只说「已完成」。\n")
@@ -313,6 +332,12 @@ internal object WebBuild {
             append("现在只做本阶段，完成后用一句话简短说明即可。")
         }
     }
+
+    /** 3.7.180：多阶段收尾若还没通过浏览器验证，再给一轮只做验证/最小修复的机会。 */
+    fun verifyPrompt(spec: Spec): String =
+        "【网页制作 · 最终验证】\n目标文件已写入：${spec.target}。现在不要新增功能，只做浏览器验证：调用 browser(action=\"open\", url=\"${spec.target}\")。\n" +
+            "如果返回 [页面脚本错误]/[脚本错误]/黑屏/空白/无法打开，按报错行 read(path=\"${spec.target}\", offset=报错行-15, limit=30) 看上下文，再用 edit(path=\"${spec.target}\", old=\"报错原文\", new=\"修正代码\") 只改报错附近，修完重新 open 一次。\n" +
+            "如果返回 [画布] / [矢量图] 或页面内容正常，且没有脚本错误，就用一两句话汇报完成；不要说我无法确认画面，不要反问要不要继续。"
 
     fun resolve(root: File, target: String): File = File(root, target)
 
