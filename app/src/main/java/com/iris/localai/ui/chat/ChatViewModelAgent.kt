@@ -466,7 +466,18 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 if (_stream.value != null) _stream.value = null
                 return
             }
-            _stream.value = StreamingText(reply.id, agentTextPrefix + text)
+            // 3.7.178：智能体运行中只把「思考」流式放进思考块；</think> 之后、真正发工具调用前的
+            // 过程性正文（看起来像思考的分析段落）不能当最终正文露出来，等 outcome 一次性落成。
+            if (disableThinking) {
+                if (_stream.value != null) _stream.value = null
+                return
+            }
+            val preview = agentThinkingStreamText(text)
+            if (preview != null) {
+                _stream.value = StreamingText(reply.id, agentTextPrefix + preview)
+            } else if (_stream.value != null) {
+                _stream.value = null
+            }
         }
         override fun onAlwaysAllowCall(tool: AgentTool, call: ToolCall) {
             // 总是允许 on an MCP tool trusts its whole server.
@@ -1386,3 +1397,23 @@ private fun webFileSummary(c: com.iris.localai.AppContainer): List<String> = run
         .filter { it.isFile && it.length() > 0 && it.extension.lowercase() in setOf("html", "htm", "js", "css") && !it.name.startsWith(".") }
         .take(8).map { it.relativeTo(c.agent.sandbox.root).path + "（${it.length()} 字节）" }.toList()
 }.getOrDefault(emptyList())
+
+
+/**
+ * 3.7.178：智能体/持续模式运行中的流式预览只保留思考部分。
+ * 输入可能是 `<think>…`、`推理…</think>正文`、无开标签的长推理，或 `</think>` 后的过程正文；
+ * 输出统一包成思考块，仅含思考文本，绝不把工具调用前的正文/计划文字当最终回复流式显示。
+ */
+internal fun agentThinkingStreamText(raw: String): String? {
+    if (raw.isBlank()) return null
+    val tagged = if (raw.contains("<think>", ignoreCase = true) || raw.contains("</think>", ignoreCase = true)) raw
+        else "<think>\n$raw"
+    val parts = ThinkParser.parse(tagged, expectThinking = true)
+    val thinking = parts.thinking.trim('\n')
+    if (thinking.isBlank() && !parts.thinkingOpen) return null
+    return buildString {
+        append("<think>\n")
+        append(thinking)
+        if (!parts.thinkingOpen) append("\n</think>\n\n")
+    }
+}
