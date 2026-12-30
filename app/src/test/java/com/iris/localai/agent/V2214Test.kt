@@ -51,7 +51,7 @@ class V2214Test {
     @Test fun tokenLimitUnlimited() {
         assertTrue(TokenLimit.isUnlimited(TokenLimit.UNLIMITED))
         assertEquals(TokenLimit.UNLIMITED, TokenLimit.sanitize(5_000_000))
-        assertEquals(16384, TokenLimit.sanitize(20_000))
+        assertEquals(20_000, TokenLimit.sanitize(20_000)) // 3.7.188: no 16384 hard cap
         assertEquals(64, TokenLimit.sanitize(1))
         assertEquals("无限", TokenLimit.label(TokenLimit.UNLIMITED))
         assertEquals("512 tok", TokenLimit.label(512, " tok"))

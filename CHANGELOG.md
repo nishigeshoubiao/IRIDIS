@@ -1,3 +1,32 @@
+## 3.7.189
+
+修复 MobiInfer 预填充内存不足时只空等重试、仍然报「NPU 上首次生成失败：可用内存不足（MoE 预填充安全下限 512 MiB + 本轮 34 MiB，当前仅 …）」的问题：
+
+- **真正释放内存后再重试**：服务进程不再在内存保护触发后只 `sleep(400ms)` / `sleep(1000ms)` 空等两次；而是把官方 `moe_prefill_allocation_error` 的结构化字段（`available_mib` / `reserve_mib` / `chunk_mib` / `required_slots`）通过 IPC 回传主进程，由主进程清理聊天图片位图缓存、相册缩略图缓存、销毁后台隐藏 WebView（本地预览和搜索页都释放，保留恢复地址）并 GC，再轮询 `MemAvailable` 最多 5 秒后静默重试当前请求，最多 3 次。
+- **生成前释放范围扩大**：低于 700 MiB 时 `WebViewBrowser.releaseMemoryForModel()` 不再只销毁本地预览 WebView，后台隐藏的搜索页 WebView 同样销毁；同时清理 `ChatImageLoader` / `InAppPhotos` 的可重建位图缓存。
+- **保留官方 512 MiB 安全下限**：不通过降低安全线或自动清理其他后台应用来硬闯，避免 CDSP 崩溃；多次释放重试仍不足时才显示中文短提示。
+
+## 3.7.188
+
+修复写半成品网页/HTML 时反复发送 `write` 被判定为重复/死循环后停机、并让用户回复「继续」的故障：
+
+- **统一 append 写在 content 前面**：所有续写提示、整页覆盖守卫报错、工具说明、网页直写与分批提示统一示例为 `write(path="index-2.html", append=true, content="剩余代码")`，避免 `content` 太长撞到单轮输出上限时把后面的 `append=true` 截掉，导致调用变成不带 append 的整页覆盖。
+- **截断写入自动按追加兜底**：当前网页目标已有半成品时，被输出上限截断的 `write` 若丢失 `append=true`，且截出的内容不是从 `<!DOCTYPE`/`<html` 整页重来，`AgentLoop` 自动补回 `append=true` 执行追加，不再被 `webOverwriteGuard` 拒绝。
+- **重复写/守卫失败不再直接停机**：当前网页目标上重复发送相同 `write` 或触发整页覆盖守卫时，先忽略重复调用并注入明确纠偏（当前文件行数、`append=true` 在 `content` 前的具体格式、从下一行续写），重置重复/失败计数后给模型重试机会；读取达到上限后的重复 `read` 也提示继续写文件，而不是停下让用户回复「继续」。
+- **默认直写网页任务登记目标文件**：未选「分批次开发」技能时的网页直写任务把当前目标传给 `webWriteTarget`，流式提前拦截豁免当前目标，写入守卫可按半成品正确提示续写。
+- **去掉单轮输出上限**：智能体默认自动档不再按 3/8 或 8192 截断，直接使用当前剩余上下文的安全输出额度（预留 1/4 给提示词/工具/系统余量），并在每次模型调用前按最新提示词重新计算 `turnMaxNew`；取消 `TokenLimit.sanitize` 的 16384 硬上限与 `MobiInfer.generate` 的 32768 客户端封顶；`AgentLoop.fit` 会省略早先 `write` 调用中已写入磁盘的大段文件内容，避免长文件续写几轮就把上下文撑满。
+
+## 3.7.187
+
+完整整合官方 **MobiInfer v0.5.14**（不是只换文本主库）：
+
+- **文本 / 视觉 Hexagon 运行库全量升级**：`libmobiinfer.so`、`libllama*.so`、`libmtmd.so`、`libomni.so`、`libggml*.so`、`libggml-cpu-v86.so`、`libggml-hexagon.so`、`libggml-vulkan.so`、`libggml-htp-v73/75/79/81/85.so`、`libkleidiai.so`、`libomp.so` 全部替换为官方 v0.5.14 APK 原文件；新增 `libmobi_cpu_probe.so`。获得 Qwen4 v36 草稿配套、QSA/TurboQuant KV、MoE 内存压力优先回收 `mmproj`、HTP/DMA-BUF 释放修复、SM8850 Q2_K/HQ2 融合算子恢复等全部 v0.5.14 原生机改动。
+- **Qwen4 五档草稿升级 v36 sl96k-IQ4**：`MobiBundle` 五档 H-Quant 的安装/下载总容量按官方 v0.5.14 `totalBytes` 更新（草稿 317,882,528 → 347,373,728 字节，+29,491,200）；`DRAFT_META` 更新官方 SHA-256 `2c257e…9793`；`draftFile()` 按新字节数校验，旧 317MB 草稿会被识别为过期，`MobiCore.load()` 自动调用 `downloadDraft()` 从 ModelScope 覆盖升级；新安装直接下载 v36 草稿。
+- **KV Cache 精度选择器**：`ModelOverrides.kvPrecision` / `EffectiveModelConfig.mobiKvPrecision` / `LoadConfig.mobiKvPrecision` 贯通到 `MobiEngine.load()`，加载前按官方 `ModelPrefsStore.syncKvCachePrecisionPrefFile` 格式同步 `cacheDir/kv_cache_type.pref`（auto 时删除文件）；模型配置页（仅 MobiInfer）新增「自动 / F16 / Q8_0 / TQ4_0」分段选择与六语说明，改动进入 `loadSignature()` 触发重新加载提示。
+- **ARM64 特性探测对齐**：新增官方 `CpuFeatures.kt` 与 `libmobi_cpu_probe.so`，`MobiNativeHolder` 改用官方原生探针 + 多核交集结果，并在加载前预载 i8mm+bf16 优化版 `ggml-cpu-v86`。
+- **生图引擎同步（非只换文本库）**：按 v0.5.14 `patches/sdcpp/series` 全部 20 个补丁重新准备 sdcpp 源码树（含新 102 物理核心统计、103 FlashAttention tile 掩码/HVX 指数修复、104 v81+ QK 范数 40-bit DMA 分阶段搬运、更新后的 101 HTP revision 门控）；更新 `image_policy.h`（改用 `common/ram_tier.h` 阈值）；用 v0.5.14 `libstable-diffusion.so` 与 `libggml-htp-img-v73/75/79/81/85.so` 重新编译保留 IRIDIS `nativeGenerateImg2Img` / `nativeSetenv` 补丁的 `libimagegen.so`。
+- `BackendCapabilities` 等界面标识更新为 **MobiInfer v0.5.14**；下载页目录容量/说明同步。
+
 ## 3.7.186
 
 - **修复 MobiInfer 识图 500 `failed to process image`**：浏览器截图等视觉输入首轮编码失败时，自动把图片重压为长边 320px 小图重试一次；仍失败则自动跳过图片、在回复前明确提示用户，并以纯文本继续（提示模型改用读取源码等文字工具），不再让整轮对话/任务中断。

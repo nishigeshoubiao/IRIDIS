@@ -21,6 +21,27 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.189：修复 NPU 预填充内存差几 MiB 时只空等重试、仍报「首次生成失败」。
+        Release("3.7.189", listOf(
+            b("修复 MobiInfer 预填充内存保护触发时只空等 400ms/1000ms 重试、仍报「NPU 上首次生成失败：可用内存不足」的问题：现在收到官方 moe_prefill_allocation_error 后，主进程先清理图片/相册位图缓存、销毁后台隐藏 WebView（本地预览和搜索页都释放，保留恢复地址）并 GC，再轮询系统 MemAvailable 最多 5 秒，达标后静默重试当前请求，最多 3 次。"),
+            b("生成前内存低于 700 MiB 时的内存释放也同步增强：不再只销毁本地预览 WebView，后台隐藏的搜索页 WebView 也会释放；并清理可重建的聊天图片/相册缩略图缓存。"),
+            b("保留官方 512 MiB MoE 预填充安全下限，不通过降低安全线或强杀其他后台应用来硬闯；只有多次释放重试仍不足时才显示中文短提示。"),
+        )),
+        // 3.7.188：修复网页写半成品后 write 丢 append 被判重复/死循环停机、让用户回「继续」。
+        Release("3.7.188", listOf(
+            b("修复写半成品 HTML 时模型反复发送 write 被判定为重复/死循环后停机、并要求用户回复「继续」：所有续写提示和整页覆盖报错统一要求 write(path=\"文件名\", append=true, content=\"…\")，把 append=true 写在 content 前面，避免 content 太长被输出上限截断时丢掉 append。"),
+            b("截断续写兜底：当前网页目标已有半成品时，被输出上限截断的 write 若丢掉 append=true、且内容不是从 <!DOCTYPE/<html 整页重来，自动按追加续写执行，不再被整页覆盖守卫拒绝。"),
+            b("重复/失败纠偏：当前网页目标上重复发送 write 或触发整页覆盖守卫时，不再直接停机，先忽略重复调用并注入带当前行数的正确 append 格式后重试；读取达到上限时也提示直接续写而不是停下让用户回「继续」。"),
+            b("直写网页任务把当前目标登记给写入守卫，并同步工具说明、网页直写提示、分批提示和读取进度提示。"),
+            b("去掉单轮输出上限：智能体默认自动档不再按 3/8 或 8192 截断，直接使用当前剩余上下文的安全输出额度（预留 1/4），并在每次模型调用前按最新提示词重新计算；同时取消手动额度 16384、MobiInfer 客户端 32768 的硬封顶，并在上下文裁剪时省略历史 write 调用里已写入磁盘的大段代码，长文件续写不再很快被撑满。"),
+        )),
+        // 3.7.187：完整整合官方 MobiInfer v0.5.14（文本/视觉/生图运行库 + 模型草稿 + KV 精度）。
+        Release("3.7.187", listOf(
+            f("完整整合官方 MobiInfer v0.5.14：替换全部 Hexagon NPU 文本/视觉运行库（libmobiinfer / llama / ggml / mtmd / omni / HTP v73–v85 skeleton 等），获得 Qwen4 中文提速、QSA/TurboQuant KV、内存压力下紧急回收 mmproj、HTP/DMA-BUF 释放修复和 SM8850 融合算子恢复。"),
+            f("Qwen4 五档 H-Quant（HQ2 / Mix23 / HQ3 / HQ4 / HQ5）草稿权重升级为 v36 sl96k-IQ4 96K 中文均衡 DFlashSpine（官方约 331 MB 增量）：已装旧草稿会按新字节数识别为过期，加载模型时自动从 ModelScope 覆盖更新；下载页容量同步更新。"),
+            f("新增 MobiInfer KV Cache 精度设置（自动 / F16 / Q8_0 / TQ4_0 实验）在模型配置页可选，写入官方 kv_cache_type.pref 并在下次重载生效；自动保持官方策略，TQ4_0 仅对 head_dim 为 128 倍数的模型启用，否则原生自动回退。"),
+            f("接入官方 v0.5.14 libmobi_cpu_probe 与 CpuFeatures：原生内核探针 + 多核特性交集，加载前预载 i8mm+bf16 优化版 ggml-cpu；同时同步官方 imagegen sdcpp 补丁（v81 QK 范数 40-bit DMA、FlashAttention tile 掩码/指数修复、ARM64 物理核心数统计），重新编译保留 IRIDIS 以图生图补丁的 libimagegen.so，并升级 libstable-diffusion.so 与图片 HTP skels 到 v0.5.14。"),
+        )),
         // 3.7.186：修复查看浏览器画面后识图报 500 failed to process image。
         Release("3.7.186", listOf(
             b("修复查看浏览器画面/识图时 MobiInfer 报「500 failed to process image」导致整轮任务中断：视觉编码首轮失败后自动把图片降到 320px 小图重试一次；仍失败则自动跳过图片并提示用户，改用读取 HTML 源码等文字方式继续完成任务。"),

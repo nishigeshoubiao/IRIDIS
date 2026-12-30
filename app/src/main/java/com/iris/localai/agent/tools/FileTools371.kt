@@ -168,7 +168,8 @@ internal fun webOverwriteGuard(path: String, args: JsonObject, env: ToolEnv): To
         return ToolResult(
             false,
             "Error: $rel 是本次任务刚创建、已有 $oldSize 字节内容的半成品（不是旧项目文件），继续写一次成稿文件必须追加续写，禁止整页重写。\n" +
-                "立即调用：write(path=\"$rel\", content=\"只写从文件末尾接下来要写的剩余代码（包含所有还没写的元素和 </svg></body></html> 闭合标签）\", append=true)。\n" +
+                "立即调用：write(path=\"$rel\", append=true, content=\"只写从文件末尾接下来要写的剩余代码（包含所有还没写的元素和 </svg></body></html> 闭合标签）\")。\n" +
+                "注意：append=true 必须写在 content 前面，否则 content 太长被输出截断时 append 会丢失。\n" +
                 "不要重新生成整页，也不要新建另一个文件；只有局部修错才用 edit(path=\"$rel\", old=\"原样复制的旧代码\", new=\"修正代码\")。",
             "请用 append=true 续写本次目标（不要新建）",
         )
@@ -220,7 +221,7 @@ internal fun webOverwriteGuard(path: String, args: JsonObject, env: ToolEnv): To
             "正确做法：\n" +
             "1) 只按浏览器红条给出的报错行修复：read(path=\"$rel\", offset=报错行-15, limit=30) 看上下文；\n" +
             "2) edit(path=\"$rel\", old=\"原样复制的旧代码\", new=\"修正后的代码\") 只改报错的那一段；\n" +
-            "3) 只是往文件末尾追加内容才用 write(path=\"$rel\", content=\"...\", append=true)。\n" +
+            "3) 只是往文件末尾追加内容才用 write(path=\"$rel\", append=true, content=\"...\")，且 append=true 放在 content 前面（不要写 content 再写 append）。\n" +
             "不要整页重写，也不要新建同名文件覆盖。",
         "拒绝整页覆盖已有网页文件",
     )
@@ -507,6 +508,7 @@ internal fun progressNote(rel: String, readTo: Int, total: Int, times: Int): Str
         append("需要后面的内容：read(path=\"").append(rel).append("\", offset=").append(readTo + 1).append(")；")
         append("只读了一部分就回答时，告诉用户只读了一部分。")
     }
+    append("如果当前是生成/修改文件任务且文件还没写完，不要停在这里只回答：继续 read 需要改动的片段，或直接用 edit/write(path=\"").append(rel).append("\", append=true, content=...) 把剩余内容写入文件；append=true 写在 content 前面。")
     append("这行提示不是文件内容。]")
 }
 
@@ -516,7 +518,7 @@ object WriteTool : AgentTool {
     override val name = "write"
     override val label = "写入文件"
     override val description = "新建或追加工作区文件，append 追加到末尾；已有 HTML/JS/CSS 禁止整页覆盖（覆盖前自动备份，可撤销）"
-    override val promptLine = "write(path, content, append?): 新建文件或追加（append=true）；已有 .html/.js/.css 禁止整页覆盖——修错必须用 edit(path, old, new) 只改报错行"
+    override val promptLine = "write(path, append?, content): 新建文件或追加；续写已有文件必须 append=true 且写在 content 前面（如 {\"path\":\"x.html\",\"append\":true,\"content\":\"剩余代码\"}）；已有 .html/.js/.css 禁止整页覆盖——修错必须用 edit(path, old, new) 只改报错行"
     override val risk = ToolRisk.WRITE
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {

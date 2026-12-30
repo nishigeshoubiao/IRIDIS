@@ -26,11 +26,13 @@ object AgentOutput {
     const val UNLIMITED = 1_000_000
 
     /**
-     * 3.7.183：智能体单轮输出额度不再硬封顶 8192，而是按「剩余上下文」动态分配：
-     * - 默认(2048)或未设置：剩余上下文的 3/8（32K 窗口约 12K，64K 窗口约 24K）；
+     * 3.7.188：智能体单轮输出额度不再有 8192 或 3/8 的人为档位，默认自动档直接使用
+     * 当前剩余上下文可安全输出的额度（预留 1/4 给提示词/工具结果/系统余量）：
+     * - 默认(2048)或未设置：直接使用上下文安全输出额度，等同于原来的「无限」档；
      * - 用户手动调大（>2048）：尊重用户设置，最多到上下文可安全输出的 3/4；
-     * - 用户选「无限」：使用上下文可安全输出的上限（预留 1/4 给提示词/工具/系统余量）。
+     * - 用户选「无限」：使用上下文可安全输出的上限（预留 1/4 给提示词/工具/系统余量）；
      * - 小于 BASE 的用户设置仍按原值保留（用户特意调小求快）。
+     * 智能体循环每次调用模型都会用最新提示词重新计算，不会因为开头的固定额度在后续轮次被卡住。
      * [usedTokens] 是当前已占用的上下文估算；剩余越少，能分配的输出也越少，避免挤爆窗口。
      */
     fun maxNew(userMax: Int, contextTokens: Int, usedTokens: Int = 0): Int {
@@ -41,12 +43,11 @@ object AgentOutput {
         val floor = minOf(BASE, remaining).coerceAtLeast(1)
         // 给提示词/工具说明留 25% 窗口余量；用户设置再大也不能把剩余窗口全部吃光。
         val safeOutput = (remaining.toLong() * 3 / 4).toInt().coerceIn(floor, remaining.coerceAtLeast(1))
-        val auto = (remaining.toLong() * 3 / 8).toInt().coerceIn(floor, safeOutput)
         return when {
             userMax >= UNLIMITED -> safeOutput
             userMax in 1 until BASE -> userMax
             userMax > DEFAULT_USER_MAX -> minOf(userMax, safeOutput).coerceAtLeast(floor)
-            else -> auto
+            else -> safeOutput
         }
     }
 
@@ -84,14 +85,15 @@ object AgentOutput {
         "Note: your reply hit the output length limit, so the content was cut off. " +
             (if (appended) "Appended" else "Saved") + " the first ${cut.lines} complete line(s) to $path; the last saved line is:\n" +
             cut.lastLine.take(200) + "\n" +
-            "Continue with write(path=\"$path\", content=<the remaining complete functions / structure blocks, starting right after that line>, append=true). " +
+            "Continue with write(path=\"$path\", append=true, content=<the remaining complete functions / structure blocks, starting right after that line>). " +
+            "Put append=true BEFORE content (append 写在 content 前面), so a length-truncated call still keeps append=true. " +
             "Write by complete function or structure block; split only where the code naturally breaks, and continue with append=true when truncated."
 
     /** Model-facing note when nothing usable arrived. */
     fun nothingNote(path: String?): String =
         "Error: your reply hit the output length limit before the content was complete, so nothing was written" +
             (path?.let { " to $it" } ?: "") + ". Write by complete function or structure block: the first part with write(path, content), " +
-            "each next part with append=true."
+            "each next part with write(path, append=true, content=...); put append=true BEFORE content so it is not lost when the reply is truncated."
 
     /**
      * 3.7.123：小模型有时把整篇文件写成一个带字面 `\n` 的单行字符串（JSON 双重转义）。

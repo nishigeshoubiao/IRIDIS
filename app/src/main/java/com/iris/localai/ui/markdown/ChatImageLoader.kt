@@ -30,6 +30,9 @@ object ChatImageLoader {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
 
+    /** 3.7.189：NPU 内存紧张时释放可重建的聊天图片位图缓存。 */
+    fun clearMemory() { runCatching { bitmaps.evictAll() } }
+
     private fun key(src: ImageSource, maxSide: Int) = "$maxSide|" + when (src) {
         is ImageSource.Data -> "data:" + src.base64.hashCode() + ":" + src.base64.length
         else -> src.toString()

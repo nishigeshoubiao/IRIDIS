@@ -179,7 +179,7 @@ object AgentPrompt {
             }
             if (tools.any { it.name == WriteTool.name || it.name == WriteFileTool.name }) {
                 append("- 任务文字里的「全新任务 / 不能查记忆 / 不能用已有的文件 / 不能剽窃其他文件夹」只是评分防作弊要求：禁止参考或复用与本任务无关的旧作品、旧记忆；**不禁止**你继续修改自己在本次任务中已经创建的文件。用户发「继续」或在同一任务里多轮推进时，必须在原文件上用 read/edit 补全，绝不能因为这句话拒绝修改已有文件，也不能另建第二个 HTML 或换新文件名。\n")
-                append("- 用户让你做网页/HTML 或代码文件时：必须用 write 把内容写进工作区 .html/.js/.css 文件（大文件分轮写，下一轮用 write(append=true) 接着写），禁止把整页代码贴在聊天正文里；没写完就继续写，禁止写到一半停下来问「要继续推进吗 / 要不要继续」，直到生成完整、可直接打开的 .html 文件并确认路径后再简短汇报。\n")
+                append("- 用户让你做网页/HTML 或代码文件时：必须用 write 把内容写进工作区 .html/.js/.css 文件（大文件分轮写，下一轮用 write(path=\"文件名\", append=true, content=\"剩余代码\") 接着写，append=true 必须写在 content 前面），禁止把整页代码贴在聊天正文里；没写完就继续写，禁止写到一半停下来问「要继续推进吗 / 要不要继续」，直到生成完整、可直接打开的 .html 文件并确认路径后再简短汇报。\n")
                 append("- 修已有 HTML/JS/CSS 的脚本报错时：只能用 browser 拿报错行号 → read(path, offset=报错行-15, limit=30) 读报错附近 → edit(path, old, new) 改原文件那几行；如果只是要在某行前补一段代码（例如补一个缺失的 const 定义），直接用 edit(path, line=行号, new=\"要插入的完整代码\") 插入，不需要 old；line 和 new 必须在同一次 edit 调用里，代码放进 new 字符串，不能只传 line 或把代码写在工具调用之后。edit 报「找不到 old」时先 read 原文并原样复制，再用 edit 重试；绝对禁止改用 write 重建、另存 xxx_fixed.html / xxx_new.html / xxx_complete.html 或整页重写。\n")
             }
             if (folded.isNotEmpty()) {
@@ -359,7 +359,7 @@ fun retryHint(error: String): String =
     /** 3.7.123：模型停在“还要继续补充…要继续推进吗？”时，自动催它做完，不再让用户点继续。 */
     fun continueTaskHint(): String =
         "<tool_response>\n继续，不要停下来征求同意，也不要只写下一步计划或询问「要不要继续」。直接继续完成用户的任务：" +
-            "如果目标是网页/HTML，立刻调用 write/edit 把未写完的部分写进工作区文件（大文件用 write(path=\"…\", content=\"…\", append=true) 分轮续写），" +
+            "如果目标是网页/HTML，立刻调用 write/edit 把未写完的部分写进工作区文件（大文件用 write(path=\"…\", append=true, content=\"…\") 分轮续写，append=true 必须写在 content 前面，否则输出被截断时会丢掉 append），" +
             "不要在聊天里贴整页代码；一直写到独立完整的 .html 文件生成并核对路径后，再用一两句话汇报完成结果。\n</tool_response>"
 
     const val ANSWER_NOW = "(Your last reply was empty. Answer the user now in Chinese with what the tool results above show: key facts, dates, sources. No tool call; keep thinking short.)"
@@ -490,6 +490,8 @@ class AgentLoop(
         val readCapFiles = HashSet<String>()
         var readBlockedRepeats = 0
         var readCapHits = 0
+        /** 3.7.188：一次成稿目标因 append 丢失而重复/被守卫拒绝时，有限次纠偏而不是直接停机。 */
+        var writeLoopRescues = 0
         // 3.7.52: browser 因为停在明确登录/扫码页面而暂停（不是失败），等用户扫码后下一轮继续。
         val loginBlocked = HashSet<String>()
         // raw text of each unreadable call attempt (kept in the UI and logged), and the card of attempt 1.
@@ -723,6 +725,24 @@ class AgentLoop(
                         val readTarget = if (p.call.name == "read" || p.call.name == "read_file")
                             Args.str(p.call.args, "path", "file", "file_path", "filename", "name", "target") else null
                         if (readTarget != null && fileKey(readTarget) in readCapFiles) {
+                            // 3.7.188：一次成稿/直写目标还没闭合时，读到上限的重复 read 不要诱导模型停下汇报并让用户回「继续」，
+                            // 先明确纠偏：忽略重复读取，立刻用 append=true 写剩余代码。
+                            if (isActiveWebTarget(readTarget, env) && webTargetIncomplete(readTarget, env) && writeLoopRescues < 2) {
+                                writeLoopRescues++
+                                val rf = runCatching { env.sandbox.resolve(readTarget) }.getOrNull()
+                                val lines = rf?.takeIf { it.isFile }?.let { fileLineCount(it) } ?: 0
+                                android.util.Log.w(AGENT_TAG, "read-capped web target rescue #$writeLoopRescues file=$readTarget lines=$lines")
+                                msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, p.call))
+                                msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(p.call.name, ToolResult(
+                                    false,
+                                    "Error: $readTarget 本轮读取已达上限，已忽略这次重复读取。文件还没写完，不要停在这里汇报或让用户回复继续。\n" +
+                                        appendFormatNote(readTarget, lines) + "\n" +
+                                        "现在立刻调用 write（append=true 写在 content 前面），只写文件末尾之后的新内容。",
+                                    "读取已达上限，请直接 append 续写",
+                                )))
+                                readBlockedRepeats = 0; lastSig = ""; repeats = 0; recentSigs.clear()
+                                continue
+                            }
                             // 3.7.152：读取已达上限后的重复 read 不算死循环；静默忽略并催促模型停止调用工具、直接汇报。
                             readBlockedRepeats++
                             android.util.Log.w(AGENT_TAG, "read-capped repeat ignored file=$readTarget repeats=$readBlockedRepeats")
@@ -733,6 +753,26 @@ class AgentLoop(
                                 injectNote(msgs, "已连续忽略重复读取。现在禁止调用任何工具，直接用中文 1–3 句话汇报本批实际完成了什么、哪些还没做，不要编造。")
                                 return finishAfterPrompt(msgs, fixed, AgentStop.STUCK)
                             }
+                            continue
+                        }
+                        // 3.7.188：一次成稿目标写半成品时，模型常因 content 太长把 append=true 挤掉后重复同一 write。
+                        // 不再直接停机让用户手动回「继续」，而是忽略这次重复调用并明确给出 append 在前的正确格式。
+                        val repeatWritePath = if (p.call.name in AgentOutput.WRITE_TOOLS)
+                            Args.str(p.call.args, "path", "file", "file_path", "filename", "name", "target") else null
+                        if (repeatWritePath != null && isActiveWebTarget(repeatWritePath, env) && writeLoopRescues < 2) {
+                            writeLoopRescues++
+                            val rf = runCatching { env.sandbox.resolve(repeatWritePath) }.getOrNull()
+                            val lines = rf?.takeIf { it.isFile }?.let { fileLineCount(it) } ?: 0
+                            android.util.Log.w(AGENT_TAG, "write repeat rescue #$writeLoopRescues target=$repeatWritePath lines=$lines repeats=$repeats")
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, p.call))
+                            msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(p.call.name, ToolResult(
+                                false,
+                                "Error: 检测到你重复发送了相同的 ${p.call.name} 调用，已忽略这一次重复调用，没有写入任何内容。\n" +
+                                    appendFormatNote(repeatWritePath, lines) + "\n" +
+                                    "不要再重复同一个调用；现在只输出下一个带 append=true 的写入调用（append=true 放在 content 前面），只写文件末尾之后的新内容。",
+                                "已忽略重复的写入调用，请 append=true 放 content 前面",
+                            )))
+                            lastSig = ""; repeats = 0; recentSigs.clear()
                             continue
                         }
                         android.util.Log.w(AGENT_TAG, "loop detected: tool=${p.call.name} repeats=$repeats recentSame=$recentSame cycling=$cycling calls=$calls")
@@ -867,8 +907,18 @@ class AgentLoop(
                         val content = Args.str(call.args, "content", "text", "data")?.let { AgentOutput.repairEscapedText(it) }
                         cut = content?.let { AgentOutput.cutWrite(it) }
                         if (cut == null) cutNothing = true
-                        else call = call.copy(args = kotlinx.serialization.json.JsonObject(call.args.filterKeys { it != "text" && it != "data" } +
-                            ("content" to kotlinx.serialization.json.JsonPrimitive(cut.kept))))
+                        else {
+                            val cutPath = Args.str(call.args, "path", "file", "file_path", "filename", "name", "target")
+                            // 3.7.188：续写已有半成品时，append=true 若排在超长 content 后面会被输出上限截掉；
+                            // 只有明确属于本次一次成稿目标且内容不是从 <!DOCTYPE/<html 整页重来时，安全地按 append 处理。
+                            if (Args.bool(call.args, "append") == null && "append" !in call.args &&
+                                shouldSalvageCutAsAppend(cutPath, cut.kept, env)) {
+                                call = call.copy(args = kotlinx.serialization.json.JsonObject(call.args + ("append" to kotlinx.serialization.json.JsonPrimitive(true))))
+                                android.util.Log.w(AGENT_TAG, "cut write to active one-shot target: restored append=true for $cutPath")
+                            }
+                            call = call.copy(args = kotlinx.serialization.json.JsonObject(call.args.filterKeys { it != "text" && it != "data" } +
+                                ("content" to kotlinx.serialization.json.JsonPrimitive(cut.kept))))
+                        }
                         android.util.Log.w(AGENT_TAG, "${call.name} cut by the length limit: kept ${cut?.lines ?: 0} line(s)")
                     }
                     codePreview(call)?.let { step = step.copy(detail = it) }
@@ -961,6 +1011,21 @@ class AgentLoop(
                     if (!result.ok && tool != null && !readCapError) {
                         val missingWritePath = (call.name == "write" || call.name == "write_file") &&
                             result.summary == "缺少参数 path"
+                        // 3.7.188：一次成稿目标上因 append 被截断/漏写而触发整页覆盖守卫时，先给一次带
+                        // append 在前格式的纠偏，不急着累计相同失败把 write 停用或 STUCK 停机。
+                        val writeGuardPath = if (call.name in AgentOutput.WRITE_TOOLS)
+                            Args.str(call.args, "path", "file", "file_path", "filename", "name", "target") else null
+                        val writeAppendGuardError = writeGuardPath != null && isActiveWebTarget(writeGuardPath, env) &&
+                            (result.output.contains("append=true") || result.summary.contains("续写本次目标") || result.summary.contains("拒绝整页覆盖"))
+                        if (writeAppendGuardError && writeLoopRescues < 2) {
+                            writeLoopRescues++
+                            val gf = runCatching { env.sandbox.resolve(writeGuardPath!!) }.getOrNull()
+                            val glines = gf?.takeIf { it.isFile }?.let { fileLineCount(it) } ?: 0
+                            android.util.Log.w(AGENT_TAG, "write append guard rescue #$writeLoopRescues target=$writeGuardPath lines=$glines")
+                            failSig = ""; failRepeats = 0
+                            lastSig = ""; repeats = 0; recentSigs.clear()
+                            result = result.copy(output = result.output + "\n\n【系统提示】" + appendFormatNote(writeGuardPath, glines))
+                        } else {
                         val n = (failedToolCount[call.name] ?: 0) + 1
                         failedToolCount[call.name] = n
                         val fSig = call.name + "|" + result.summary.take(80)
@@ -1002,6 +1067,7 @@ class AgentLoop(
                                 "\n（提示：下一次 write 必须把目标文件名写进 path 参数，例如 path=\"index.html\"，不要省略 path 或只发 content。）"
                             else
                                 "\n（提示：这次 write 失败只是参数/写法问题，不是 App 没有写入能力，也不代表文件不存在。要修改已有 HTML/JS/CSS 请改用 edit(path=原文件名, old=…, new=…) 或 edit(path=原文件名, line=行号, new=要插入的代码)；不要把临时失败说成 write 不可用，更不要要求用户手动创建或修改文件。）")
+                        }
                         }
                     }
                     // 3.7.52: 明确的登录/扫码页面——本次运行不再让模型碰浏览器，迫使它停下请用户扫码。
@@ -1198,6 +1264,17 @@ class AgentLoop(
             val m = msgs[i]
             if (isToolOut(m)) msgs[i] = m.copy(content = AgentPrompt.ELIDED, images = emptyList())
         }
+        // 3.5（3.7.188）：早先轮次里 write 工具调用携带的整段文件内容已经写入磁盘，继续留在上下文里
+        // 会快速吃光窗口、让后续续写还没写几轮就再次撞到输出上限。只保留路径、append 和一句省略说明，
+        // 最近一次写入调用保持原样，避免模型忘记自己刚写到哪。
+        val lastAssistant = msgs.indexOfLast { it.role == PromptMessage.ASSISTANT }
+        for (i in start until lastAssistant.coerceAtLeast(start)) {
+            if (total() <= contextBudget) return fixed
+            val m = msgs[i]
+            if (m.role != PromptMessage.ASSISTANT) continue
+            val compact = shortenHistoryWrite(m.content) ?: continue
+            msgs[i] = m.copy(content = compact)
+        }
         // 4. drop whole rounds, oldest first
         while (total() > contextBudget && fixed - start > 1) {
             msgs.removeAt(start); fixed--
@@ -1208,6 +1285,22 @@ class AgentLoop(
     }
 
     private fun isRequest(m: PromptMessage) = m.role == PromptMessage.USER && !m.content.startsWith("<tool_response>")
+
+    /** 3.7.188：早先的 write/write_file 调用只保留 path、append 与省略说明，避免历史代码内容反复占用上下文。 */
+    private fun shortenHistoryWrite(text: String): String? {
+        if (text.length <= 2400) return null
+        val lower = text.lowercase()
+        val isWrite = lower.contains("\"write\"") || lower.contains("\"write_file\"") ||
+            lower.contains("tool=write") || lower.contains("<write") || lower.contains("write(")
+        if (!isWrite || !lower.contains("\"content\"") && !lower.contains("content=")) return null
+        val path = Regex("\"(?:path|file|file_path|filename|name)\"\\s*:\\s*\"([^\"]+)\"")
+            .find(text)?.groupValues?.getOrNull(1)
+            ?: Regex("path\\s*=\\s*\"([^\"]+)\"").find(text)?.groupValues?.getOrNull(1)
+            ?: "文件"
+        val append = Regex("\"append\"\\s*:\\s*true|append\\s*=\\s*true", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val safePath = path.replace("\\", "\\\\").replace("\"", "\\\"")
+        return "```tool\n{\"tool\":\"write\",\"args\":{\"path\":\"$safePath\",\"append\":$append,\"content\":\"…(本轮写入的长内容已保存到文件，历史中省略以节省上下文；文件当前内容以磁盘为准)…\"}}\n```"
+    }
 
     companion object {
         const val FORMAT_ERROR = "格式错误"
@@ -1282,6 +1375,48 @@ object AgentCarry {
 /** 3.7.105: 写/改代码的工具卡片展开后直接显示写入的代码（而不是只显示 OK: created ...），最多保留 6000 字预览。 */
 /** 3.7.109：流式写文件时只展示一张临时 RUNNING 卡；正式步骤解析出来后会被替换。 */
 /** 3.7.133：最近调用签名尾部是否出现周期 2–4 的重复循环（例如 A,B,A,B,A,B 或 A,B,C,A,B,C,A,B,C）。 */
+/** 3.7.188：判断 path 是否指向本次一次成稿正在写的目标文件。 */
+private fun isActiveWebTarget(path: String?, env: ToolEnv): Boolean {
+    val target = env.webWriteTarget?.takeIf { it.isNotBlank() } ?: return false
+    val p = path?.takeIf { it.isNotBlank() } ?: return false
+    fun norm(s: String) = s.trim().trim('"', '\'', '`').replace('\\', '/').removePrefix("./").trimStart('/')
+    if (norm(p) == norm(target)) return true
+    val a = runCatching { env.sandbox.resolve(p).canonicalFile }.getOrNull() ?: return false
+    val b = runCatching { env.sandbox.resolve(target).canonicalFile }.getOrNull() ?: return false
+    return a == b
+}
+
+private fun fileLineCount(f: java.io.File): Int =
+    runCatching { f.useLines { it.count() } }.getOrDefault(0)
+
+private fun webTargetIncomplete(path: String, env: ToolEnv): Boolean {
+    val f = runCatching { env.sandbox.resolve(path) }.getOrNull() ?: return false
+    if (!f.isFile || f.length() == 0L) return false
+    val text = runCatching { f.readText() }.getOrNull() ?: return false
+    return !text.contains("</html", ignoreCase = true) ||
+        (Regex("(?is)<svg[\\s>]").containsMatchIn(text) && !text.contains("</svg>", ignoreCase = true))
+}
+
+/**
+ * 3.7.188：截断的 write 丢掉 append=true 时，若目标是已有半成品、且截出的开头不是从头整页重写，
+ * 则把它当作追加，避免被 webOverwriteGuard 拒绝后反复重试直到判重复/卡死。
+ */
+private fun shouldSalvageCutAsAppend(path: String?, kept: String, env: ToolEnv): Boolean {
+    if (!isActiveWebTarget(path, env) || kept.isBlank()) return false
+    val f = runCatching { env.sandbox.resolve(path!!) }.getOrNull() ?: return false
+    if (!f.isFile || f.length() == 0L) return false
+    val head = kept.trimStart()
+    if (head.startsWith("<!DOCTYPE", true) || head.startsWith("<html", true)) return false
+    val first = runCatching { f.bufferedReader().use { it.readLine() } }.getOrNull()?.trim().orEmpty()
+    if (first.length >= 12 && head.startsWith(first)) return false
+    return true
+}
+
+private fun appendFormatNote(path: String, lines: Int): String =
+    "续写已有文件 $path 时必须把 append=true 写在 content 前面（当前文件约 $lines 行）：\n" +
+        "{\"path\":\"$path\",\"append\":true,\"content\":\"从第 ${lines + 1} 行开始的剩余代码\"}\n" +
+        "如果 append=true 写在 content 后面，content 太长被输出限制截断时 append 会丢失，调用会被当成整页覆盖而失败。"
+
 private fun hasRepeatingCycle(sigs: List<String>): Boolean {
     for (p in 2..4) {
         if (sigs.size < p * 3) continue

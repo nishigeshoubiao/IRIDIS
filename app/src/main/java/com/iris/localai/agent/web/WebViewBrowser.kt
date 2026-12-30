@@ -684,25 +684,24 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     }.getOrDefault(-1L)
 
     /**
-     * 3.7.185：MobiInfer 官方 MoE 预填充硬下限是 512 MiB + 本轮 chunk（约 34 MiB），
-     * 内置浏览器打开本地预览后系统 MemAvailable 常只剩 480–520 MiB，下一轮生成就被官方内存保护拒绝。
-     * 每次模型推理前检查系统可用内存：低于 700 MiB 且本地预览 WebView 处于后台隐藏状态时销毁它，
+     * 3.7.185/3.7.189：MobiInfer 官方 MoE 预填充硬下限是 512 MiB + 本轮 chunk（约 34 MiB），
+     * 内置浏览器（本地预览/搜索页）在后台隐藏后系统 MemAvailable 常只剩 480–540 MiB，下一轮生成就被官方内存保护拒绝。
+     * 每次模型推理前检查系统可用内存：低于 thresholdMiB 时清理图片缓存、销毁后台隐藏的 WebView 并 GC，
      * 真正释放 Chromium 渲染进程内存；下次浏览器操作会自动重建并恢复地址（Cookie/登录态保留）。
      * 用户正停留在浏览器页面（parent != null）时不销毁，避免打断观看或登录。
+     * [waitMs] 是销毁后等待内核把内存还给 MemAvailable 的最长时间（重试路径传 0 表示立即返回，由调用方轮询）。
      */
-    fun releaseMemoryForModel(thresholdMiB: Long = 700L, targetMiB: Long = 580L) {
+    fun releaseMemoryForModel(thresholdMiB: Long = 700L, targetMiB: Long = 580L, waitMs: Long = 3000L) {
         val before = memAvailableMiB()
         if (before < 0 || before >= thresholdMiB) return
+        // 3.7.189：先清可重建的图片缓存并 GC；后台 WebView 无论本地预览还是搜索页都销毁（只保留恢复地址）。
+        runCatching { com.iris.localai.util.MemoryRelief.clearAppCaches() }
         val done = CountDownLatch(1)
         main.post {
             try {
                 val w = view
                 val u = status.value.url
-                val localPreview = u.startsWith("http://127.0.0.1:42349/", true) ||
-                    u.startsWith("http://localhost:42349/", true) ||
-                    u.startsWith("https://iridis.local/", true) ||
-                    u.startsWith("file:", true)
-                if (w != null && w.parent == null && localPreview) {
+                if (w != null && w.parent == null) {
                     restoreUrl = u
                     runCatching { w.stopLoading() }
                     runCatching { w.onPause() }
@@ -710,22 +709,23 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
                     runCatching { w.destroy() }
                     view = null
                     _status.value = Status()
-                    android.util.Log.i("IrisWebView", "released hidden local preview to free memory (url=$u)")
+                    android.util.Log.i("IrisWebView", "released hidden browser to free memory (url=$u)")
                 }
             } finally {
                 done.countDown()
             }
         }
         runCatching { done.await(1500, TimeUnit.MILLISECONDS) }
+        runCatching { com.iris.localai.util.MemoryRelief.clearAppCaches() }
         // 销毁 WebView 后渲染进程退出需要一点时间；等到可用内存至少回到 targetMiB（文字 580 = 512 下限 + 34 chunk；
-        // 3.7.186 识图轮提高到 700，给视觉编码/图片 embedding 留更多余量）或最多 3 秒再开始预填充。
-        val deadline = System.currentTimeMillis() + 3000L
-        while (System.currentTimeMillis() < deadline) {
+        // 3.7.186 识图轮提高到 700，给视觉编码/图片 embedding 留更多余量）或最多 waitMs 再开始预填充。
+        val deadline = System.currentTimeMillis() + waitMs.coerceAtLeast(0L)
+        while (waitMs > 0L && System.currentTimeMillis() < deadline) {
             val now = memAvailableMiB()
             if (now < 0 || now >= targetMiB) break
             try { Thread.sleep(120L) } catch (ie: InterruptedException) { Thread.currentThread().interrupt(); break }
         }
-        android.util.Log.i("IrisWebView", "memory guard before=${before}MiB after=${memAvailableMiB()}MiB")
+        android.util.Log.i("IrisWebView", "memory guard before=${before}MiB after=${memAvailableMiB()}MiB target=${targetMiB}MiB")
     }
 
     /** 3.7.46: 关闭浏览器——停止加载并清空当前页面（下次 open 重新加载，Cookie/登录态保留）。 */

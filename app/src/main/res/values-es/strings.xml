@@ -3037,4 +3037,7 @@
     <string name="v3755_genui_source">Código</string>
     <string name="v3755_genui_copy">Copiar</string>
     <string name="v3755_genui_copied">Copiado</string>
+    <string name="v37187_kv_title">Precisión de caché KV (MobiInfer)</string>
+    <string name="v37187_kv_auto">Auto</string>
+    <string name="v37187_kv_sub">Auto usa F16 en chats cortos y Q8_0 en contextos largos; Q8_0 reduce a la mitad la memoria KV; TQ4_0 (experimental) ahorra ~75% en modelos con head_dim múltiplo de 128. Recarga el modelo para aplicar.</string>
 </resources>

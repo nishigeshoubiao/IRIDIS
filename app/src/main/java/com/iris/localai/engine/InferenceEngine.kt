@@ -23,6 +23,8 @@ data class LoadConfig(
     val backend: Backend = Backend.CPU,
     /** KV cache type: 0 = F16, 1 = Q8_0, 2 = Q4_0 (llama.cpp; quantised needs Flash Attention). */
     val kvCacheType: Int = 0,
+    /** MobiInfer v0.5.14 KV Cache 精度：auto / f16 / q8_0 / tq4_0（写入 cacheDir/kv_cache_type.pref）。 */
+    val mobiKvPrecision: String = "auto",
     /** Prefill batch (llama.cpp). */
     val batchSize: Int = 512,
     val useMmap: Boolean = true,

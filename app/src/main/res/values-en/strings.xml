@@ -3064,4 +3064,7 @@
     <string name="b37134_continuous_off">Continuous mode off</string>
     <string name="b37136_planning">Analyzing task into batches…</string>
     <string name="b37136_batch">Batch %1$s/%2$s · %3$s</string>
+    <string name="v37187_kv_title">KV cache precision (MobiInfer)</string>
+    <string name="v37187_kv_auto">Auto</string>
+    <string name="v37187_kv_sub">Auto uses F16 for short chats and Q8_0 for long contexts; Q8_0 halves KV memory; TQ4_0 (experimental) saves about 75% on models whose head_dim is a multiple of 128. Reload the model to apply.</string>
 </resources>

@@ -439,6 +439,29 @@ fun ModelConfigSheet(model: LocalModel, onDismiss: () -> Unit) {
                             subtitle = if (eff.flashAttention) I18n.s(R.string.models_f3d41d) else I18n.s(R.string.settings_1cf9cd),
                         )
                     }
+                    // 3.7.187（MobiInfer v0.5.14）：KV Cache 量化精度（自动 / F16 / Q8_0 / TQ4_0 实验），切到下一轮重载生效。
+                    if (model.format == ModelFormat.MOBI) {
+                        Divider()
+                        SegmentedRow(
+                            I18n.s(R.string.v37187_kv_title) + if (o.kvPrecision == null) I18n.s(R.string.models_c63342) else "",
+                            listOf(
+                                I18n.s(R.string.v37187_kv_auto),
+                                "F16",
+                                "Q8_0",
+                                "TQ4_0",
+                            ),
+                            com.iris.localai.engine.mobi.MobiKvPrecision.segmentIndex(eff.mobiKvPrecision),
+                            { i ->
+                                set {
+                                    it.copy(
+                                        kvPrecision = com.iris.localai.engine.mobi.MobiKvPrecision.fromSegment(i)
+                                            .takeIf { m -> m != com.iris.localai.engine.mobi.MobiKvPrecision.AUTO },
+                                    )
+                                }
+                            },
+                            subtitle = I18n.s(R.string.v37187_kv_sub),
+                        )
+                    }
                     Divider()
                     if (features.mmap) {
                         OvSwitch(I18n.s(R.string.settings_475473), eff.useMmap, o.useMmap == null, subtitle = I18n.s(R.string.models_f1f0d5),

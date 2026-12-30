@@ -120,6 +120,8 @@ internal object InAppPhotos {
             override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
         }
     }
+    /** 3.7.189：NPU 内存紧张时释放相册缩略图缓存，需要时按需重载。 */
+    fun clearMemory() { runCatching { thumbs.evictAll() } }
     fun thumbKey(id: Long, px: Int) = "$id@$px"
     suspend fun thumb(context: Context, id: Long, px: Int): Bitmap? {
         val key = thumbKey(id, px)

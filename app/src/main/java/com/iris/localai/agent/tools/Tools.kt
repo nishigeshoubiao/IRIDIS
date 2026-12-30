@@ -276,7 +276,7 @@ object WriteFileTool : AgentTool {
     override val name = "write_file"
     override val label = "写入文件"
     override val description = "新建或追加写入文件；已有 HTML/JS/CSS 禁止整页覆盖（覆盖前自动备份，可撤销）"
-    override val promptLine = "write_file(path, content, append?)"
+    override val promptLine = "write_file(path, append?, content): 新建文件或追加；续写已有文件必须 append=true 且写在 content 前面（例如 {\"path\":\"x.html\",\"append\":true,\"content\":\"...\"}）"
     override val risk = ToolRisk.WRITE
 
     override fun run(args: JsonObject, env: ToolEnv): ToolResult {

@@ -3067,4 +3067,7 @@
     <string name="b37134_continuous_off">已关闭持续模式</string>
     <string name="b37136_planning">分析任务并拆分批次…</string>
     <string name="b37136_batch">第 %1$s/%2$s 批 · %3$s</string>
+    <string name="v37187_kv_title">KV Cache 精度（MobiInfer）</string>
+    <string name="v37187_kv_auto">自动</string>
+    <string name="v37187_kv_sub">自动：短对话 F16、长上下文自动 Q8_0；Q8_0 省一半 KV 内存；TQ4_0（实验）约省 75%，仅适用于 head_dim 为 128 倍数的模型；切换后需重新加载模型生效</string>
 </resources>

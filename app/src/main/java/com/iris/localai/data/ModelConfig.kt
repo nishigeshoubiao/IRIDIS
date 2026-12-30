@@ -40,6 +40,8 @@ data class ModelOverrides(
     val batchSize: Int? = null,
     /** 0 = F16, 1 = Q8_0, 2 = Q4_0. */
     val kvCacheType: Int? = null,
+    /** 3.7.187（MobiInfer v0.5.14）："f16" / "q8_0" / "tq4_0"；null = 自动（官方默认策略）。 */
+    val kvPrecision: String? = null,
     val flashAttention: Boolean? = null,
     val useMmap: Boolean? = null,
     val warmup: Boolean? = null,
@@ -80,12 +82,16 @@ data class ModelOverrides(
         threads = threads?.coerceIn(0, 16),
         batchSize = batchSize?.coerceIn(0, 2048),
         kvCacheType = kvCacheType?.coerceIn(0, 2),
+        kvPrecision = kvPrecision?.let {
+            val n = com.iris.localai.engine.mobi.MobiKvPrecision.normalize(it)
+            if (n == com.iris.localai.engine.mobi.MobiKvPrecision.AUTO) null else n
+        },
         engine = GenieX.parseEngine(engine),
         expertUsed = expertUsed?.coerceIn(0, MoeLoad.MAX_EXPERTS_UI),
     )
 
     /** Keys whose change only takes effect after reloading the model. */
-    fun loadSignature(): List<Any?> = listOf(backend, contextLength, batchSize, kvCacheType, flashAttention, useMmap, threads, mmproj, mtp, moeCpu, expertUsed, les)
+    fun loadSignature(): List<Any?> = listOf(backend, contextLength, batchSize, kvCacheType, kvPrecision, flashAttention, useMmap, threads, mmproj, mtp, moeCpu, expertUsed, les)
 }
 
 /**
@@ -116,6 +122,8 @@ data class EffectiveModelConfig(
     val threads: Int,
     val batchSize: Int,
     val kvCacheType: Int,
+    /** MobiInfer v0.5.14 KV Cache 精度：auto / f16 / q8_0 / tq4_0。 */
+    val mobiKvPrecision: String = "auto",
     val flashAttention: Boolean,
     val useMmap: Boolean,
     val warmup: Boolean,
@@ -162,6 +170,7 @@ data class EffectiveModelConfig(
                 threads = m.threads ?: s.threads,
                 batchSize = m.batchSize ?: s.batchSize,
                 kvCacheType = m.kvCacheType ?: s.kvCacheType.coerceAtLeast(0),
+                mobiKvPrecision = com.iris.localai.engine.mobi.MobiKvPrecision.normalize(m.kvPrecision),
                 flashAttention = m.flashAttention ?: s.flashAttention,
                 useMmap = m.useMmap ?: s.useMmap,
                 warmup = m.warmup ?: s.warmup,
@@ -272,7 +281,8 @@ object TokenLimit {
     const val LABEL = "无限"
 
     fun isUnlimited(n: Int): Boolean = n >= UNLIMITED
-    fun sanitize(n: Int): Int = if (isUnlimited(n)) UNLIMITED else n.coerceIn(64, 16384)
+    /** 3.7.188：去掉 16384 的手动值硬上限；超过 [UNLIMITED] 哨兵值的一律按「无限」处理。 */
+    fun sanitize(n: Int): Int = if (isUnlimited(n)) UNLIMITED else n.coerceAtLeast(64)
     fun label(n: Int, unit: String = ""): String = if (isUnlimited(n)) LABEL else "$n$unit"
 
     /** Slider position: 「无限」 sits one [step] past [max]. */

@@ -28,7 +28,7 @@ internal object WebBuild {
                 "Three.js/3D 页面必须包含：import * as THREE from 'three';（不要 CDN）、renderer（WebGLRenderer + setSize + 挂到 body）、scene、camera（position + lookAt 对准场景）、基础灯光、至少一个可见 Mesh（地面/盒子等，不能是空场景）、const updaters = []; 以及完整的 requestAnimationFrame 渲染循环（循环里调用 renderer.render(scene, camera)）和 resize 处理；在渲染循环定义前单独留一行标记 `$MARKER`，后续阶段只往这里插代码。" +
                 "普通网页/2D 页面则替换为可见主体内容、样式和主循环/交互绑定，同样要求本阶段结束即可打开看到内容。" +
                 "本阶段结束时页面打开就必须有画面、不是黑屏/空白，不能把 animate() 或 renderer.render() 留到后面阶段。" +
-                "写入时按完整函数、完整结构块组织，不要按行数把代码硬切成碎片；一次写不下就继续用 write/edit 续写或插到标记前补齐，直到最小页面完整可运行。若输出被截断，App 会自动保存已完整的行并提示用 write(append=true) 续写；按提示补齐剩余内容，且 import、<script>、</script></body></html> 只保留一份。",
+                "写入时按完整函数、完整结构块组织，不要按行数把代码硬切成碎片；一次写不下就继续用 write/edit 续写或插到标记前补齐，直到最小页面完整可运行。若输出被截断，App 会自动保存已完整的行并提示用 write(path=…, append=true, content=…) 续写（append=true 写在 content 前面）；按提示补齐剩余内容，且 import、<script>、</script></body></html> 只保留一份。",
         ),
         Stage(
             "主体场景与细节",
@@ -192,7 +192,7 @@ internal object WebBuild {
     fun directNote(spec: Spec): String = buildString {
         append("\n\n<web_direct>\n这是一个网页/HTML 制作任务，目标文件是工作区里的 ${spec.target}。")
         append("本轮没有启用「分批次开发」技能：不要自动拆批，不要调用 plan 工具创建阶段计划，也不要只写骨架后等用户确认——直接开始写完整页面。")
-        append("所有代码只写进 ${spec.target}，路径原样使用，禁止另建文件或在聊天正文贴整页代码；按完整函数/完整结构块组织，一次写不下就继续 edit/续写，输出截断时按工具提示用 write(path=\"${spec.target}\", content=\"剩余内容\", append=true) 补齐到 </html>。")
+        append("所有代码只写进 ${spec.target}，路径原样使用，禁止另建文件或在聊天正文贴整页代码；按完整函数/完整结构块组织，一次写不下就继续 edit/续写，输出截断时按工具提示用 write(path=\"${spec.target}\", append=true, content=\"剩余内容\") 补齐到 </html>（append=true 必须写在 content 前面）。")
         if (isSimpleSvg(spec.task)) {
             append("这是 SVG/2D 页面：一次性写出完整 <svg> 构图和动画，不要引入 Three.js。")
         } else {
@@ -265,7 +265,7 @@ internal object WebBuild {
         append("1) 第一次就调用 write(path=\"").append(spec.target).append("\", content=\"...\") 写出完整 HTML：从 <!DOCTYPE html> 到 </html>，包含 <head>、<style>、完整 <svg> 和动画脚本/CSS；纯 SVG 任务不要引入 Three.js，也不要写 <script type=\"module\"> 的 Three.js 骨架（用户明确要求 Three.js 才用）。\n")
         append("2) 先统一规划整幅画面坐标再写：viewBox 例如 0 0 800 500 或 0 0 1440 810；背景（天空渐变、太阳/云、远山、草地、道路/路面装饰）完整；自行车（两个轮子、车架、车把、车座、牙盘/脚踏、链条）完整；鹈鹕（身体、长颈、头、眼睛、长喙和喉囊、翅膀、尾巴、两条腿和脚）完整。\n")
         append("3) 构图必须正确：鹈鹕身体坐在车座上（不能悬空在自行车上方）；两条腿从身体下方伸到脚踏并接触踏板；车轮落在道路上，车把在车头。动画用 CSS @keyframes 或 JS requestAnimationFrame：车轮旋转、脚踏/腿部蹬踏、身体轻微起伏、背景/云移动。\n")
-        append("4) 如果单次输出被截断（工具提示 content 已保存到某行，或要求 continue with append=true），立刻调用 write(path=\"").append(spec.target).append("\", content=\"剩余内容\", append=true) 从断点续写，直到文件末尾出现 </html>；不要重新写整页，不要新建另一个 .html，禁止用不带 append 的 write 覆盖已有文件。\n")
+        append("4) 如果单次输出被截断（工具提示 content 已保存到某行，或要求 continue with append=true），立刻调用 write(path=\"").append(spec.target).append("\", append=true, content=\"剩余内容\") 从断点续写，直到文件末尾出现 </html>；append=true 必须写在 content 前面（否则 content 太长被截断时 append 会丢失，调用会被当成整页覆盖而失败）；不要重新写整页，不要新建另一个 .html，禁止用不带 append 的 write 覆盖已有文件。\n")
         append("5) 文件闭合后只做一次浏览器验证：调用 browser(action=\"open\", url=\"").append(spec.target).append("\")。如果返回 [页面脚本错误]/[脚本错误]/网页无法打开，按报错行 read 附近 30 行再用 edit 最小修复，修完再 open 一次；纯 SVG 页面快照出现 [矢量图] 即表示有图形，不是空页，不要反复重开。\n")
         append("6) 验证后确认没有脚本错误再结束，用一两句话汇报完成；不要问用户「要不要继续」，不要输出大段代码到聊天正文。\n")
         if (info != null && info.lines > 0) {
@@ -295,10 +295,11 @@ internal object WebBuild {
         if (info != null) append("（当前 ").append(info.lines).append(" 行 / ").append(info.bytes).append(" 字节）")
         append("，但还没写完（缺少 </html 或 </svg>）。\n")
         append("这是你本次任务刚创建的文件，不是旧项目文件；现在只能从文件末尾继续追加，禁止整页重写，禁止新建另一个文件。\n")
-        append("你下一次工具调用必须是：write(path=\"").append(spec.target).append("\", content=\"只写第 ")
-            .append(((info?.lines ?: 0) + 1)).append(" 行开始的剩余代码，包含所有还没写的元素和 </svg></body></html> 闭合标签\", append=true)\n")
+        append("你下一次工具调用必须是：write(path=\"").append(spec.target)
+            .append("\", append=true, content=\"只写第 ").append(((info?.lines ?: 0) + 1))
+            .append(" 行开始的剩余代码，包含所有还没写的元素和 </svg></body></html> 闭合标签\")\n")
         append("硬性要求：\n")
-        append("1) 必须带 append=true；不带 append=true 的 write 会被直接丢弃。\n")
+        append("1) 必须带 append=true，并且 append=true 必须写在 content 前面；不带 append=true 的 write 会被直接丢弃，append 写在 content 后面在长输出被截断时也会丢失。\n")
         append("2) content 只放文件末尾之后的新增内容，绝对不要重复写已有的 <!DOCTYPE html>、<head>、<body> 和前面已经写好的 SVG/脚本。\n")
         if (info != null && info.tail.isNotBlank()) {
             append("3) 文件末尾最后几行（只作衔接参考，不要重复写）：\n<existing_tail>\n").append(info.tail).append("\n</existing_tail>\n")
@@ -306,7 +307,7 @@ internal object WebBuild {
             append("3) 接着文件末尾继续写，直到闭合标签完整。\n")
         }
         append("4) 补齐后直接用 browser(action=\"open\", url=\"").append(spec.target).append("\") 验证一次；不要在聊天正文贴代码。\n")
-        append("现在立刻调用 write append=true，只输出剩余代码。")
+        append("现在立刻调用 write（append=true 写在 content 前面），只输出剩余代码。")
     }
 
     /** 写完后由 App 补的一轮验证提示（只打开一次；有错最小修正）。 */

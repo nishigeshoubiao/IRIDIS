@@ -202,7 +202,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     val videoGenReady = if (videoRequestNow) c.agent.videoGenOnCached(fresh = true) else c.agent.videoGenOnCached()
     var tools = TurnAgent.tools(AgentTools.enabled(ag, history != null, memoryOn, c.agent.knowledge.nonEmptyCached(), imageGenReady, videoGenReady), { it.name }, ag.agentMode, only)
     val ctxTokens = details?.contextLength?.takeIf { it > 0 } ?: eff.contextLength
-    // 3.7.183：按剩余上下文动态分配单轮输出额度；用户调大/选「无限」时不再被 8192 硬封顶。
+    // 3.7.188：去掉默认自动档的 3/8 输出上限；实际每次模型调用前还会按最新提示词重新计算额度。
     val maxNew = AgentOutput.maxNew(eff.maxNewTokens, ctxTokens, measured.value[conversation.value.id] ?: 0)
     // 3.7.170：低/中档思考在智能体循环里也按普通聊天的预算执行（低 1K、中 4K；高档/持续模式不额外限制）。
     val agentThinkBudget = if (disableThinking || continuousForceThink) 0
@@ -287,6 +287,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     }
     // 3.7.173：model 闭包在 webBuild 计算之前创建；用可变引用把当前一次成稿目标传进去。
     var activeSingleShotTarget: String? = null
+    // 3.7.188：默认直写网页任务（webSpec）也在流式阶段豁免目标文件的 append 检查，交给 AgentLoop 的截断补 append / 守卫纠偏处理。
+    var activeWebTarget: String? = null
     val model = object : AgentModel {
       override suspend fun complete(messages: List<PromptMessage>, onText: (String) -> Unit): ModelTurn {
         val sb = StringBuilder()
@@ -303,7 +305,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         voiceStream?.startTurn()
         val stepTag = webStagePrefix.orEmpty()
         act(stepTag + I18n.s(R.string.chat_8a3813))
-        val promptTokensNow = messages.sumOf { TokenEstimator.message(it.content) }
+        val promptTokensNow = messages.sumOf { TokenEstimator.message(it.content) + it.images.size * 320 }
+        // 3.7.188：按本轮真实提示词占用重新计算当前这一轮还能安全输出多少 token，
+        // 避免沿用入口处固定额度导致后续工具轮次剩余上下文不足时再次被截断。
+        val turnMaxNew = AgentOutput.maxNew(eff.maxNewTokens, ctxTokens, promptTokensNow)
         replyWatchdog?.prompt(promptTokensNow)
         // 3.7.1 read 图片：只留最新一张、缩到识图尺寸（外部模型给原图）；看不了图的模型去掉
         val toolSeen = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -322,18 +327,18 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         }
         var pass = 0
         while (true) {
-            // 3.7.183：思考预算不能挤占正文/工具调用/代码写入——先给本轮输出 maxNew 和提示词预留空间，剩余才给思考。
-            val thinkRoom = (ctxTokens - promptTokensNow - maxNew - 128).coerceAtLeast(0)
+            // 3.7.183/3.7.188：思考预算不能挤占正文/工具调用/代码写入——先给本轮动态输出额度 turnMaxNew 和提示词预留空间，剩余才给思考。
+            val thinkRoom = (ctxTokens - promptTokensNow - turnMaxNew - 128).coerceAtLeast(0)
             val passBudget = if (pass == 0 && agentThinkBudget > 0) agentThinkBudget.coerceAtMost(thinkRoom) else 0
             val passMeter = if (pass == 0 && passBudget > 0) {
-                com.iris.localai.util.thinking.ThinkingBudget(passBudget, maxNew, details?.thinkingPrefilled == true)
+                com.iris.localai.util.thinking.ThinkingBudget(passBudget, turnMaxNew, details?.thinkingPrefilled == true)
             } else null
             val passFilter = if (pass == 0) stopFilter else StopTokenFilter()
             var budgetVerdict: com.iris.localai.util.thinking.ThinkingBudget.Verdict? = null
             val passSampling = when {
-                pass > 0 -> c.engine.samplingFor(true).copy(maxNewTokens = maxNew, contextShift = false)
+                pass > 0 -> c.engine.samplingFor(true).copy(maxNewTokens = turnMaxNew, contextShift = false)
                 passMeter != null -> sampling.copy(maxNewTokens = passMeter.engineLimit())
-                else -> sampling
+                else -> sampling.copy(maxNewTokens = turnMaxNew)
             }
             c.engine.generate(withImages(toolSeen), passSampling, Requester.CHAT, engineOwner).collect { ev ->
                 when (ev) {
@@ -359,7 +364,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                             // 3.7.170：思考内容里可能只是提到修改哪个文件，只看 </think> 之后的真实工具调用。
                             if (earlyBlockedPath == null) earlyBlockedWebWrite(
                                 ToolCallParser.outsideThink(fullSoFar), c.agent.sandbox.root,
-                                exemptTarget = activeSingleShotTarget,
+                                exemptTarget = activeSingleShotTarget ?: activeWebTarget,
                             )?.let { p ->
                                 earlyBlockedPath = p
                                 cut = true
@@ -416,7 +421,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 val info = WebBuild.fileInfo(root, oneShotTarget)
                 if (info != null && info.lines > 0 && !WebBuild.looksComplete(root, oneShotTarget)) {
                     android.util.Log.i(GEN_TAG, "whole-page write on partial one-shot target -> hand to append continuation: $p")
-                    return ModelTurn("继续用 append=true 补齐 $oneShotTarget 的剩余代码。", truncated = false)
+                    return ModelTurn("继续补齐 $oneShotTarget 的剩余代码：write(path=\"$oneShotTarget\", append=true, content=\"从文件末尾开始的剩余代码\")（append=true 必须写在 content 前面）。", truncated = false)
                 }
             }
             val before = ToolCallParser.visibleText(prefix + sb).trim()
@@ -657,9 +662,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 默认路径只用来识别目标文件并生成非阶段的网页制作提示，不创建任何自动计划或阶段进度。
         val webSpec = if (auditNow || tools.isEmpty() || batchWanted) null else
             WebBuild.detect(userTextNow, c.agent.sandbox.root, webToolNames, forceNew = false)
-        // 默认不再走 WebBuild 3 阶段/2 阶段或修复 4 阶段自动编排；这些分支保留给历史代码但运行时恒为 null。
+        // 3.7.184：默认不再走 WebBuild 3 阶段/2 阶段或修复 4 阶段自动编排；这些分支保留给历史代码但运行时恒为 null。
         val webBuild: WebBuild.Spec? = null
-        activeSingleShotTarget = null
+        activeSingleShotTarget = webBuild?.takeIf { it.singleShot }?.target
+        activeWebTarget = webSpec?.target ?: webBuild?.target
         // 3.7.127：修复已有 HTML → 4 阶段进度条（定位报错 / 修改原文件 / 验证页面 / 收尾）。
         // 短回复「继续 / 修复吧 / 接着修」继承上文最近提到的已有 html，避免只说「继续」时看不到进度条。
         val fixRootNow = c.agent.sandbox.root
@@ -788,7 +794,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             llm = chunkLlm, chunkTokens = chunkIn, enabledTools = activeTools,
             outputTokens = AgentOutput.toolTokens(ctxTokens),
                 attachments = userAttachments, selectedSkills = selectedSkillNames, vision = browserVision, userText = userTextNow,
-                webWriteTarget = if (webBuild?.singleShot == true) webBuild.target else null),
+                webWriteTarget = webBuild?.target ?: webSpec?.target),
             // 3.7.133：普通模式 / 修复网页 / 持续模式都不再限制工具调用次数（原固定 8/10/24/60 步上限会
             // 让修复任务在还没改完时就被迫停下）；循环和无解由 AgentLoop 的重复调用/连续失败检测负责收尾。
             callbacks = callbacks, maxSteps = Int.MAX_VALUE,

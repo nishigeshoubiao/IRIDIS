@@ -74,15 +74,15 @@ class V245Test {
     // ---- Issue #11: write_file cut by the length limit ----
 
     @Test fun agentTurnBudgetScalesWithContext() {
-        assertEquals(1536, AgentOutput.maxNew(2048, 4096))
-        assertEquals(3072, AgentOutput.maxNew(2048, 8192))
-        assertEquals(6144, AgentOutput.maxNew(2048, 16384))
-        assertEquals(12288, AgentOutput.maxNew(2048, 32768)) // 3.7.183: 32K window ~12K, no 8192 hard cap
-        assertEquals(24576, AgentOutput.maxNew(2048, 65536))
+        assertEquals(3072, AgentOutput.maxNew(2048, 4096)) // 3.7.188: auto no longer uses the 3/8 cap
+        assertEquals(6144, AgentOutput.maxNew(2048, 8192))
+        assertEquals(12288, AgentOutput.maxNew(2048, 16384))
+        assertEquals(24576, AgentOutput.maxNew(2048, 32768)) // 32K window: safe 3/4 remaining, no extra auto cap
+        assertEquals(49152, AgentOutput.maxNew(2048, 65536))
         assertEquals(512, AgentOutput.maxNew(512, 32768)) // a lower user limit is kept
         assertEquals(4096, AgentOutput.maxNew(4096, 32768)) // a raised user limit is respected
         assertEquals(24576, AgentOutput.maxNew(AgentOutput.UNLIMITED, 32768)) // 无限 uses the safe remaining room
-        assertEquals(6144, AgentOutput.maxNew(2048, 32768, usedTokens = 16384)) // scales with remaining context
+        assertEquals(12288, AgentOutput.maxNew(2048, 32768, usedTokens = 16384)) // scales with remaining context
         assertEquals(1536, AgentOutput.maxNew(4096, 2048))
     }
 
