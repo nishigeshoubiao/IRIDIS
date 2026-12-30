@@ -1,5 +1,6 @@
 package com.iris.localai.agent.tools
 
+import com.iris.localai.util.DeliverableIntent
 import com.iris.localai.agent.core.*
 import com.iris.localai.agent.web.*
 import com.iris.localai.agent.workspace.*
@@ -178,6 +179,14 @@ internal fun webOverwriteGuard(path: String, args: JsonObject, env: ToolEnv): To
     // （小模型 edit 找不到 old 就换新文件，结果又在 8192 token 截断，原页面还是坏的）。必须 edit 原文件。
     val fixWords = Regex("(?i)(修复|修一下|修改|改一下|报错|错误|黑屏|打不开|not defined|is not a function|脚本错误|fix)")
     val derived = Regex("(?i)^(.+?)[-_](fixed|fix|new|final|copy|backup|complete|completed|updated|patched|repaired|v\\d+)(\\.html?)$")
+    // 3.7.190：用户明确要求最后额外交付一个以作品名命名的独立 HTML 时，允许新建这个唯一最终成品副本
+    // （文件名不能是 index 系列或明显的 fixed/copy/backup 变体；主目标仍由 allowTarget 单独处理）。
+    if (oldSize <= 0L && ext in setOf("html", "htm", "xhtml") && DeliverableIntent.wantsNamedHtmlCopy(env.userText)) {
+        val name = rel.substringAfterLast('/')
+        val isVariant = Regex("(?i)^(.+?)[-_](fixed|fix|new|copy|backup|complete|completed|updated|patched|repaired|v\\d+)(\\.html?)$").matches(name)
+        val isIndexCopy = Regex("(?i)^index(?:-\\d+)?\\.html?$").matches(name)
+        if (!isVariant && !isIndexCopy) return null
+    }
     if (oldSize <= 0L && ext in setOf("html", "htm", "xhtml")) {
         val name = rel.substringAfterLast('/')
         fun nonEmpty(n: String): Boolean {

@@ -1,6 +1,7 @@
 package com.iris.localai.data
 
 import com.iris.localai.agent.core.AgentStep
+import com.iris.localai.util.thinking.ThinkParser
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.text.SimpleDateFormat
@@ -48,14 +49,18 @@ object ChatExport {
     @Serializable data class ExportConversation(val id: String, val title: String, val createdAt: Long, val updatedAt: Long, val messages: List<ExportMessage>)
     @Serializable data class ExportFile(val app: String = "IRIDIS", val version: String, val exportedAt: Long, val conversations: List<ExportConversation>)
 
-    /** What the message shows: the reasoning (<think>…</think>) is left out. */
-    fun text(m: ChatMessage): String = m.content.replace(THINK, "").trim()
-    private val THINK = Regex("<think>[\\s\\S]*?(</think>|$)")
-    private val THINK_BLOCK = Regex("(?is)<think>([\\s\\S]*?)(?:</think>|$)")
+    /**
+     * What the message shows: the reasoning is left out.
+     * 3.7.191：统一用 ThinkParser，兼容只有 </think> 的预填思考格式（推理…</think>正文）。
+     */
+    fun text(m: ChatMessage): String = ThinkParser.parse(m.content).answer
 
-    /** 3.7.152：从正文中提取模型输出的思考过程（<think> 块）。 */
-    fun thinking(m: ChatMessage): String =
-        THINK_BLOCK.findAll(m.content).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
+    /**
+     * 3.7.152：从正文中提取模型输出的思考过程。
+     * 3.7.191：以前只匹配 <think>…</think>，Qwen/MobiInfer 预填思考保存成「推理…</think>正文」时
+     * thinking 为空，完整导出看不到思考过程；现在复用 ThinkParser，同时兼容 <think>…、无开头标签和未闭合格式。
+     */
+    fun thinking(m: ChatMessage): String = ThinkParser.parse(m.content).thinking
 
     private val EDIT_TOOLS = setOf("edit", "edit_file", "write", "write_file", "tidy", "delete_file")
     private val DETAIL_PATH = Regex("^文件：(.+?)（")

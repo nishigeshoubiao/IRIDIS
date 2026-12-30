@@ -1,3 +1,20 @@
+## 3.7.191
+
+修复聊天完整导出看不到模型思考过程的问题：
+
+- **思考提取兼容预填格式**：`ChatExport.thinking()` 改用 `ThinkParser.parse()`，同时支持 `<think>…</think>`、只有 `</think>` 的 `推理…</think>正文`、以及未闭合 `<think>…` 三种格式；Qwen/MobiInfer 预填思考的旧聊天记录也能导出思考过程。
+- **导出正文不再混入思考**：`ChatExport.text()` 同样使用 `ThinkParser` 提取 `answer`，避免 `推理…</think>正文` 格式把思考原文带进正文/Markdown/TXT 导出。
+- **智能体保存补齐标签**：`ChatViewModelAgent` 保存最终消息时，对预填思考且包含 `</think>` 但缺少 `<think>` 的回复自动补上 `<think>` 开头，界面思考块与完整导出（Markdown/TXT/JSON）一致；已有 `<think>` 不会重复添加。
+
+## 3.7.190
+
+修复“完整项目结构 + task.md/README + 最后单独额外构建作品名 HTML”与 App 一律禁止另建文件的规则冲突：
+
+- **项目交付规则**：`WebBuild` 识别「完整项目结构 / README / task.md / 单独额外整合 / 作品名命名 HTML」等需求后，不再注入写死的「所有代码只写进 index.html、禁止另建文件」；主页面仍写入当前目标文件并保留，允许并且必须创建 `task.md`、`README.md` 等说明/项目文件，并在主页面验证通过后另存唯一一个自包含的 `<作品名>.html` 最终成品副本。除这个最终副本外仍禁止另建骨架/备份/变体 HTML。
+- **同步所有提示词**：`AgentLoop` 系统提示、`/goal` 的 `<goal_mode>`、`ChatViewModelAgent` 分批已有文件提示和 `BatchPlanner` 规划/批次提示都改为「不得另建第二个 HTML 来替代当前目标」，并对用户明确要求的最终命名副本、README/task.md 明确放行。
+- **写入守卫放行**：`webOverwriteGuard` 对用户明确要求作品名 HTML 时新建的唯一最终命名文件放行，不把它误判成修复已有页面时另起的变体；index 系列和 `-fixed/-copy/-backup` 等变体仍拦截。
+- **/goal 收尾检查**：`AgentLoop` 输出 `[GOAL_DONE]` 时检查 `task.md`、README、最终作品名 HTML 是否已在本次运行中真实创建/更新，缺失则自动催模型用 `write` 补齐并验证，最多提醒 2 次。
+
 ## 3.7.189
 
 修复 MobiInfer 预填充内存不足时只空等重试、仍然报「NPU 上首次生成失败：可用内存不足（MoE 预填充安全下限 512 MiB + 本轮 34 MiB，当前仅 …）」的问题：

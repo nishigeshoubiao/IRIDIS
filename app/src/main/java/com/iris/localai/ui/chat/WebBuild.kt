@@ -3,6 +3,7 @@ package com.iris.localai.ui.chat
 import com.iris.localai.agent.tools.Plan
 import com.iris.localai.agent.tools.PlanStatus
 import com.iris.localai.agent.tools.PlanStep
+import com.iris.localai.util.DeliverableIntent
 import java.io.File
 
 /**
@@ -16,7 +17,18 @@ import java.io.File
 internal object WebBuild {
     data class Stage(val title: String, val focus: String)
     data class FileInfo(val lines: Int, val bytes: Long, val tail: String)
-    data class Spec(val target: String, val title: String, val task: String, val stages: List<Stage> = STAGES, val singleShot: Boolean = false, val startStage: Int = 0)
+    data class Spec(
+        val target: String,
+        val title: String,
+        val task: String,
+        val stages: List<Stage> = STAGES,
+        val singleShot: Boolean = false,
+        val startStage: Int = 0,
+        /** 3.7.190：用户明确要求完整项目结构 / README / task.md，允许写这些说明与项目文件。 */
+        val projectDelivery: Boolean = false,
+        /** 3.7.190：用户明确要求最后额外交付一个以作品名命名的独立 HTML 成品副本。 */
+        val extraNamedHtml: Boolean = false,
+    )
 
     /** 每个阶段都往这一个标记前插入代码，保证文件从第 1 阶段起就是完整合法的 HTML。 */
     const val MARKER = "// __IRIDIS_NEXT_PART__"
@@ -120,6 +132,8 @@ internal object WebBuild {
             task = t.take(600),
             stages = if (single) SINGLE_STAGES else STAGES,
             singleShot = single,
+            projectDelivery = DeliverableIntent.wantsProjectDelivery(t),
+            extraNamedHtml = DeliverableIntent.wantsNamedHtmlCopy(t),
         )
     }
 
@@ -151,6 +165,8 @@ internal object WebBuild {
             stages = if (single) SINGLE_STAGES else STAGES,
             singleShot = single,
             startStage = if (runnableExisting) 1 else 0,
+            projectDelivery = DeliverableIntent.wantsProjectDelivery(combined),
+            extraNamedHtml = DeliverableIntent.wantsNamedHtmlCopy(combined),
         )
     }
 
@@ -190,15 +206,31 @@ internal object WebBuild {
      * 直接作为一个完整任务交给智能体：写完整页面 → 截断续写 → 浏览器验证 → 按报错最小修复。
      */
     fun directNote(spec: Spec): String = buildString {
+        val extraDeliverable = spec.projectDelivery || spec.extraNamedHtml
         append("\n\n<web_direct>\n这是一个网页/HTML 制作任务，目标文件是工作区里的 ${spec.target}。")
-        append("本轮没有启用「分批次开发」技能：不要自动拆批，不要调用 plan 工具创建阶段计划，也不要只写骨架后等用户确认——直接开始写完整页面。")
-        append("所有代码只写进 ${spec.target}，路径原样使用，禁止另建文件或在聊天正文贴整页代码；按完整函数/完整结构块组织，一次写不下就继续 edit/续写，输出截断时按工具提示用 write(path=\"${spec.target}\", append=true, content=\"剩余内容\") 补齐到 </html>（append=true 必须写在 content 前面）。")
+        if (extraDeliverable) {
+            append("本轮没有启用「分批次开发」技能，但这是一个明确包含额外交付文件的项目任务：不要自动拆成阶段计划，也不要只写骨架后停下等用户确认；先写完整主页面并验证，再补齐用户要求的项目文档和最终成品副本。")
+            append("主页面代码必须写进 ${spec.target}，路径原样使用，不要用其它 HTML 替代它，也不要在聊天正文贴整页代码；按完整函数/完整结构块组织，一次写不下就继续 edit/续写，输出截断时按工具提示用 write(path=\"${spec.target}\", append=true, content=\"剩余内容\") 补齐到 </html>（append=true 必须写在 content 前面）。")
+            append("\n<web_project>\n用户明确要求的额外交付文件允许并且必须创建，不算违规另建文件：\n")
+            if (spec.projectDelivery) {
+                append("- 完整项目结构/说明文档：创建 README.md（写清安装、启动、使用方式）、任务点名的 task.md，以及用户明确要求的项目说明/配置/源码文件；说明文件不能代替主页面，主页面仍要能直接用浏览器打开并验证。\n")
+            }
+            if (spec.extraNamedHtml) {
+                append("- 最终作品名 HTML：主页面完成并验证通过后，自行起一个简洁的作品名（不要问用户），允许并且必须用 write 新建唯一一个「<作品名>.html」作为最终独立成品副本（自包含、从 <!DOCTYPE html> 到 </html> 完整闭合、内容与最终主页面一致）。必须保留 ${spec.target}，不能删除或拿副本替代主页面；除这一个最终命名副本外，不要另建其它骨架/备份/变体 HTML。若之后又修改了主页面，用 read/edit 同步更新这个最终副本，不要整页重写它。\n")
+                append("- 最终命名副本写完后也要调用 browser(action=\"open\", url=\"<作品名>.html\") 验证页面能打开、无脚本错误、有可见画面。\n")
+            }
+            append("- 收尾前逐项核对用户点名的交付文件（task.md、README、最终作品名 HTML 等）都真实存在且已写入内容；缺哪个就用 write 补哪个，不要提前结束。\n</web_project>\n")
+        } else {
+            append("本轮没有启用「分批次开发」技能：不要自动拆批，不要调用 plan 工具创建阶段计划，也不要只写骨架后等用户确认——直接开始写完整页面。")
+            append("所有代码只写进 ${spec.target}，路径原样使用，禁止另建文件或在聊天正文贴整页代码；按完整函数/完整结构块组织，一次写不下就继续 edit/续写，输出截断时按工具提示用 write(path=\"${spec.target}\", append=true, content=\"剩余内容\") 补齐到 </html>（append=true 必须写在 content 前面）。")
+        }
         if (isSimpleSvg(spec.task)) {
             append("这是 SVG/2D 页面：一次性写出完整 <svg> 构图和动画，不要引入 Three.js。")
         } else {
             append("Three.js/3D 页面必须从第一版就包含可见对象、scene/camera/灯光和 requestAnimationFrame + renderer.render 渲染循环与 resize 处理，不能把渲染循环留到以后；普通网页要有完整可见内容，打开不能是黑屏/空白。")
         }
-        append("写完后必须调用 browser(action=\"open\", url=\"${spec.target}\") 实际打开验证；若返回 [页面脚本错误]/黑屏/空白/网页无法打开，先用 read 看报错行附近内容，再用 edit 最小修复并重新打开，直到无错误、页面有可见画面才用一两句话汇报完成，不要问用户要不要继续。\n</web_direct>")
+        append("主页面写完后必须调用 browser(action=\"open\", url=\"${spec.target}\") 实际打开验证；若返回 [页面脚本错误]/黑屏/空白/网页无法打开，先用 read 看报错行附近内容，再用 edit 最小修复并重新打开，直到无错误、页面有可见画面。")
+        append(if (extraDeliverable) " 然后继续完成上面的额外交付文件并逐项核对，全部完成后再用一两句话汇报，不要问用户要不要继续。\n</web_direct>" else " 验证通过后用一两句话汇报完成，不要问用户要不要继续。\n</web_direct>")
     }
 
     fun fixNote(spec: Spec): String =

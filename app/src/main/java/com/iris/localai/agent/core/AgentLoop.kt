@@ -9,6 +9,7 @@ import com.iris.localai.agent.mcp.McpTool
 import com.iris.localai.agent.web.*
 import com.iris.localai.agent.workspace.*
 import com.iris.localai.engine.PromptMessage
+import com.iris.localai.util.DeliverableIntent
 import com.iris.localai.util.TokenEstimator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -178,7 +179,7 @@ object AgentPrompt {
                 append("- 调用 generate_video 时，prompt 要写成完整具体的视频描述：主体+动作+场景+镜头运动+光线/色调+风格；用户说得简短时先补齐细节，但必须保留用户指定的主体和时长，用户说 3 秒就传 duration=3（默认 3 秒）。App 会自动短暂卸载聊天模型、生成带声音的视频保存到工作区 videos/，完成后切回聊天模型。\n")
             }
             if (tools.any { it.name == WriteTool.name || it.name == WriteFileTool.name }) {
-                append("- 任务文字里的「全新任务 / 不能查记忆 / 不能用已有的文件 / 不能剽窃其他文件夹」只是评分防作弊要求：禁止参考或复用与本任务无关的旧作品、旧记忆；**不禁止**你继续修改自己在本次任务中已经创建的文件。用户发「继续」或在同一任务里多轮推进时，必须在原文件上用 read/edit 补全，绝不能因为这句话拒绝修改已有文件，也不能另建第二个 HTML 或换新文件名。\n")
+                append("- 任务文字里的「全新任务 / 不能查记忆 / 不能用已有的文件 / 不能剽窃其他文件夹」只是评分防作弊要求：禁止参考或复用与本任务无关的旧作品、旧记忆；**不禁止**你继续修改自己在本次任务中已经创建的文件。用户发「继续」或在同一任务里多轮推进时，必须在原文件上用 read/edit 补全，绝不能因为这句话拒绝修改已有文件，也不能另建第二个 HTML 或换新文件名来替代当前目标；但任务明确要求完整项目结构、README/task.md 或最后额外一个作品名命名的独立 HTML 时，允许并必须创建这些文件，并在主页面验证通过后另存唯一一个最终命名副本（主目标保留，不得用副本替代它）。\n")
                 append("- 用户让你做网页/HTML 或代码文件时：必须用 write 把内容写进工作区 .html/.js/.css 文件（大文件分轮写，下一轮用 write(path=\"文件名\", append=true, content=\"剩余代码\") 接着写，append=true 必须写在 content 前面），禁止把整页代码贴在聊天正文里；没写完就继续写，禁止写到一半停下来问「要继续推进吗 / 要不要继续」，直到生成完整、可直接打开的 .html 文件并确认路径后再简短汇报。\n")
                 append("- 修已有 HTML/JS/CSS 的脚本报错时：只能用 browser 拿报错行号 → read(path, offset=报错行-15, limit=30) 读报错附近 → edit(path, old, new) 改原文件那几行；如果只是要在某行前补一段代码（例如补一个缺失的 const 定义），直接用 edit(path, line=行号, new=\"要插入的完整代码\") 插入，不需要 old；line 和 new 必须在同一次 edit 调用里，代码放进 new 字符串，不能只传 line 或把代码写在工具调用之后。edit 报「找不到 old」时先 read 原文并原样复制，再用 edit 重试；绝对禁止改用 write 重建、另存 xxx_fixed.html / xxx_new.html / xxx_complete.html 或整页重写。\n")
             }
@@ -458,11 +459,65 @@ class AgentLoop(
     /** 3.7.169：当前显示中的流式「正在写入」临时卡 id；正式步骤以同 id 接手后清空。 */
     private var livePreviewId: String? = null
 
+    /** 3.7.190：检查 /goal 任务明确点名的额外交付文件是否已在本次运行中真实创建/更新。 */
+    private fun missingGoalDeliverables(
+        startedAt: Long,
+        baseline: Map<String, Pair<Long, Long>>,
+    ): List<String> {
+        if (!goalMode || !DeliverableIntent.hasExtraDeliverables(userTask)) return emptyList()
+        val root = env.sandbox.root
+        val missing = ArrayList<String>()
+        fun touched(f: java.io.File): Boolean {
+            if (!f.isFile || f.length() <= 0L) return false
+            val rel = runCatching { env.sandbox.relative(f) }.getOrDefault(f.name)
+            val old = baseline[rel]
+            if (old == null || old.first != f.length()) return true
+            return f.lastModified() >= startedAt - 2000L || old.second != f.lastModified()
+        }
+        val taskWanted = Regex("(?i)(^|[^A-Za-z0-9_])task\\.md\\b").containsMatchIn(userTask)
+        if (taskWanted) {
+            val ok = runCatching {
+                root.walkTopDown().any { it.isFile && it.name.equals("task.md", true) && touched(it) }
+            }.getOrDefault(false)
+            if (!ok) missing += "task.md"
+        }
+        if (Regex("(?i)\\bREADME\\b").containsMatchIn(userTask)) {
+            val ok = runCatching {
+                root.listFiles().orEmpty().any { it.isFile && it.name.startsWith("README", true) && touched(it) }
+            }.getOrDefault(false)
+            if (!ok) missing += "README.md"
+        }
+        if (DeliverableIntent.wantsNamedHtmlCopy(userTask)) {
+            val mainTarget = env.webWriteTarget?.trim()?.trimStart('/')?.substringAfterLast('/')
+            val ok = runCatching {
+                root.walkTopDown().any { f ->
+                    f.isFile && f.name.endsWith(".html", true) &&
+                        !f.name.equals(mainTarget, true) &&
+                        !Regex("(?i)^index(?:-\\d+)?\\.html?$").matches(f.name) &&
+                        touched(f) && f.length() > 256L &&
+                        runCatching { f.readText().contains("</html", true) }.getOrDefault(false)
+                }
+            }.getOrDefault(false)
+            if (!ok) missing += "以作品名命名的最终独立 HTML 成品（主页面之外的唯一副本）"
+        }
+        return missing
+    }
+
     suspend fun run(base: List<PromptMessage>): AgentOutcome {
         livePreviewId = null
         val msgs = base.toMutableList()
         var fixed = base.size
         var calls = 0
+        // 3.7.190：/goal 任务明确要求额外交付文件（task.md / README / 最终作品名 HTML）时，
+        // 记录运行开始时工作区状态，收尾前若还缺这些文件就催模型补写，避免一生成 [GOAL_DONE] 就漏交。
+        val deliverableStartedAt = System.currentTimeMillis()
+        val deliverableBaseline: Map<String, Pair<Long, Long>> =
+            if (goalMode && DeliverableIntent.hasExtraDeliverables(userTask)) runCatching {
+                env.sandbox.root.walkTopDown().filter { it.isFile }.associate { f ->
+                    env.sandbox.relative(f) to (f.length() to f.lastModified())
+                }
+            }.getOrDefault(emptyMap()) else emptyMap()
+        var deliverableNudges = 0
         // 3.6.4（审查 16）：步数设「无限」时的熔断——同一工具、同样参数连续 [AgentSettings.REPEAT_STOP] 次就收尾
         var lastSig = ""; var repeats = 0
         // 3.7.133：普通模式也无限调用工具，靠真正的循环/无解检测收尾：
@@ -658,6 +713,19 @@ class AgentLoop(
                     }
                     val kept = carry.trim(); carry = ""
                     val goalDone = goalMode && GoalIntent.hasDone(answer) && (steps.isNotEmpty() || calls > 0)
+                    if (goalDone) {
+                        val missingDeliverables = missingGoalDeliverables(deliverableStartedAt, deliverableBaseline)
+                        if (missingDeliverables.isNotEmpty() && calls < maxSteps && deliverableNudges < 2) {
+                            deliverableNudges++
+                            android.util.Log.w(AGENT_TAG, "goal: missing deliverables=$missingDeliverables (nudge $deliverableNudges)")
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                            msgs += PromptMessage(PromptMessage.USER,
+                                "<tool_response>\n收尾检查：用户明确要求的交付文件还没有真正创建或更新：${missingDeliverables.joinToString("、")}。" +
+                                    "不要结束任务，下一步直接用 write 补出缺少的文件（完整闭合、写进工作区；task.md/README 写入任务说明，最终作品名 HTML 在主页面验证通过后另存唯一副本）。" +
+                                    "主页面必须保留，不要另建替代主页面的变体。全部补齐并验证后再输出最终交付和 [GOAL_DONE]。\n</tool_response>")
+                            continue
+                        }
+                    }
                     if (goalMode && !goalDone && calls < maxSteps && goalNudges < 4) {
                         goalNudges++
                         android.util.Log.w(AGENT_TAG, "goal: premature final without [GOAL_DONE] (nudge $goalNudges, calls=$calls)")

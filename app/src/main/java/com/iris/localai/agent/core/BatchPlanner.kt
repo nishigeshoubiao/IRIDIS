@@ -3,6 +3,7 @@ package com.iris.localai.agent.core
 import com.iris.localai.agent.tools.Plan
 import com.iris.localai.agent.tools.PlanStatus
 import com.iris.localai.agent.tools.PlanStep
+import com.iris.localai.util.DeliverableIntent
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -124,7 +125,10 @@ internal object BatchPlanner {
     fun planningPrompt(task: String, context: String = "", contextTokens: Int = 0): String = buildString {
         append("请分析下面这个任务，按任务复杂度决定拆成几个顺序执行、每批都能独立完成并验证的批次：简单任务允许只出 1 批一次写完，复杂任务再拆成多批（最多 ${MAX_STEPS} 批）。\n")
         append("要求：\n")
-        append("0. 任务里的「全新任务/不能查记忆/不能用已有的文件/不能剽窃其他文件夹」只表示不要复用无关旧作品；本次任务的已有文件必须继续增量修改，不能规划成新建另一个文件。\n")
+        append("0. 任务里的「全新任务/不能查记忆/不能用已有的文件/不能剽窃其他文件夹」只表示不要复用无关旧作品；本次任务的已有文件必须继续增量修改，不能规划成新建另一个文件来替代原目标。")
+        if (DeliverableIntent.hasExtraDeliverables(task))
+            append(" 但本次任务明确要求完整项目结构、README/task.md 或最终作品名 HTML：必须把创建 task.md、README.md 等说明/项目文件，以及主文件验证通过后另存唯一最终命名 HTML 成品副本列入交付内容，主文件保留。")
+        append("\n")
         append("1. 只在任务确实复杂时按具体内容块拆分（例如场景元素/功能模块/页面段落/文件部分），每个批次写出具体要做的对象；简单页面不要硬拆成多批，大型任务也不要把全部工作塞进一批。\n")
         append("2. 每个批次用 4–${stepTitleLimit(contextTokens)} 个中文字符描述具体要做什么，能直接作为执行指令。\n")
         append("3. 只输出 JSON 字符串数组，例如 [\"批次1：...\",\"批次2：...\"]；只有一个批次时输出 [\"具体任务描述\"]，不要输出任何其他文字或代码。\n")
@@ -223,7 +227,10 @@ internal object BatchPlanner {
         append("本批任务：").append(steps[index]).append("\n")
         if (previousReport.isNotBlank()) append("上一批实际完成：").append(previousReport.take(previousReportLimit(contextTokens))).append("\n")
         append("本批要求：\n")
-        append("0. 优先级最高：任务文本里的「全新任务 / 不能查记忆 / 不能用已有的文件 / 不能剽窃其他文件夹」只是评分防作弊要求，针对的是不要复用以前无关的旧作品；绝不禁止你继续修改自己在本次任务中已经创建的文件。用户说「继续」时，必须在工作区已有原文件上用 edit 补全剩余内容，禁止拒绝修改已有文件，更禁止另建第二个 HTML 或换新文件名重开一页。\n")
+        append("0. 优先级最高：任务文本里的「全新任务 / 不能查记忆 / 不能用已有的文件 / 不能剽窃其他文件夹」只是评分防作弊要求，针对的是不要复用以前无关的旧作品；绝不禁止你继续修改自己在本次任务中已经创建的文件。用户说「继续」时，必须在工作区已有原文件上用 edit 补全剩余内容，禁止拒绝修改已有文件，更禁止另建第二个 HTML 或换新文件名来替代当前目标重开一页。")
+        if (DeliverableIntent.hasExtraDeliverables(task))
+            append("但本次任务明确要求完整项目结构、README/task.md 或最终作品名 HTML：允许并必须创建 task.md、README.md 等说明/项目文件，以及主文件完成并验证后另存唯一一个最终作品名 HTML 成品副本；主文件必须保留，不要拿副本替代主文件，也不要把这个例外当成另建其它变体的借口。")
+        append("\n")
         append("1. 只完成本批任务，不要提前做后面的批次，也不要整页重写/重复已有内容；如果发现目标代码已经存在或明显属于后续批次（例如路面积水/涟漪写在批次1），跳过它并在汇报里说明「已存在，跳过」，绝对不要重复插入；工作区里已存在的文件只能用 read/edit 修改，禁止用 write 覆盖或整页重写（write 会被拒绝，白生成几千字）；只有工作区里不存在的新文件才用 write；如果目标 HTML 已存在，本批工具会移除 write，只能用 edit 修改原文件，绝不能声称「没有现成文件」或要求用户手动创建文件、手动粘贴代码、重新启用 write；写入的 content/new 只放纯代码，不要带 ``` 围栏，也不要把完成汇报写进文件。每次按完整函数/完整结构块写入，不要按行数硬切；内容多可多次 edit 插入到标记前，截断后自动用 write(path=\"文件名\", append=true, content=\"剩余代码\") 续写（append=true 写在 content 前面）；缺 import/缺一行就用 edit(path=\"文件名\", line=1, new=\"代码\") 插入，不要重建整个文件。\n")
         append("2. 不要复述任务提示词或每次重复同一段开场白（不要输出「【分批次执行…】」「本批任务要求：…」），直接调用工具开始操作。修改已有文件不要从头读到尾：先看下方行号索引，按需 read(path=\"文件名\", offset=目标行-5, limit<=30) 读要改的片段（只拦截重复读取完全相同区间的死循环）。改完一处就继续下一处 edit；所有 edit 成功后直接汇报本批完成，不要为了“验证”再整页读取或重复打开同一页面。\n")
         append("3. 完成后停止调用工具，用 1–3 句话汇报本批实际完成和验证的结果；不要在聊天正文里贴整页代码，不要只写下一步计划或问要不要继续。\n")

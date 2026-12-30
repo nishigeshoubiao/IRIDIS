@@ -37,6 +37,7 @@ import com.iris.localai.data.TurnRefKind
 import com.iris.localai.service.GenerationMonitor
 import com.iris.localai.service.GenerationService
 import com.iris.localai.util.ContextPlan
+import com.iris.localai.util.DeliverableIntent
 import com.iris.localai.util.TokenEstimator
 import com.iris.localai.util.diagnostics.Activity
 import com.iris.localai.util.diagnostics.SystemStatus
@@ -699,8 +700,11 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 持续模式：要求模型不要在取得成果前停下写总结；web 阶段式制作 / 分批执行由 App 自己推进，不叠加 [GOAL_DONE] 约束。
         // 3.7.139：明确生图/生视频是单次工具任务，完成后直接收尾，不走 [GOAL_DONE] 续轮（否则小模型会在出图后再来几轮“好的，我将…”并重复生图）。
         val directMediaTask = imgRequestNow || videoRequestNow
+        val goalExtraDeliverableRule = if (DeliverableIntent.hasExtraDeliverables(userTextNow))
+            "本次任务明确要求完整项目结构、README/task.md 或最终作品名 HTML：允许并且必须创建 task.md、README.md 等说明/项目文件，并在主页面完成并验证后另存唯一一个以作品名命名的独立 HTML 成品副本；主页面必须保留，不能用副本替代主文件；除该最终副本外不要另建其它骨架/备份/变体 HTML。"
+        else "不要另建第二个 HTML 或换新文件名来替代当前目标。"
         val goalBlock = if (continuousMode && webBuild == null && !useBatchRunner && !directMediaTask && !progressQuestion && !auditNow)
-            "\n\n<goal_mode>\n注意：任务文本里的「全新任务 / 不能查记忆 / 不能用已有的文件」只表示不要复用无关旧作品，绝不禁止继续修改你自己在本任务中创建的文件；用户说「继续」时直接在现有文件上 edit 补全，禁止另建第二个 HTML 或换新文件名。\n你正在执行持续模式/长期任务：可以并且必须执行多轮，直到 task.md / 用户要求全部完成并实际验证。每轮只做一个工具调用；不要在中途写总结、状态汇报或结束语，也不要问用户要不要继续。只有全部要求都完成、并经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]。未完成前禁止输出 [GOAL_DONE]。\n</goal_mode>"
+            "\n\n<goal_mode>\n注意：任务文本里的「全新任务 / 不能查记忆 / 不能用已有的文件」只表示不要复用无关旧作品，绝不禁止继续修改你自己在本任务中创建的文件；用户说「继续」时直接在现有文件上 edit 补全，$goalExtraDeliverableRule\n你正在执行持续模式/长期任务：可以并且必须执行多轮，直到 task.md / 用户要求全部完成并实际验证。每轮只做一个工具调用；不要在中途写总结、状态汇报或结束语，也不要问用户要不要继续。只有全部要求都完成、并经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]。未完成前禁止输出 [GOAL_DONE]。\n</goal_mode>"
         else ""
         if (webBuild != null) {
             c.agent.plans.put(convId, WebBuild.plan(webBuild, 0))
@@ -903,7 +907,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                         "目标文件 $plannedTarget 已经存在，本批工具列表已移除 write：只能用 read/edit 修改它；"
                     else
                         "如果目标文件已经存在，只能用 read/edit 修改，禁止调用 write 重写或整页覆盖它；只有确实是新建尚不存在的文件才用 write；") +
-                    "任务描述里的「全新任务/不能用已有的文件/不能查记忆」只是不要复用无关旧作品，不是禁止继续修改本任务已经创建的文件；用户说继续时必须在现有原文件上 edit 补全，绝不能新建第二个 HTML/新文件名。缺 import/缺一行用 edit(path=\"文件名\", line=1, new=\"要插入的代码\") 插入，不要重建整个文件，也不要新建变体。不得声称「工作区没有现成文件」，更不得要求用户手动创建空文件、手动粘贴代码或重新启用 write——所有修改必须由你直接用 edit 完成。写入的 content/new 只放纯代码，不要带 ``` 围栏，也不要把「批次N完成」的汇报写进文件内容。" +
+                    "任务描述里的「全新任务/不能用已有的文件/不能查记忆」只是不要复用无关旧作品，不是禁止继续修改本任务已经创建的文件；用户说继续时必须在现有原文件上 edit 补全，绝不能新建第二个 HTML 来替代现有目标/换新文件名。" +
+                    (if (DeliverableIntent.hasExtraDeliverables(batchTask))
+                        "但本次任务明确要求完整项目结构、README/task.md 或最终作品名 HTML：允许并必须创建 task.md、README.md 和主文件验证通过后的那个唯一最终命名 HTML 成品副本，主文件保留；不要把它当成违规变体。" else "") +
+                    "缺 import/缺一行用 edit(path=\"文件名\", line=1, new=\"要插入的代码\") 插入，不要重建整个文件，也不要新建变体。不得声称「工作区没有现成文件」，更不得要求用户手动创建空文件、手动粘贴代码或重新启用 write——所有修改必须由你直接用 edit 完成。写入的 content/new 只放纯代码，不要带 ``` 围栏，也不要把「批次N完成」的汇报写进文件内容。" +
                     (if (existingOutline.isNotBlank()) "\n\n<file_outline>\n$existingOutline\n</file_outline>\n需要改哪里就 read(offset=目标行-5, limit<=30) 看附近并 edit；不要整份分段读完。" else "") +
                     "\n</existing_files>"
             val allSteps = ArrayList<AgentStep>()
@@ -1213,8 +1220,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         timer.finish()
         val o = outcome
         // 生图结果只在工具卡片里显示一次（不再追加到回复正文，避免同一张图出现两次）。
-        val rawFinalText = (o?.finalText ?: (_stream.value?.text ?: "")).let { if (disableThinking) com.iris.localai.engine.ThinkSwitch.hideThinking(it) else it }
-            .let { com.iris.localai.agent.core.GoalIntent.stripDone(it) }.trim()
+        val rawFinalText = (o?.finalText ?: (_stream.value?.text ?: "")).let {
+            if (disableThinking) com.iris.localai.engine.ThinkSwitch.hideThinking(it)
+            else normalizeAgentThinkingPrefix(it, prefix.isNotEmpty())
+        }.let { com.iris.localai.agent.core.GoalIntent.stripDone(it) }.trim()
         // 3.7.169：防御性去掉仍停在流式预览阶段的临时写入卡；它不是真正执行过的步骤。
         val finalSteps = steps.filterNot { it.id.startsWith("live-write-") }.map { st ->
             if (st.status == StepStatus.RUNNING || st.status == StepStatus.ASKING)
@@ -1457,6 +1466,18 @@ private fun webFileSummary(c: com.iris.localai.AppContainer): List<String> = run
         .take(8).map { it.relativeTo(c.agent.sandbox.root).path + "（${it.length()} 字节）" }.toList()
 }.getOrDefault(emptyList())
 
+
+/**
+ * 3.7.191：模板预填 <think> 时，模型输出常是「推理…</think>正文」而没有开头标签；
+ * 保存最终消息前补上 <think>，保证界面思考块、完整导出（Markdown/TXT/JSON）都能取出思考过程。
+ * 只在确实出现 </think> 时补，避免把普通无标签回答误包成思考；已有 <think> 不重复添加。
+ */
+internal fun normalizeAgentThinkingPrefix(raw: String, thinkingPrefilled: Boolean): String {
+    if (!thinkingPrefilled || raw.isBlank()) return raw
+    if (raw.contains("<think>", ignoreCase = true)) return raw
+    if (!raw.contains("</think>", ignoreCase = true)) return raw
+    return "<think>\n" + raw
+}
 
 /**
  * 3.7.178：智能体/持续模式运行中的流式预览只保留思考部分。

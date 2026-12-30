@@ -21,6 +21,19 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.191：修复完整导出取不到思考文字（无开头 <think> 的预填思考格式）。
+        Release("3.7.191", listOf(
+            b("修复聊天「完整导出」导不出模型思考过程：以前 ChatExport.thinking 只用正则匹配 <think>…</think>，而 Qwen/MobiInfer 预填思考保存的回复常是「推理…</think>正文」（没有开头 <think>），导致完整 Markdown / TXT 没有思考过程、完整 JSON 的 thinking 为空；现在统一复用 ThinkParser，兼容 <think>…</think>、推理…</think>正文 和未闭合 <think>… 三种格式，旧聊天记录也能导出。"),
+            b("导出正文同样改用 ThinkParser 提取 answer，避免「推理…</think>正文」格式的思考文字混进导出正文。"),
+            b("智能体/持续模式保存最终回复时，若模型使用预填思考且输出里有 </think> 但没有 <think>，自动补上 <think> 开头，保证界面思考块与导出内容完整一致；已有 <think> 不会重复添加。"),
+        )),
+        // 3.7.190：修复“完整项目结构 + task.md/README + 额外作品名 HTML”与禁止另建文件规则冲突。
+        Release("3.7.190", listOf(
+            b("修复复杂网页/3D 任务同时要求「完整项目结构、README/task.md、最后单独额外构建一个以作品名命名的 HTML」时，网页直写提示写死「所有代码只写进 index.html、禁止另建文件」、持续模式与分批提示写死「禁止另建第二个 HTML 或换新文件名」造成的规则冲突，模型不再反复纠结而卡住。"),
+            b("新增项目交付识别：识别到「完整项目结构 / README / task.md / 单独额外整合 / 作品名命名 HTML」等要求时，改用项目交付规则——主页面仍写进当前目标文件并保留，允许且必须创建 task.md、README.md 等说明文件，并在主页面验证通过后额外交付唯一一个自包含、以作品名命名的独立 HTML 成品副本；除该最终副本外仍禁止另建骨架/备份/变体。"),
+            b("同步更新 AgentLoop 系统提示、/goal 的 goal_mode、BatchPlanner 规划/批次提示和写入守卫：明确放行用户点名的最终作品名 HTML 新文件，不再误判为替代主页面的变体。"),
+            b("增加 /goal 收尾交付检查：模型输出 [GOAL_DONE] 时若 task.md、README 或最终作品名 HTML 还没有在本次运行中真正创建/更新，App 自动催它用 write 补齐并验证，最多提醒 2 次，避免提前结束漏交。"),
+        )),
         // 3.7.189：修复 NPU 预填充内存差几 MiB 时只空等重试、仍报「首次生成失败」。
         Release("3.7.189", listOf(
             b("修复 MobiInfer 预填充内存保护触发时只空等 400ms/1000ms 重试、仍报「NPU 上首次生成失败：可用内存不足」的问题：现在收到官方 moe_prefill_allocation_error 后，主进程先清理图片/相册位图缓存、销毁后台隐藏 WebView（本地预览和搜索页都释放，保留恢复地址）并 GC，再轮询系统 MemAvailable 最多 5 秒，达标后静默重试当前请求，最多 3 次。"),
