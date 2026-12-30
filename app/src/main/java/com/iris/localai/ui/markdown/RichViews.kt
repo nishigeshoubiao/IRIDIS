@@ -198,6 +198,16 @@ private fun WebPreview(doc: String, allowImages: Boolean, fills: Boolean = false
     var visible by remember { mutableStateOf(false) }
     var crashed by remember(doc) { mutableStateOf(false) }
     var contentHeight by remember(doc) { mutableIntStateOf(0) }
+    // 3.7.192：NPU 预填充内存紧张时释放正在显示的预览 WebView，显示可点按重载的占位。
+    val releaseGen by com.iris.localai.util.WebViewMemoryGate.generation.collectAsStateWithLifecycle()
+    var released by remember(doc) { mutableStateOf(false) }
+    var handledRelease by remember(doc) { mutableIntStateOf(releaseGen) }
+    LaunchedEffect(releaseGen) {
+        if (releaseGen != handledRelease) {
+            handledRelease = releaseGen
+            if (visible) released = true
+        }
+    }
     // a full-viewport page (Three.js canvas sized to innerHeight, html/body height:100%) has no
     // content height to measure; measuring it made the card track its own viewport. Fixed height instead.
     val h: Dp = when {
@@ -211,6 +221,16 @@ private fun WebPreview(doc: String, allowImages: Boolean, fills: Boolean = false
         contentAlignment = Alignment.Center,
     ) {
         when {
+            released -> Box(
+                Modifier.fillMaxSize().clickable { released = false },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    I18n.s(R.string.v3792_preview_released),
+                    color = c.textTertiary,
+                    fontSize = IrisFontSize.XS,
+                )
+            }
             crashed -> Text(RichText.CRASHED, color = c.textTertiary, fontSize = IrisFontSize.XS)
             visible -> key(doc) {
                 AndroidView(
@@ -252,6 +272,15 @@ private fun WebView.loadWhenSized(doc: String) {
 private fun HtmlFullscreen(doc: String, source: String, kind: HtmlBlocks.Kind, allowImages: Boolean, onDismiss: () -> Unit) {
     val c = Iris.colors
     var showSource by remember { mutableStateOf(false) }
+    // 3.7.192：内存急救时关闭全屏预览对话框，让其中的 WebView 退出组合并销毁。
+    val releaseGen by com.iris.localai.util.WebViewMemoryGate.generation.collectAsStateWithLifecycle()
+    var handledRelease by remember { mutableIntStateOf(releaseGen) }
+    LaunchedEffect(releaseGen) {
+        if (releaseGen != handledRelease) {
+            handledRelease = releaseGen
+            onDismiss()
+        }
+    }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         // the activity handles rotation itself, so the dialog window kept its first size (wider /
         // taller than the screen after a turn). Match the window to the screen on every configuration.

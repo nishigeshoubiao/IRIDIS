@@ -21,6 +21,50 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.198：智能体收尾自动把原 HTML 整理成外部浏览器可直接打开的独立版本。
+        Release("3.7.198", listOf(
+            b("修复智能体做的 Three.js/HTML 导出后不能在外部浏览器直接打开的问题：以前只靠模型自己 edit 原文件，常出现 importmap 仍在文件末尾、TEST 调试脚本没删、或者误以为 file:// 必须下载 UMD 旧版 Three.js。现在智能体收尾时 App 会自动整理目标 HTML 原文件：删除 TEST 调试 module，合并所有 importmap 并放到 <head> 最前面（位于所有 module 脚本之前），把仅内置预览可用的 iridis.local 地址换成公网 jsDelivr CDN，缺少 three 映射时补齐 three / three/addons/，缺少 viewport 时补 width=device-width；导出/分享到外部浏览器后直接打开即可加载主场景。"),
+            b("已有 HTML 自动整理：在聊天文件面板/文件页打开预览、分享或用其他应用打开已有 HTML 时，也会先把原文件整理成外部浏览器可直接打开的版本，已经做好的旧文件无需让模型重写。"),
+            b("网页制作提示同步调整：不再写「不要 CDN」这种容易误导模型去找 UMD 的说法，明确要求 importmap 放在 <head> 并指向公网 CDN；无需下载 UMD 或降级 Three.js，App 收尾会自动整理成外部浏览器可直接打开的版本。外部网站浏览仍保持桌面视口不受影响。"),
+        )),
+        // 3.7.197：修复小窗打开瞬间能看到画面、随后只剩深蓝背景（本地预览被强制成桌面 1280 宽视口）。
+        Release("3.7.197", listOf(
+            b("修复本地 HTML 在小窗里「打开瞬间看到画面、随后消失只剩深蓝背景」的问题：此前页面加载完成会被强制注入 width=1280 的桌面视口，小窗实际只有 210dp 宽，挂载后 innerWidth 仍是 1280，Three.js 的 resize 不改 canvas 尺寸，小窗只显示页面左上角深蓝天空。现在本地预览页统一注入响应式 viewport（width=device-width），且不再被桌面视口逻辑覆盖；挂到小窗时视口真正变成小窗宽度，重新 setSize 并更新相机比例。"),
+            b("外部网站仍保持 1280 桌面视口；本地预览的 devicePixelRatio 上限从 1 调到 2，响应式小窗/全屏预览画面更清晰，同时像素量仍远低于旧桌面视口。"),
+        )),
+        // 3.7.196：修复小窗预览只显示深色背景、模型却能靠 canvas 导出图“看到”场景的问题。
+        Release("3.7.196", listOf(
+            b("修复悬浮小窗/全屏浏览器看不到 Three.js 场景、只显示深蓝色背景，而模型截图里却能看到场景的问题：浏览器 WebView 先在离屏按整屏尺寸布局，Three.js 页面按加载时的旧视口 setSize，挂到小窗后 canvas 仍是整屏大小，小窗只露出左上角深色天空；现在挂载、尺寸变化和回到离屏布局时都会主动派发 resize，让页面重新 setSize 并更新相机比例。"),
+            b("本地预览/Markdown 预览会剔除追加在主 module 脚本之后的 TEST RENDER OK 调试 module 脚本，避免它再创建一块背景 #1a2035 的纯色空 canvas 干扰主场景显示；原文件结构检查仍会检测并督促模型真正修改原 HTML。"),
+        )),
+        // 3.7.195：修复本地 HTML 被交给外部浏览器打开仍黑屏，以及模型不改原文件却虚报已修复的问题。
+        Release("3.7.195", listOf(
+            b("修复聊天文件面板/文件页打开本地 HTML 时走系统外部浏览器（content://）导致页面仍黑屏的问题：现在 HTML 文件默认直接用内置浏览器 + 本地预览服务器打开，自动应用 importmap 前置修复；分享/显式用其他应用打开仍保留。"),
+            b("新增收尾硬门禁的原文件结构检查：网页任务结束时直接检查目标 HTML 是否仍有末尾 importmap、缺失 importmap 或 TEST RENDER OK 调试 module 脚本；即使内置预览被运行时注入兜底、没有脚本错误，也会先要求模型用 edit 修改原文件，改不掉则在最终回复前强制加「目标 HTML 原文件仍有结构问题」警告，不再允许声称已修复原文件或直接打开正常。"),
+            b("模型声称「已修复/验证成功」但本轮没有实际 edit/write、并且原文件仍残留测试脚本/末尾 importmap 时，会被上述门禁拦截并要求真正修改文件。"),
+        )),
+        // 3.7.194：修复末尾 importmap 导致 Three.js 页面黑屏，并禁止把带脚本错误的页面判定为验证通过。
+        Release("3.7.194", listOf(
+            b("修复 HTML 把 importmap 追加在文件末尾/多个 module 脚本之间、导致 Three.js 页面黑屏报 Failed to resolve module specifier \"three\" 的问题：本地预览与 Markdown 预览现在会扫描全部 importmap，把末尾或多份映射合并、从原位置删除并提前注入到 <head> 最前面（任何 module 脚本之前），同时内置 three 映射仍可兜底；已有合法提前 importmap 时保持原位不重复注入。"),
+            b("修复浏览器工具把带 [页面脚本错误] 的本地页面仍显示为「完成」的问题：browser(action=open) 打开本地 HTML 后若快照仍含脚本错误/模块解析错误，本次步骤直接返回失败并附上报错与修复提示（importmap 必须唯一且位于所有 module 脚本之前，删除文件末尾测试 importmap/TEST 脚本），不再让模型误以为验证通过。"),
+            b("新增网页任务收尾硬门禁：最终回答前检查最近一次 browser 结果，仍有 [页面脚本错误]/[脚本错误]/Failed to resolve module specifier/网页无法打开时最多自动纠偏 2 次；仍未通过则强制在最终回复前标注「⚠️ 最近一次浏览器验证仍检测到页面错误，尚未验证通过」，禁止把黑屏页面虚报成「验证成功、渲染正常」。"),
+            b("网页制作/修复提示与验证判定同步收紧：明确 importmap 只能有一个且在 <head> 内、禁止末尾追加 TEST 调试 module 脚本；isBrowserVerified 将 Failed to resolve module specifier 与「验证未通过」也视为未通过。"),
+        )),
+        // 3.7.193：修复内置浏览器抓不到 WebGL 画面导致模型误判黑屏、反复只读不写的问题。
+        Release("3.7.193", listOf(
+            b("修复内置浏览器对 Three.js/WebGL 页面截图全黑或只剩网格的问题：Android WebView 的软件 Canvas 抓不到 WebGL 帧缓冲，模型因此误判页面没渲染，连续几小时反复 open/shot/read。本地预览现注入 preserveDrawingBuffer 与画布导出钩子，截图时把 canvas 的真实画面贴回截图，并把预览 devicePixelRatio 限制为 1，避免 2560×5634 级超大画布占用内存、增加黑屏风险。"),
+            b("修复「继续/在原有文件上继续做」时仍沿用第一句「全新任务」生成的 index-2.html 目标、与工作区唯一的 index.html 冲突的问题：续做消息优先绑定真实存在的 HTML 文件，明确作废旧目标名，要求直接 edit 原文件、只做必要读取和一次验证。"),
+            b("新增网页任务无进展保护：目标文件连续 8 步没有成功写入/修改时注入纠偏，12 步仍无改动则停止无休止的读取/截图循环，要求如实汇报文件状态和未验证项；只读审计模式不受影响。"),
+            b("上下文压缩对本轮旧工具输出改为先保留开头 1800 字符再考虑省略，不再直接清空成「earlier tool output removed」，减少模型以为没读过文件而整文件重读。"),
+            b("网页任务提示明确：验证记录、README、task.md 只能写本轮真实工具结果；空页、无标题、截图全黑/只有网格或截图失败时禁止写验证通过，README 不得声称缺少 importmap 的裸模块 HTML 能双击直接运行。"),
+        )),
+        // 3.7.192：修复预填充内存只差 6 MiB（540 < 546）时释放不彻底、仍被官方保护拒绝。
+        Release("3.7.192", listOf(
+            b("修复长任务成功打开网页后，下一轮模型预填充仍报「可用内存不足（MoE 预填充安全下限 512 MiB + 本轮 34 MiB，当前仅 540 MiB）」的问题：3.7.189 只销毁后台单例浏览器 WebView，聊天正文里的内嵌 HTML/SVG 预览、GenUI 卡片和全屏预览 WebView 未释放，Chromium 渲染进程内存回不来。"),
+            b("内存紧张时统一通知聊天里的内嵌预览 WebView 退出组合并销毁（全屏预览自动关闭），原位置显示「预览已释放内存，点此重新加载」占位，点一下即可重建；后台浏览器 WebView 即使挂在已隐藏/离屏容器里也会先摘除再销毁；同时清理 Markdown 解析缓存。"),
+            b("预填充失败后的内存重试等待目标改为官方实际需要的 reserve + chunk（如 546 MiB），不再额外抬高到 560 MiB；每次等待从 5 秒延长到 8 秒，给 Chromium 渲染进程退出和系统回收留时间。"),
+            b("为 16 GB 机型再预留 256 MB 主进程/内置网页内存余量（hostReserve 从 2560 MB 调到 2816 MB），模型专家缓存预算相应小幅下调，避免长期任务后可用内存贴着 540 MiB 边缘；官方 512 MiB 预填充安全下限保持不变，不自动杀其他应用。"),
+        )),
         // 3.7.191：修复完整导出取不到思考文字（无开头 <think> 的预填思考格式）。
         Release("3.7.191", listOf(
             b("修复聊天「完整导出」导不出模型思考过程：以前 ChatExport.thinking 只用正则匹配 <think>…</think>，而 Qwen/MobiInfer 预填思考保存的回复常是「推理…</think>正文」（没有开头 <think>），导致完整 Markdown / TXT 没有思考过程、完整 JSON 的 thinking 为空；现在统一复用 ThinkParser，兼容 <think>…</think>、推理…</think>正文 和未闭合 <think>… 三种格式，旧聊天记录也能导出。"),

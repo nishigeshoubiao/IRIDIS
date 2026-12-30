@@ -21,11 +21,16 @@ object MemoryRelief {
     fun clearAppCaches() {
         runCatching { com.iris.localai.ui.markdown.ChatImageLoader.clearMemory() }
         runCatching { com.iris.localai.ui.chat.InAppPhotos.clearMemory() }
+        runCatching { com.iris.localai.ui.markdown.MarkdownCache.clearMemory() }
         runCatching { Runtime.getRuntime().gc() }
     }
 
-    /** 主进程收到预填充内存保护错误后的急救：清缓存 + 销毁后台隐藏 WebView（保留恢复地址）+ GC。 */
+    /**
+     * 主进程收到预填充内存保护错误后的急救：清缓存 + 释放聊天内嵌 HTML/GenUI 预览 WebView
+     * + 销毁后台隐藏的浏览器 WebView（保留恢复地址）+ GC。
+     */
     fun releaseForNpuRetry(context: Context) {
+        WebViewMemoryGate.requestInlineRelease()
         clearAppCaches()
         runCatching {
             val app = context.applicationContext as? com.iris.localai.IrisApp

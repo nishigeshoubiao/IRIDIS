@@ -2,17 +2,21 @@ package com.iris.localai.agent.web
 
 import com.iris.localai.agent.core.*
 import org.json.JSONObject
+import org.json.JSONArray
 import com.iris.localai.agent.tools.*
 import com.iris.localai.agent.workspace.*
 import com.iris.localai.ui.markdown.ThreeAssets
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.SystemClock
+import android.util.Base64
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.os.Environment
@@ -117,8 +121,10 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
                 loading = false
                 val err = mainFrameError
                 _status.value = Status(url, if (err != null) "网页无法打开" else v.title.orEmpty(), false)
-                // 3.7.45: 桌面模式兜底——页面没写 viewport（或写死手机宽度）时，补成 1280 宽的桌面视口。
-                runCatching {
+                // 3.7.45: 外部网站桌面模式兜底——页面没写 viewport（或写死手机宽度）时，补成 1280 宽的桌面视口。
+                // 3.7.197：本地预览页不能走这里！强制 width=1280 会让挂到 210dp 小窗后 innerWidth 仍是 1280，
+                // resize 无法重算 Three.js canvas，只能看到页面左上角深蓝天空；本地预览由服务器注入 device-width。
+                if (!LocalPreviewServer.isLocalPreviewUrl(url)) runCatching {
                     v.evaluateJavascript(
                         "(function(){try{if(!document.querySelector('meta[name=viewport]')){var m=document.createElement('meta');m.name='viewport';m.content='width=1280';document.head&&document.head.appendChild(m);}else{var w=Math.max(1280,window.screen&&window.screen.width||0);if(window.innerWidth<900&&w>0){document.querySelector('meta[name=viewport]').content='width=1280';}}}catch(e){}})()",
                         null,
@@ -221,6 +227,19 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val hSpec = View.MeasureSpec.makeMeasureSpec(dm.heightPixels, View.MeasureSpec.EXACTLY)
         w.measure(wSpec, hSpec)
         w.layout(0, 0, dm.widthPixels, dm.heightPixels)
+        refitWebView(w)
+    }
+
+    /**
+     * 3.7.196：WebView 先在离屏按整屏尺寸布局，再挂进悬浮小窗/全屏浏览器页；Three.js 页面只在
+     * load 时按旧视口 setSize，切换窗口后 canvas 仍是整屏尺寸，小窗里只露出左上角深色背景。
+     * 挂载/尺寸变化/离屏布局后主动派发 resize，让页面的 resize 处理重新 setSize 和更新相机。
+     */
+    fun refitWebView(w: WebView = webView()) {
+        val js = "(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})()"
+        for (delay in longArrayOf(80L, 360L, 900L)) {
+            w.postDelayed({ runCatching { w.evaluateJavascript(js, null) } }, delay)
+        }
     }
 
     // 3.7.183：页面主线程可能被 Three.js 首次 Shader 编译占用十几秒；超时从 10s 放宽到 25s，但保留超时避免卡死。
@@ -560,14 +579,18 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val marker = lastTap
         lastTap = null // 红圈只标在紧跟这次操作的那张图上
         var bmp = captureBitmap()
+        // 3.7.193：WebView 用 View.draw(Canvas) 抓不到 WebGL 帧缓冲（截图只剩黑底/网格），
+        // 本地预览注入的 __irisCanvasShots 会把 canvas 的真实像素导出成 JPEG，这里贴回截图对应位置。
+        var glDrawn = bmp?.let { overlayWebGLCanvases(it) } == true
         // 3.7.183：Three.js 页面首次着色器编译/首帧出现前 WebView 可能暂时全白或全黑；
         // 从只重试一次(350ms)改为最多等 25 秒、每 700ms 重试一次，出现非纯色画面就继续，始终无画面则返回 null。
         val blankDeadline = System.currentTimeMillis() + 25_000
         var blankRetries = 0
-        while (bmp != null && looksBlank(bmp) && System.currentTimeMillis() < blankDeadline) {
+        while (bmp != null && !glDrawn && looksBlank(bmp) && System.currentTimeMillis() < blankDeadline) {
             runCatching { bmp.recycle() }
             pause(if (blankRetries++ < 2) 500 else 700)
             bmp = captureBitmap()
+            glDrawn = bmp?.let { overlayWebGLCanvases(it) } == true
         }
         val raw = bmp ?: return@exclusive null
         runCatching {
@@ -621,6 +644,45 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
             c.drawRect(2f, h * f - ts * 1.35f - 2f, tw + ts * 0.6f + 2f, h * f - 4f, bg)
             c.drawText(label, ts * 0.3f + 2f, h * f - ts * 0.25f - 4f, tp)
         }
+    }
+
+    /**
+     * 3.7.193：把页面里可见 WebGL canvas 的当前帧贴回 WebView 截图。
+     * 本地预览的 WEBGL_CAPTURE_HOOK 暴露 window.__irisCanvasShots(maxSide, quality)，
+     * 返回 {x,y,w,h,data}（位置按视口归一化，data 是 JPEG base64）；非本地页面没有该函数时返回 false。
+     */
+    private fun overlayWebGLCanvases(target: Bitmap): Boolean {
+        val raw = runCatching {
+            js("(function(){try{return (typeof window.__irisCanvasShots==='function')?window.__irisCanvasShots(1024,0.84):'[]';}catch(e){return '[]';}})()", 20_000)
+        }.getOrNull() ?: return false
+        val json = jsString(raw).trim()
+        if (json.isEmpty() || json == "[]" || json == "null") return false
+        val arr = runCatching { JSONArray(json) }.getOrNull() ?: return false
+        if (arr.length() == 0) return false
+        var drawn = false
+        val canvas = Canvas(target)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        for (i in 0 until minOf(arr.length(), 4)) {
+            val o = arr.optJSONObject(i) ?: continue
+            val data = o.optString("data")
+            if (data.isBlank()) continue
+            val bytes = runCatching { Base64.decode(data, Base64.DEFAULT) }.getOrNull() ?: continue
+            val src = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull() ?: continue
+            val tw = target.width
+            val th = target.height
+            val x = (o.optDouble("x", 0.0).toFloat() * tw).toInt()
+            val y = (o.optDouble("y", 0.0).toFloat() * th).toInt()
+            val w = (o.optDouble("w", 0.0).toFloat() * tw).toInt()
+            val h = (o.optDouble("h", 0.0).toFloat() * th).toInt()
+            if (w > 0 && h > 0) {
+                runCatching {
+                    canvas.drawBitmap(src, Rect(0, 0, src.width, src.height), Rect(x, y, x + w, y + h), paint)
+                }
+                drawn = true
+            }
+            runCatching { src.recycle() }
+        }
+        return drawn
     }
 
     /** Draws the WebView (same view the user sees in the mini window) into a bitmap. Caller holds [gate]. */
@@ -694,22 +756,27 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     fun releaseMemoryForModel(thresholdMiB: Long = 700L, targetMiB: Long = 580L, waitMs: Long = 3000L) {
         val before = memAvailableMiB()
         if (before < 0 || before >= thresholdMiB) return
-        // 3.7.189：先清可重建的图片缓存并 GC；后台 WebView 无论本地预览还是搜索页都销毁（只保留恢复地址）。
+        // 3.7.192：内存紧张时连聊天正文里的内嵌 HTML/GenUI 预览 WebView 一起释放（占位可点按重载）。
+        runCatching { com.iris.localai.util.WebViewMemoryGate.requestInlineRelease() }
+        // 3.7.189：先清可重建的缓存并 GC；后台 WebView 无论本地预览还是搜索页都销毁（只保留恢复地址）。
         runCatching { com.iris.localai.util.MemoryRelief.clearAppCaches() }
         val done = CountDownLatch(1)
         main.post {
             try {
                 val w = view
                 val u = status.value.url
-                if (w != null && w.parent == null) {
+                // 3.7.192：不只看 parent == null；挂在已隐藏/离屏容器里的 WebView 也释放，先摘除再销毁。
+                if (w != null && (w.parent == null || !w.isShown)) {
+                    val wasAttached = w.parent != null
                     restoreUrl = u
+                    runCatching { (w.parent as? android.view.ViewGroup)?.removeView(w) }
                     runCatching { w.stopLoading() }
                     runCatching { w.onPause() }
                     runCatching { w.removeAllViews() }
                     runCatching { w.destroy() }
                     view = null
                     _status.value = Status()
-                    android.util.Log.i("IrisWebView", "released hidden browser to free memory (url=$u)")
+                    android.util.Log.i("IrisWebView", "released hidden browser to free memory (url=$u, attached=$wasAttached)")
                 }
             } finally {
                 done.countDown()

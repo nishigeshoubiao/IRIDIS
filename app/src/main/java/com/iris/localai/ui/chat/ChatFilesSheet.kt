@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.iris.localai.I18n
 import com.iris.localai.IrisApp
+import com.iris.localai.ui.browser.LocalHtmlPreview
 import com.iris.localai.R
 import com.iris.localai.data.ChatFiles
 import com.iris.localai.data.Conversation
@@ -80,12 +81,14 @@ private fun mime(name: String): String =
 private fun uriOf(ctx: Context, f: File) = runCatching { FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f) }.getOrNull()
 
 private fun share(ctx: Context, f: Found) {
+    if (LocalHtmlPreview.isHtml(f.ref.name)) LocalHtmlPreview.ensureStandalone(f.file)
     val uri = uriOf(ctx, f.file) ?: return
     val i = Intent(Intent.ACTION_SEND).setType(mime(f.ref.name)).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     runCatching { ctx.startActivity(Intent.createChooser(i, f.ref.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
 private fun openExternal(ctx: Context, f: Found): Boolean {
+    if (LocalHtmlPreview.isHtml(f.ref.name)) LocalHtmlPreview.ensureStandalone(f.file)
     val uri = uriOf(ctx, f.file) ?: return false
     val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime(f.ref.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     return runCatching { ctx.startActivity(i); true }.getOrDefault(false)
@@ -134,8 +137,13 @@ internal fun ChatFilesSheet(conv: Conversation, onDismiss: () -> Unit) {
                     }
                     items(list, key = { "f-" + it.file.path }) { f ->
                         FileRow(f, onOpen = {
-                            if (ChatFiles.isImage(f.ref.name) || ChatFiles.textPreviewable(f.ref.name)) preview = f
-                            else if (!openExternal(ctx, f)) message = I18n.s(R.string.b370_files_open_fail)
+                            if (LocalHtmlPreview.isHtml(f.ref.name)) {
+                                if (LocalHtmlPreview.open(ctx, f.file)) onDismiss() else message = I18n.s(R.string.b370_files_open_fail)
+                            } else if (ChatFiles.isImage(f.ref.name) || ChatFiles.textPreviewable(f.ref.name)) {
+                                preview = f
+                            } else if (!openExternal(ctx, f)) {
+                                message = I18n.s(R.string.b370_files_open_fail)
+                            }
                         }, onShare = { share(ctx, f) }, onDelete = { deleting = f })
                     }
                 }
@@ -148,7 +156,10 @@ internal fun ChatFilesSheet(conv: Conversation, onDismiss: () -> Unit) {
             }
         }
     }
-    preview?.let { f -> PreviewDialog(f, onDismiss = { preview = null }, onExternal = { if (!openExternal(ctx, f)) message = I18n.s(R.string.b370_files_open_fail) }) }
+    preview?.let { f -> PreviewDialog(f, onDismiss = { preview = null }, onExternal = {
+        val ok = if (LocalHtmlPreview.isHtml(f.ref.name)) LocalHtmlPreview.open(ctx, f.file) else openExternal(ctx, f)
+        if (!ok) message = I18n.s(R.string.b370_files_open_fail)
+    }) }
     deleting?.let { f ->
         ConfirmDialog(
             title = I18n.s(R.string.b370_files_del_title),

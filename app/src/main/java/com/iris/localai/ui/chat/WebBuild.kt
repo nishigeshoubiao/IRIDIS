@@ -3,6 +3,7 @@ package com.iris.localai.ui.chat
 import com.iris.localai.agent.tools.Plan
 import com.iris.localai.agent.tools.PlanStatus
 import com.iris.localai.agent.tools.PlanStep
+import com.iris.localai.ui.markdown.ThreeAssets
 import com.iris.localai.util.DeliverableIntent
 import java.io.File
 
@@ -28,6 +29,8 @@ internal object WebBuild {
         val projectDelivery: Boolean = false,
         /** 3.7.190：用户明确要求最后额外交付一个以作品名命名的独立 HTML 成品副本。 */
         val extraNamedHtml: Boolean = false,
+        /** 3.7.193：用户明确说「继续/在原有文件上继续做」，目标绑定到工作区已有 HTML，不另建 index-2。 */
+        val continuation: Boolean = false,
     )
 
     /** 每个阶段都往这一个标记前插入代码，保证文件从第 1 阶段起就是完整合法的 HTML。 */
@@ -37,7 +40,7 @@ internal object WebBuild {
         Stage(
             "可运行最小场景（含渲染循环）",
             "写出可直接打开的最小可运行页面：用一次 write(path=\"目标文件\", content=\"...\") 写完整闭合的 <!DOCTYPE html> ... </html>（含 <head>/<style>/<body>/<script type=\"module\">）。" +
-                "Three.js/3D 页面必须包含：import * as THREE from 'three';（不要 CDN）、renderer（WebGLRenderer + setSize + 挂到 body）、scene、camera（position + lookAt 对准场景）、基础灯光、至少一个可见 Mesh（地面/盒子等，不能是空场景）、const updaters = []; 以及完整的 requestAnimationFrame 渲染循环（循环里调用 renderer.render(scene, camera)）和 resize 处理；在渲染循环定义前单独留一行标记 `$MARKER`，后续阶段只往这里插代码。" +
+                "Three.js/3D 页面必须包含：import * as THREE from 'three';（不要在 module 里写 CDN 长链接；在 <head> 最前面放一个 <script type=\"importmap\">，把 three 映射到 https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js、three/addons/ 映射到 https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/）、renderer（WebGLRenderer + setSize + 挂到 body）、scene、camera（position + lookAt 对准场景）、基础灯光、至少一个可见 Mesh（地面/盒子等，不能是空场景）、const updaters = []; 以及完整的 requestAnimationFrame 渲染循环（循环里调用 renderer.render(scene, camera)）和 resize 处理；在渲染循环定义前单独留一行标记 `$MARKER`，后续阶段只往这里插代码。不要下载 UMD 或降级旧版 Three.js，App 收尾会自动把原文件整理为外部浏览器可直接打开的版本。" +
                 "普通网页/2D 页面则替换为可见主体内容、样式和主循环/交互绑定，同样要求本阶段结束即可打开看到内容。" +
                 "本阶段结束时页面打开就必须有画面、不是黑屏/空白，不能把 animate() 或 renderer.render() 留到后面阶段。" +
                 "写入时按完整函数、完整结构块组织，不要按行数把代码硬切成碎片；一次写不下就继续用 write/edit 续写或插到标记前补齐，直到最小页面完整可运行。若输出被截断，App 会自动保存已完整的行并提示用 write(path=…, append=true, content=…) 续写（append=true 写在 content 前面）；按提示补齐剩余内容，且 import、<script>、</script></body></html> 只保留一份。",
@@ -137,6 +140,53 @@ internal object WebBuild {
         )
     }
 
+    /** 3.7.193：用户要求沿用已有文件继续（而不是重做/另起新文件）时的识别。 */
+    private val CONTINUE_EXISTING = Regex("(?i)(继续|接着|接着做|接着改|接着修|原有文件|原文件|现有文件|原来那个|原来文件|当前文件|这个文件|在原来|不要重头|别重头|不要重新做|别重新做|不要重做|别重做|不用重做|不用重新)")
+    private val NEW_START_VERB = Regex("(?i)(重做|重新做|重新生成|从头开始|从零|新建|全新|重头开始|重头做|重置)")
+    private val NEGATED_NEW = Regex("(?i)(不要|别|不用|无需)(重新做|重做|从头开始|重新生成|重建|重头开始|重头做)")
+
+    /**
+     * 3.7.193：续做时把目标明确绑定到工作区里真实存在的 HTML 文件。
+     * 之前用户第一句「全新任务/不能用已有文件」会让 App 选 index-2.html，后面用户改口
+     * 「继续/在原有文件上继续做」时，模型仍拿到旧的 index-2.html 目标，而工作区只有 index.html，
+     * 于是反复犹豫、只读不写。这里优先用当前消息点名的文件，其次历史中最后一个存在的 HTML，
+     * 最后用最近修改的 HTML，并标记 continuation 让提示词要求直接 edit 原文件。
+     */
+    fun continueSpec(userText: String, historyText: String, root: File, toolNames: Set<String>): Spec? {
+        val t = userText.trim()
+        if (t.isEmpty() || t.length > MAX_TASK_CHARS) return null
+        if ("write" !in toolNames || "edit" !in toolNames) return null
+        if (!CONTINUE_EXISTING.containsMatchIn(t)) return null
+        val cleaned = NEGATED_NEW.replace(t, "")
+        if (NEW_START_VERB.containsMatchIn(cleaned)) return null
+        val combined = t + "\n" + historyText
+        if (!WEB_TOPIC.containsMatchIn(combined)) return null
+        fun isHtml(f: File) = f.isFile && f.length() > 0L && (f.name.endsWith(".html", true) || f.name.endsWith(".htm", true))
+        fun pick(text: String): File? {
+            val names = FILE_NAME.findAll(text).map {
+                it.groupValues[1].replace('\\', '/').trim('/').substringAfterLast('/')
+            }.toList()
+            for (n in names.reversed()) {
+                val f = File(root, n)
+                if (isHtml(f)) return f
+            }
+            return null
+        }
+        val targetFile = pick(t) ?: pick(historyText) ?: root.listFiles().orEmpty()
+            .filter { isHtml(it) }.maxByOrNull { it.lastModified() } ?: return null
+        val single = isSimpleSvg(combined)
+        return Spec(
+            target = targetFile.name,
+            title = "继续完善 · ${targetFile.name}",
+            task = combined.take(600),
+            stages = if (single) SINGLE_STAGES else STAGES,
+            singleShot = single,
+            projectDelivery = DeliverableIntent.wantsProjectDelivery(combined),
+            extraNamedHtml = DeliverableIntent.wantsNamedHtmlCopy(combined),
+            continuation = true,
+        )
+    }
+
     /**
      * 3.7.181：用户只说「继续」时，若原任务其实是 3D/网页制作（例如旧版被误拆成 7 批的 Vite+Three.js），
      * 不再恢复旧分批计划，改回 3 个可运行阶段。已有可运行页面就从第 2 阶段接着做，否则新建干净目标。
@@ -207,6 +257,17 @@ internal object WebBuild {
      */
     fun directNote(spec: Spec): String = buildString {
         val extraDeliverable = spec.projectDelivery || spec.extraNamedHtml
+        if (spec.continuation) {
+            append("\n\n<web_direct>\n这是继续修改已有网页的任务，目标文件是工作区里已经存在的 ${spec.target}。")
+            append("用户明确要求继续/在原有文件上做，不要重新开始、不要重写整页、不要另建 ${spec.target} 的副本，也不要改成 index-2.html 或其它新文件名；之前对话里出现过的其它目标文件名一律作废，以 ${spec.target} 为准。")
+            append("先按需要只 read 修改点或报错行附近 30–80 行，不要反复整文件重读；确认后直接用 edit(path=\"${spec.target}\", old=…, new=…) 或 edit(path=\"${spec.target}\", line=行号, new=…) 改动这个文件。")
+            if (extraDeliverable) {
+                append("\n用户额外要求的 task.md、README 说明和以作品名命名的唯一 HTML 成品副本仍按原要求补齐；主页面 ${spec.target} 必须保留，不能拿副本替代。")
+            }
+            append("修改后用 browser(action=\"open\", url=\"${spec.target}\") 验证；如果页面已经是完整可运行版本且没有真实报错，只验证一次就收尾，不要反复重开/截图。")
+            append("验证记录、README、task.md 只能写本轮工具真实返回的结果：browser 返回空页、无标题、截图全黑/只有网格、截图失败或无法打开时，禁止写「验证通过/渲染正常/多机位检查无穿模」，应如实说明未验证或继续定位真实错误。\n</web_direct>")
+            return@buildString
+        }
         append("\n\n<web_direct>\n这是一个网页/HTML 制作任务，目标文件是工作区里的 ${spec.target}。")
         if (extraDeliverable) {
             append("本轮没有启用「分批次开发」技能，但这是一个明确包含额外交付文件的项目任务：不要自动拆成阶段计划，也不要只写骨架后停下等用户确认；先写完整主页面并验证，再补齐用户要求的项目文档和最终成品副本。")
@@ -230,6 +291,8 @@ internal object WebBuild {
             append("Three.js/3D 页面必须从第一版就包含可见对象、scene/camera/灯光和 requestAnimationFrame + renderer.render 渲染循环与 resize 处理，不能把渲染循环留到以后；普通网页要有完整可见内容，打开不能是黑屏/空白。")
         }
         append("主页面写完后必须调用 browser(action=\"open\", url=\"${spec.target}\") 实际打开验证；若返回 [页面脚本错误]/黑屏/空白/网页无法打开，先用 read 看报错行附近内容，再用 edit 最小修复并重新打开，直到无错误、页面有可见画面。")
+        append("验证结论必须来自本轮真实工具结果：browser 返回空页、无标题、截图全黑/只有网格或截图失败时，不能当成验证通过，也不能在 README/task.md 写「验证通过/渲染正常/多机位检查无穿模」，应如实说明未验证或继续定位真实错误。README 若写运行方式，不要声称缺少 importmap 的裸模块 HTML 能在普通浏览器直接双击运行。")
+        append("HTML 结构必须干净：importmap 只能有一个且位于所有 <script type=\"module\"> 之前的 <head> 内；禁止在文件末尾再追加测试用 importmap、TEST/TEST RENDER OK 的 module 脚本或第二组 import；Three.js 只需一组主 module 脚本。importmap 必须指向公网 CDN（https://cdn.jsdelivr.net/npm/three@0.170.0/...），不要写 https://iridis.local 地址，不要下载 UMD/classic 旧版 Three.js。App 收尾会自动整理原文件，但不要依赖它掩盖脚本错误。")
         append(if (extraDeliverable) " 然后继续完成上面的额外交付文件并逐项核对，全部完成后再用一两句话汇报，不要问用户要不要继续。\n</web_direct>" else " 验证通过后用一两句话汇报完成，不要问用户要不要继续。\n</web_direct>")
     }
 
@@ -239,6 +302,7 @@ internal object WebBuild {
             "不要新建 *_fixed.html / *_complete.html 变体，也不要整页重写；修完再用 browser 打开验证。" +
             "工具调用功能正常，不要输出「模型无法生成工具调用 / 原因：api」之类的错误说明，直接发出一个 tool 调用。" +
             "每次 edit 后必须用 browser 重开验证，直到输出里不再出现 [页面脚本错误] / [脚本错误] 才算修好。" +
+            "如果报错是 Failed to resolve module specifier \"three\" 且 importmap 在文件末尾/有多个 importmap 或 TEST 调试脚本：把 importmap 移到 <head> 且放在所有 module 脚本之前（只留一个），删除末尾追加的测试 importmap/TEST module 脚本，再重新 open 验证。" +
             "若报错是 Unexpected token '<' 且源码里出现脚本内部又有一个 <!DOCTYPE html> 或重复的 <script>/import，说明文件被重复粘贴：先用 read(offset=起始行-5, limit=30) 找到重复段起止行，再用 edit(path=\"${spec.target}\", fromLine=起始行, toLine=结束行, new=\"\") 按行号删掉重复整段（不需要抄 old；只留开头一个 <!DOCTYPE html> 和一组 import），不要继续往脚本里加 const 常量。\n</fix_task>"
 
     private fun uniqueTarget(root: File, preferred: String): String {
@@ -360,6 +424,16 @@ internal object WebBuild {
         }
     }
 
+    /** 3.7.195：检查目标 HTML 原文件是否仍有末尾 importmap / TEST 调试脚本等结构问题。 */
+    fun htmlStructureIssue(root: File, target: String): String? {
+        val ext = target.substringAfterLast('.', "").lowercase()
+        if (ext !in setOf("html", "htm", "xhtml")) return null
+        val f = File(root, target.trimStart('/'))
+        if (!f.isFile) return null
+        val html = runCatching { f.readText() }.getOrNull() ?: return null
+        return ThreeAssets.structureIssue(html)
+    }
+
     /** 判断最近一次写入/编辑之后，是否已经用 browser 干净地打开过目标文件。 */
     fun isBrowserVerified(steps: List<com.iris.localai.agent.core.AgentStep>, target: String): Boolean {
         val lastEdit = steps.indexOfLast {
@@ -372,7 +446,8 @@ internal object WebBuild {
         if (lastBrowser < 0) return false
         if (lastEdit > lastBrowser) return false
         val body = steps[lastBrowser].detail.ifBlank { steps[lastBrowser].result }
-        if (body.contains("[页面脚本错误]") || body.contains("[脚本错误]") || body.contains("网页无法打开")) return false
+        if (body.contains("[页面脚本错误]") || body.contains("[脚本错误]") || body.contains("网页无法打开") ||
+            body.contains("Failed to resolve module specifier") || body.contains("验证未通过")) return false
         if (body.contains("(empty page)") && !body.contains("[矢量图]") && !body.contains("[画布]")) return false
         return true
     }

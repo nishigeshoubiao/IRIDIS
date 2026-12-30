@@ -3070,4 +3070,5 @@
     <string name="v37187_kv_title">KV Cache 精度（MobiInfer）</string>
     <string name="v37187_kv_auto">自动</string>
     <string name="v37187_kv_sub">自动：短对话 F16、长上下文自动 Q8_0；Q8_0 省一半 KV 内存；TQ4_0（实验）约省 75%，仅适用于 head_dim 为 128 倍数的模型；切换后需重新加载模型生效</string>
+    <string name="v3792_preview_released">预览已释放内存，点此重新加载</string>
 </resources>

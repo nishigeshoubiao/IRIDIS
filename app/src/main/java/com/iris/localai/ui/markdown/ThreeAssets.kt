@@ -1,6 +1,7 @@
 package com.iris.localai.ui.markdown
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -151,6 +152,11 @@ object ThreeAssets {
 
     private val IMPORTMAP = Regex("(<script\\b[^>]*\\btype\\s*=\\s*[\"']?importmap[\"']?[^>]*>)(.*?)(</script\\s*>)",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val MODULE_SCRIPT = Regex("<script\\b[^>]*\\btype\\s*=\\s*[\"']?module[\"']?",
+        RegexOption.IGNORE_CASE)
+    private val MODULE_BLOCK = Regex("<script\\b[^>]*\\btype\\s*=\\s*[\"']?module[\"']?[^>]*>(.*?)</script\\s*>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val TEST_RENDER = Regex("TEST\\s+RENDER\\s+OK", RegexOption.IGNORE_CASE)
     private val USES_THREE = Regex("(?:from|import)\\s*\\(?\\s*[\"']three(?:/|[\"'])|$LOCAL_ROOT".replace(".", "\\."))
 
     val DEFAULT_IMPORTS: Map<String, String> = linkedMapOf(
@@ -158,6 +164,15 @@ object ThreeAssets {
         "three/addons/" to LOCAL_ROOT + JSM,
         "three/examples/jsm/" to LOCAL_ROOT + JSM,
     )
+
+    /** 3.7.198：独立 HTML 给外部浏览器用的公网 CDN 映射（和内置 r170 对齐；不能写 iridis.local）。 */
+    const val PUBLIC_CDN = "https://cdn.jsdelivr.net/npm/three@0.170.0/"
+    val PUBLIC_IMPORTS: Map<String, String> = linkedMapOf(
+        "three" to PUBLIC_CDN + MODULE,
+        "three/addons/" to PUBLIC_CDN + JSM,
+        "three/examples/jsm/" to PUBLIC_CDN + JSM,
+    )
+    private val VIEWPORT_META = Regex("<meta\\b[^>]*\\bname\\s*=\\s*[\"']?viewport[\"']?[^>]*>", RegexOption.IGNORE_CASE)
     private val json = Json { prettyPrint = false }
 
     /** An import map (JSON) with the `three` entries added where [existing] lacks them; null when [existing] is not valid JSON. */
@@ -171,24 +186,185 @@ object ThreeAssets {
     }
 
     /** 页面里是否已有 import map（本地预览据此决定是否补一条内置 three 映射）。 */
-    fun hasImportMap(html: String): Boolean = IMPORTMAP.containsMatchIn(html)
+    /** 3.7.194：只有位于首个 `<script type="module">` 之前的 import map 才会被浏览器接受。 */
+    fun hasImportMap(html: String): Boolean {
+        val map = IMPORTMAP.find(html) ?: return false
+        val mod = MODULE_SCRIPT.find(html) ?: return true
+        return map.range.first < mod.range.first
+    }
+
+    /** 3.7.195：静态检查 HTML 原文件本身的结构问题（本地预览的运行时注入会掩盖它们）。 */
+    fun structureIssue(html: String): String? {
+        val parts = ArrayList<String>()
+        val maps = IMPORTMAP.findAll(html).toList()
+        val firstModule = MODULE_SCRIPT.find(html)
+        if (firstModule != null) {
+            val late = maps.firstOrNull { it.range.first > firstModule.range.first }
+            if (late != null) {
+                parts += "importmap 位于第 ${lineOf(html, late.range.first)} 行，在首个 module 脚本（第 ${lineOf(html, firstModule.range.first)} 行）之后"
+            }
+        } else if (maps.isEmpty() && USES_THREE.containsMatchIn(html)) {
+            parts += "缺少 importmap（裸模块名 three 无法解析）"
+        }
+        if (maps.isEmpty() && firstModule != null && USES_THREE.containsMatchIn(html)) {
+            val m = "缺少 importmap（裸模块名 three 无法解析）"
+            if (m !in parts) parts += m
+        }
+        MODULE_BLOCK.findAll(html).firstOrNull { TEST_RENDER.containsMatchIn(it.groupValues[1]) }?.let {
+            parts += "第 ${lineOf(html, it.range.first)} 行仍保留 TEST 调试 module 脚本"
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString("；")
+    }
+
+    private fun lineOf(s: String, index: Int): Int {
+        var line = 1
+        val end = index.coerceIn(0, s.length)
+        for (i in 0 until end) if (s[i] == '\n') line++
+        return line
+    }
 
     fun importMapTag(): String = "<script type=\"importmap\">" +
         json.encodeToString(JsonObject.serializer(), JsonObject(mapOf("imports" to JsonObject(DEFAULT_IMPORTS.mapValues { JsonPrimitive(it.value) })))) +
         "</script>"
 
     /**
-     * Prepares an HTML preview: CDN `three` URLs → local, and the page's import map gets the
-     * `three` / `three/addons/` entries (merged into the first map, as older WebViews accept only one).
-     * Returns the new source and the import map to inject first in <head> (null when none is needed).
+     * 3.7.194：把多份 import map（或模型追加在文件末尾的 import map）合并成一份；
+     * 后一份只补充前一份没有的键，不覆盖内置 three 映射。
+     */
+    private fun mergeImportMaps(a: String, b: String): String? {
+        val ra = runCatching { json.parseToJsonElement(a.trim()).jsonObject }.getOrNull() ?: return b
+        val rb = runCatching { json.parseToJsonElement(b.trim()).jsonObject }.getOrNull() ?: return a
+        val imports = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+        runCatching { ra["imports"]?.jsonObject }.getOrNull()?.forEach { (k, v) -> imports[k] = v }
+        runCatching { rb["imports"]?.jsonObject }.getOrNull()?.forEach { (k, v) -> if (k !in imports) imports[k] = v }
+        val out = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+        ra.forEach { (k, v) -> if (k != "imports") out[k] = v }
+        out["imports"] = JsonObject(imports)
+        return json.encodeToString(JsonObject.serializer(), JsonObject(out))
+    }
+
+    /**
+     * Prepares an HTML preview: CDN `three` URLs → local, and ensures a single import map.
+     * 3.7.194：HTML 规范要求 import map 必须出现在任何 `<script type="module">` 之前；
+     * 小模型常把测试用 importmap 追加到文件末尾（第 691 行）而首个 module 脚本在第 14 行，
+     * 浏览器会直接报 Failed to resolve module specifier "three" 并黑屏。此时把 importmap 提取、
+     * 合并并从原位置删除，交给调用方注入到 `<head>` 最前面；只有“唯一的 map 且位于首个 module
+     * 脚本之前”才原地合并并返回 null。
      */
     fun prepare(html: String): Pair<String, String?> {
-        val src = rewrite(html)
-        val m = IMPORTMAP.find(src)
-        if (m != null) {
-            val merged = mergeImportMap(m.groupValues[2]) ?: return src to null
-            return src.replaceRange(m.range, m.groupValues[1] + merged + m.groupValues[3]) to null
+        var base = rewrite(html)
+        // 3.7.196：末尾追加的 TEST RENDER OK 调试 module 脚本会再创建一块纯色空 canvas
+        // （背景 #1a2035），在手机上容易盖住/挤掉主场景；预览时只剔除主 module 之后的测试脚本。
+        val modules = MODULE_BLOCK.findAll(base).toList()
+        if (modules.size > 1) {
+            val test = modules.drop(1).lastOrNull { TEST_RENDER.containsMatchIn(it.groupValues[1]) }
+            if (test != null) base = base.removeRange(test.range)
         }
-        return src to (if (USES_THREE.containsMatchIn(src)) importMapTag() else null)
+        val src = base
+        val maps = IMPORTMAP.findAll(src).toList()
+        if (maps.isEmpty()) return src to (if (USES_THREE.containsMatchIn(src)) importMapTag() else null)
+        val firstModuleAt = MODULE_SCRIPT.find(src)?.range?.first ?: Int.MAX_VALUE
+        val firstMapAt = maps.first().range.first
+        if (maps.size == 1 && firstMapAt < firstModuleAt) {
+            val merged = mergeImportMap(maps[0].groupValues[2])
+            if (merged == null) {
+                // 提前但 JSON 非法的 importmap：删掉旧标签，返回内置映射交给调用方注入 <head>。
+                val cleaned = src.removeRange(maps[0].range)
+                return cleaned to (if (USES_THREE.containsMatchIn(cleaned)) importMapTag() else null)
+            }
+            return src.replaceRange(maps[0].range, maps[0].groupValues[1] + merged + maps[0].groupValues[3]) to null
+        }
+        var merged: String? = null
+        for (m in maps) {
+            val one = mergeImportMap(m.groupValues[2]) ?: continue
+            merged = if (merged == null) one else mergeImportMaps(merged, one)
+        }
+        var cleaned = src
+        for (m in maps.reversed()) cleaned = cleaned.removeRange(m.range)
+        // mergeImportMap 返回的是 JSON 内容；这里必须包回 <script type="importmap">…</script>，
+        // 否则调用方把裸 JSON 注入 <head> 仍然无法解析 'three'。
+        val tag = merged?.let { maps[0].groupValues[1] + it + maps[0].groupValues[3] }
+            ?: if (USES_THREE.containsMatchIn(cleaned)) importMapTag() else null
+        return cleaned to tag
+    }
+
+    /**
+     * 3.7.198：把模型生成的 HTML 原文件整理成「外部浏览器也可以直接打开」的独立版本：
+     *  - 删除追加在主 module 之后的 TEST 调试 module 脚本；
+     *  - 合并全文件所有 importmap（末尾/多份/非法）成一份并放进 <head> 最前面，保证位于所有 module 脚本之前；
+     *  - 把 `https://iridis.local/three/...`（仅 App 预览可访问）换成公网 jsDelivr CDN；
+     *  - 缺少 three 映射时补上公网 CDN 映射，不要求模型下载 UMD/旧版 Three.js；
+     *  - 缺少 viewport 时补 device-width，手机外部浏览器打开不会按 980px 缩放。
+     * 返回 null 表示原文件已符合要求、无需改写。函数幂等：连续调用第二次返回 null。
+     */
+    fun standalone(html: String): String? {
+        var base = html.replace(LOCAL_ROOT, PUBLIC_CDN)
+        val modules = MODULE_BLOCK.findAll(base).toList()
+        if (modules.size > 1) {
+            val test = modules.drop(1).lastOrNull { TEST_RENDER.containsMatchIn(it.groupValues[1]) }
+            if (test != null) base = base.removeRange(test.range)
+        }
+        val maps = IMPORTMAP.findAll(base).toList()
+        var mergedObj: JsonObject? = null
+        for (m in maps) {
+            val obj = standaloneMapObject(m.groupValues[2]) ?: continue
+            mergedObj = if (mergedObj == null) obj else mergeStandaloneMaps(mergedObj, obj)
+        }
+        var cleaned = if (maps.isEmpty()) base else IMPORTMAP.replace(base, "")
+        val uses = USES_THREE.containsMatchIn(cleaned)
+        var merged = mergedObj
+        val hasThreeKey = merged?.get("imports")?.let { runCatching { it.jsonObject.keys.any { k -> k == "three" || k.startsWith("three/") } }.getOrDefault(false) } ?: false
+        if (merged == null && uses) merged = standaloneMapObject("{}")
+        if (merged != null && (uses || hasThreeKey)) {
+            val imports = LinkedHashMap<String, JsonElement>()
+            runCatching { merged["imports"]?.jsonObject }.getOrNull()?.forEach { (k, v) -> imports[k] = v }
+            PUBLIC_IMPORTS.forEach { (k, v) -> if (k !in imports) imports[k] = JsonPrimitive(v) }
+            val root = LinkedHashMap<String, JsonElement>()
+            merged.forEach { (k, v) -> if (k != "imports") root[k] = v }
+            root["imports"] = JsonObject(imports)
+            merged = JsonObject(root)
+        }
+        val mapTag = merged?.let { "<script type=\"importmap\">" + json.encodeToString(JsonObject.serializer(), it) + "</script>" }.orEmpty()
+        val viewportTag = if (VIEWPORT_META.find(cleaned) == null) "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" else ""
+        val inject = mapTag + viewportTag
+        if (inject.isNotEmpty()) cleaned = injectIntoHead(cleaned, inject)
+        return if (cleaned == html) null else cleaned
+    }
+
+    private fun standaloneMapObject(text: String): JsonObject? {
+        val root = runCatching { json.parseToJsonElement(text.trim().ifEmpty { "{}" }).jsonObject }.getOrNull() ?: return null
+        val imports = LinkedHashMap<String, JsonElement>()
+        runCatching { root["imports"]?.jsonObject }.getOrNull()?.forEach { (k, v) ->
+            val nv = if (v is JsonPrimitive && v.isString) JsonPrimitive(publicUrl(v.content)) else v
+            imports[k] = nv
+        }
+        val out = LinkedHashMap<String, JsonElement>()
+        root.forEach { (k, v) -> if (k != "imports") out[k] = v }
+        out["imports"] = JsonObject(imports)
+        return JsonObject(out)
+    }
+
+    private fun publicUrl(value: String): String =
+        if (value.startsWith(LOCAL_ROOT)) PUBLIC_CDN + value.removePrefix(LOCAL_ROOT) else value
+
+    private fun mergeStandaloneMaps(a: JsonObject, b: JsonObject): JsonObject {
+        val imports = LinkedHashMap<String, JsonElement>()
+        runCatching { a["imports"]?.jsonObject }.getOrNull()?.forEach { (k, v) -> imports[k] = v }
+        runCatching { b["imports"]?.jsonObject }.getOrNull()?.forEach { (k, v) -> if (k !in imports) imports[k] = v }
+        val out = LinkedHashMap<String, JsonElement>()
+        a.forEach { (k, v) -> if (k != "imports") out[k] = v }
+        b.forEach { (k, v) -> if (k != "imports" && k !in out) out[k] = v }
+        out["imports"] = JsonObject(imports)
+        return JsonObject(out)
+    }
+
+    private fun injectIntoHead(html: String, inject: String): String {
+        val head = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE).find(html)
+        if (head != null) return html.substring(0, head.range.last + 1) + inject + html.substring(head.range.last + 1)
+        val htmlTag = Regex("<html\\b[^>]*>", RegexOption.IGNORE_CASE).find(html)
+        if (htmlTag != null) return html.substring(0, htmlTag.range.last + 1) + "<head>" + inject + "</head>" + html.substring(htmlTag.range.last + 1)
+        val doctype = Regex("^\\s*<!doctype\\b[^>]*>", RegexOption.IGNORE_CASE).find(html)
+        if (doctype != null) return html.substring(0, doctype.range.last + 1) + inject + html.substring(doctype.range.last + 1)
+        return inject + html
     }
 }

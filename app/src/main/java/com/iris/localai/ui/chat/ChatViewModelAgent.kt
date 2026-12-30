@@ -661,7 +661,12 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         val batchWebSpec = if (batchWanted && !auditNow && tools.isNotEmpty())
             WebBuild.detect(userTextNow, c.agent.sandbox.root, webToolNames, forceNew = true) else null
         // 默认路径只用来识别目标文件并生成非阶段的网页制作提示，不创建任何自动计划或阶段进度。
-        val webSpec = if (auditNow || tools.isEmpty() || batchWanted) null else
+        // 3.7.193：用户说「继续/在原有文件上继续做」时，优先绑定工作区里真实存在的 HTML，
+        // 不沿用第一句「全新任务」生成的 index-2.html 目标，避免模型对着不存在的目标只读不写。
+        val recentHistoryText = history0.takeLast(10).joinToString("\n") { it.content.take(1200) }
+        val continueSpec = if (auditNow || tools.isEmpty() || batchWanted) null else
+            WebBuild.continueSpec(userTextNow, recentHistoryText, c.agent.sandbox.root, webToolNames)
+        val webSpec = continueSpec ?: if (auditNow || tools.isEmpty() || batchWanted) null else
             WebBuild.detect(userTextNow, c.agent.sandbox.root, webToolNames, forceNew = false)
         // 3.7.184：默认不再走 WebBuild 3 阶段/2 阶段或修复 4 阶段自动编排；这些分支保留给历史代码但运行时恒为 null。
         val webBuild: WebBuild.Spec? = null
@@ -815,6 +820,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             ocrDirect = imageTextOnly,
             goalMode = goalModeOn,
             fixTask = fixTaskOn,
+            readOnlyAudit = auditNow,
         )
         val loop = buildLoop(continuousMode && webBuild == null && !useBatchRunner && !directMediaTask, fixBuild != null)
         agentTranscript = null

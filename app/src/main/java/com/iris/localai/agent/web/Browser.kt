@@ -149,6 +149,27 @@ object BrowserTool : AgentTool {
                     val shotErr = if (env.vision) runCatching { b.screenshot() }.getOrNull() else null
                     return ToolResult(false, "Error: 打开 ${target} 失败——浏览器还停在旧的搜索页「${opened.title.ifBlank { opened.url }}」，没有进入目标网站。请检查网址是否完整（如 https://www.bilibili.com/）后再 browser(action=\"open\", url=\"...\") 试一次；不要对用户说已打开。", "打开失败（仍停在搜索页）", visionImages = listOfNotNull(shotErr))
                 }
+                // 3.7.194：本地页面打开后仍有脚本错误（例如 importmap 被追加到文件末尾导致
+                // Failed to resolve module specifier "three"），必须返回失败步骤，不能显示「完成」让模型
+                // 误以为验证通过、进而编造“渲染正常/无黑屏”。
+                if (localTarget != null) {
+                    val marks = listOf("[页面脚本错误]", "[脚本错误]", "Failed to resolve module specifier", "An import map is added after")
+                    val errs = opened.lines.filter { l -> marks.any { l.contains(it, ignoreCase = true) } }.take(4)
+                    if (errs.isNotEmpty()) {
+                        val shotErr = if (env.vision) runCatching { b.screenshot() }.getOrNull() else null
+                        val moduleErr = errs.any { it.contains("module specifier", true) || it.contains("import map", true) }
+                        val hint = if (moduleErr)
+                            "\n【修复提示】这是 importmap/模块解析错误：importmap 必须只有一个，并且放在所有 <script type=\"module\"> 之前的 <head> 里；删除文件末尾追加的测试 importmap、TEST 调试脚本或重复的 module 脚本，把缺失的 import 放回主脚本。"
+                        else "\n【修复提示】按报错行 read 附近 30 行后用 edit 最小修复，修完重新 browser open 验证；出现干净页面（无 [页面脚本错误]）前禁止说已修好/验证通过。"
+                        return ToolResult(
+                            false,
+                            "Error: 本地页面 $localTarget 打开后仍有脚本错误，本次打开不算验证通过，禁止对用户/文档说已修好、渲染正常或无黑屏：\n" +
+                                errs.joinToString("\n") + "\n" + BrowserText.render(opened, page, env.outputTokens) + hint,
+                            "页面脚本错误：验证未通过",
+                            visionImages = listOfNotNull(shotErr),
+                        )
+                    }
+                }
                 opened
             }
             "read", "snapshot", "look", "next" -> b.snapshot()
@@ -500,10 +521,16 @@ object BrowserText {
         if (!hasErr) return ""
         val tokenLt = text.contains("Unexpected token '<'") || text.contains("Unexpected token <")
         val dupDoc = text.contains("<!DOCTYPE html>", ignoreCase = true) || Regex("<{1,2}script").containsMatchIn(text)
-        return if (tokenLt && dupDoc)
-            "\n\n【系统提示·验证未通过】本地页面仍有脚本错误，而且源码里出现脚本内部又有 <!DOCTYPE html> 或重复的 <script>/import：这是 HTML 被重复粘贴/拼接的结构损坏，不是缺少常量。不要再往脚本里加 const/几何体；先用 read(offset=起始行-5, limit=30) 看重复段的起始与结束边界（找重复的 </html> 后面接回原代码的位置），再用 edit(path=\"该文件\", fromLine=起始行, toLine=结束行, new=\"\") 按行号删掉重复的那一整段（不需要抄 old），只保留文件开头一个 <!DOCTYPE html> 和原有的一组 import，然后 browser 重开验证直到不再出现 [页面脚本错误]。"
-        else
-            "\n\n【系统提示·验证未通过】本地页面仍有脚本错误（见上方 [页面脚本错误] 与 >> 报错行）；修掉报错行后再用 browser 重开验证，出现干净页面（无 [页面脚本错误]）之前不要结束或说已修好。"
+        val moduleErr = text.contains("Failed to resolve module specifier", true) ||
+            text.contains("An import map is added after", true) || text.contains("importmap", true)
+        return when {
+            moduleErr ->
+                "\n\n【系统提示·验证未通过】本地页面出现模块/importmap 解析错误（如 Failed to resolve module specifier \"three\"）：importmap 必须只有一个，并且位于所有 <script type=\"module\"> 之前的 <head> 内；把追加在文件末尾的测试 importmap / TEST module 脚本删掉，把 importmap 移到主脚本之前，再 browser 重开验证。"
+            tokenLt && dupDoc ->
+                "\n\n【系统提示·验证未通过】本地页面仍有脚本错误，而且源码里出现脚本内部又有 <!DOCTYPE html> 或重复的 <script>/import：这是 HTML 被重复粘贴/拼接的结构损坏，不是缺少常量。不要再往脚本里加 const/几何体；先用 read(offset=起始行-5, limit=30) 看重复段的起始与结束边界（找重复的 </html> 后面接回原代码的位置），再用 edit(path=\"该文件\", fromLine=起始行, toLine=结束行, new=\"\") 按行号删掉重复的那一整段（不需要抄 old），只保留文件开头一个 <!DOCTYPE html> 和原有的一组 import，然后 browser 重开验证直到不再出现 [页面脚本错误]。"
+            else ->
+                "\n\n【系统提示·验证未通过】本地页面仍有脚本错误（见上方 [页面脚本错误] 与 >> 报错行）；修掉报错行后再用 browser 重开验证，出现干净页面（无 [页面脚本错误]）之前不要结束或说已修好。"
+        }
     }
 
     /** Splits the page into parts of about [tokens] and renders part [page] with a header. */

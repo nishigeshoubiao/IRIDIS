@@ -20,6 +20,15 @@ import java.net.URLDecoder
 object LocalPreviewServer {
     /** 3.7.117: stable preview port so old 127.0.0.1 links and the browser page survive app restarts when possible. */
     private const val PREFERRED_PORT = 42349
+
+    /** 3.7.197：是否为本地预览页地址（回环地址）；本地页必须用响应式视口，不能再被强制成桌面 1280 宽。 */
+    fun isLocalPreviewUrl(url: String?): Boolean {
+        val u = url?.trim()?.lowercase() ?: return false
+        return u.startsWith("http://127.0.0.1:") || u.startsWith("http://localhost:")
+    }
+
+    /** 3.7.197：本地预览/小窗共用的响应式 viewport；页面按实际窗口宽度排版，挂到小窗时 resize 才会真正改变 innerWidth。 */
+    internal const val RESPONSIVE_VIEWPORT = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1\">"
     private class Serving(val root: File, val socket: ServerSocket, val port: Int)
     private val lock = Any()
     private var current: Serving? = null
@@ -264,6 +273,54 @@ console.error=function(){
 };
 })();</script>"""
 
+    /**
+     * 3.7.193：WebView 的软件 Canvas（View.draw）抓不到 WebGL 帧缓冲；同时桌面 UA + 宽视口会让
+     * 3D 页面把 canvas 放大到 2560×5634 级别，既吃内存又更容易在设备上黑屏。
+     * 3.7.197：本地预览已改为响应式视口，页面宽度跟随窗口（小窗 210dp、整屏约 360-430dp），
+     * devicePixelRatio 封顶到 2 既能让小窗画面清晰，又远小于旧桌面视口 2560×5634 的像素量；
+     * 同时强制 preserveDrawingBuffer=true，供浏览器截图时通过 canvas.toDataURL 读取真实画面。
+     */
+    private val WEBGL_CAPTURE_HOOK = """<script>(function(){
+if(window.__irisGlHook)return;window.__irisGlHook=true;
+try{Object.defineProperty(window,'devicePixelRatio',{get:function(){return 2;},configurable:true});}catch(e){}
+try{
+  var get=HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext=function(type,attrs){
+    try{
+      var t=String(type||'').toLowerCase();
+      if(t==='webgl'||t==='webgl2'||t==='experimental-webgl'){
+        var o={};if(attrs)for(var k in attrs)o[k]=attrs[k];
+        o.preserveDrawingBuffer=true;
+        return get.call(this,type,o);
+      }
+    }catch(e){}
+    return attrs===undefined?get.call(this,type):get.call(this,type,attrs);
+  };
+}catch(e){}
+window.__irisCanvasShots=function(maxSide,quality){
+  try{
+    var out=[],cvs=document.querySelectorAll('canvas');
+    var vw=window.innerWidth||1,vh=window.innerHeight||1;
+    for(var i=0;i<cvs.length&&out.length<4;i++){
+      var c=cvs[i];if(!c||c.width<=0||c.height<=0)continue;
+      var r=c.getBoundingClientRect();
+      if(r.width<8||r.height<8)continue;
+      var st=getComputedStyle(c);
+      if(st.display==='none'||st.visibility==='hidden'||parseFloat(st.opacity||'1')<0.05)continue;
+      var sc=Math.min(1,(maxSide||1024)/Math.max(c.width,c.height));
+      var w=Math.max(1,Math.round(c.width*sc)),h=Math.max(1,Math.round(c.height*sc));
+      var t=document.createElement('canvas');t.width=w;t.height=h;
+      var x=t.getContext('2d');if(!x)continue;
+      x.fillStyle='#000';x.fillRect(0,0,w,h);x.drawImage(c,0,0,w,h);
+      var data=t.toDataURL('image/jpeg',quality||0.84);
+      var b=data.indexOf(',');if(b<0)continue;
+      out.push({x:r.left/vw,y:r.top/vh,w:r.width/vw,h:r.height/vh,data:data.slice(b+1)});
+    }
+    return JSON.stringify(out);
+  }catch(e){return '[]';}
+};
+})();</script>"""
+
     private fun isHtml(name: String): Boolean =
         name.substringAfterLast('.', "").lowercase() in setOf("html", "htm", "xhtml")
 
@@ -272,15 +329,18 @@ console.error=function(){
      * WebViewBrowser.shouldInterceptRequest 供给 assets），并在页面最早注入 import map，让
      * `import ... from 'three'` / `three/addons/...` 能正确解析；同时保留 3.7.116 的错误浮层。
      */
-    private fun hookHtml(bytes: ByteArray): ByteArray {
+    internal fun hookHtml(bytes: ByteArray): ByteArray {
         val raw = String(bytes, Charsets.UTF_8)
-        val (prepared, mergedMap) = ThreeAssets.prepare(raw)
+        val (prepared0, mergedMap) = ThreeAssets.prepare(raw)
+        // 3.7.197：本地预览统一用响应式 viewport；页面自带的 width=1280 等桌面 viewport 会覆盖注入，先移除。
+        val prepared = Regex("<meta\\b[^>]*\\bname\\s*=\\s*[\"']?viewport[\"']?[^>]*>", RegexOption.IGNORE_CASE)
+            .replace(prepared0, "")
         // 本地预览一律提供 three 映射：即使裸模块名写在外部 main.js 里（HTML 中没有 'three'），
         // import map 也会对该文档的所有 module 脚本生效。
         val mapTag = mergedMap ?: if (ThreeAssets.hasImportMap(prepared)) null else ThreeAssets.importMapTag()
+        val glHook = if ("__irisGlHook" in prepared) "" else WEBGL_CAPTURE_HOOK
         val hook = if ("__irisErrHook" in prepared) "" else ERROR_HOOK
-        val inject = (mapTag ?: "") + hook
-        if (inject.isEmpty()) return prepared.toByteArray(Charsets.UTF_8)
+        val inject = RESPONSIVE_VIEWPORT + (mapTag ?: "") + glHook + hook
         val head = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE).find(prepared)
         val html = Regex("<html\\b[^>]*>", RegexOption.IGNORE_CASE).find(prepared)
         val out = when {

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -113,8 +114,9 @@ fun BrowserPage(onBack: () -> Unit) {
             Box(Modifier.weight(1f).fillMaxWidth().clip(IrisRadius.mediumShape).background(c.surface)) {
                 AndroidView(factory = {
                     (web.parent as? android.view.ViewGroup)?.removeView(web)
+                    browser.refitWebView(web)
                     web
-                }, modifier = Modifier.fillMaxSize())
+                }, modifier = Modifier.fillMaxSize().onSizeChanged { browser.refitWebView(web) })
             }
             GroupFootnote(ToolPageText.BROWSER_NOTE, modifier = Modifier.padding(bottom = IrisDimens.space8))
         }

@@ -40,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -182,13 +183,34 @@ private fun GenuiWeb(doc: String, onSend: (String) -> Unit, onGone: () -> Unit) 
     val c = Iris.colors
     var visible by remember(doc) { mutableStateOf(false) }
     var contentHeight by remember(doc) { mutableIntStateOf(0) }
+    // 3.7.192：NPU 预填充内存紧张时释放 GenUI 沙箱 WebView，显示可点按重载的占位。
+    val releaseGen by com.iris.localai.util.WebViewMemoryGate.generation.collectAsState()
+    var released by remember(doc) { mutableStateOf(false) }
+    var handledRelease by remember(doc) { mutableIntStateOf(releaseGen) }
+    LaunchedEffect(releaseGen) {
+        if (releaseGen != handledRelease) {
+            handledRelease = releaseGen
+            if (visible) released = true
+        }
+    }
     val h = if (contentHeight > 0) contentHeight.dp.coerceIn(96.dp, 2200.dp) else 220.dp
     val sendState = rememberUpdatedState(onSend)
     Box(
         Modifier.fillMaxWidth().height(h)
             .onGloballyPositioned { visible = it.boundsInWindow().height > 0f },
     ) {
-        if (visible) {
+        if (released) {
+            Box(
+                Modifier.fillMaxSize().clickable { released = false },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    I18n.s(R.string.v3792_preview_released),
+                    color = c.textTertiary,
+                    fontSize = IrisFontSize.XS,
+                )
+            }
+        } else if (visible) {
             key(doc) {
                 AndroidView(
                     factory = { ctx ->

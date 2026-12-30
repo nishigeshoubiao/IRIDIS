@@ -572,10 +572,11 @@ internal class MobiCore(private val context: Context) {
         val mi = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(mi)
         // 系统预留（≥3072 MB 或总内存 20%）之外，再给 IRIDIS 主进程（Compose + WebView 实测约 2.0 GB）
-        // 留出 2048 + 512 MB，并把专家缓存上限压到 11.2 GB：否则 16 GB 机型的官方预算会把可用内存挤满。
+        // 留出 2048 + 768 MB，并把专家缓存上限压到 11.2 GB：否则 16 GB 机型的官方预算会把可用内存挤到
+        // 只剩 540 MiB，差 6 MiB 过不了官方 512 + 34 的预填充安全线（3.7.192 起多留 256 MB 余量）。
         val totalMb = (mi.totalMem / 1_000_000L).toInt().takeIf { it > 0 } ?: 16_000
         val reserve = maxOf(3072, totalMb / 5)
-        val hostReserve = 2_048 + 512
+        val hostReserve = 2_048 + 768
         val usable = ((totalMb - reserve - hostReserve) / 100) * 100
         val budgetMb = usable.coerceIn(3_800, 11_200)
 
@@ -1667,12 +1668,14 @@ class MobiEngine(private val context: Context) : InferenceEngine {
                     if (prefill != null && prefill.recoverable && !sawFirstPiece && prefillRetries < maxPrefillRetries) {
                         prefillRetries++
                         val attempt = prefillRetries
-                        val targetMiB = ((prefill.neededMiB ?: 0) + 8).coerceAtLeast(560)
+                        // 3.7.192：等待目标改为官方实际需要的 reserve + chunk（如 512+34=546），不再抬高到 560；
+                        // 每次等待放宽到 8 秒，给 Chromium 销毁后渲染进程退出/内核回收留时间。
+                        val targetMiB = prefill.neededMiB ?: 560
                         Log.w("IrisMobiInfer", "prefill memory guard; release + retry $attempt/$maxPrefillRetries target=${targetMiB}MiB avail=${com.iris.localai.util.MemoryRelief.availableMiB()}MiB")
                         launch(Dispatchers.IO) {
                             val before = com.iris.localai.util.MemoryRelief.availableMiB()
                             runCatching { com.iris.localai.util.MemoryRelief.releaseForNpuRetry(context) }
-                            val after = com.iris.localai.util.MemoryRelief.awaitAvailableMiB(targetMiB, 5000L)
+                            val after = com.iris.localai.util.MemoryRelief.awaitAvailableMiB(targetMiB, 8_000L)
                             Log.w("IrisMobiInfer", "memory relief before=${before}MiB after=${after}MiB target=${targetMiB}MiB (retry $attempt)")
                             if (finished.get() || !isActive) return@launch
                             val newId = try {

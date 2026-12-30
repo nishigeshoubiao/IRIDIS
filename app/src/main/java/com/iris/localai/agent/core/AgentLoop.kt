@@ -446,6 +446,8 @@ class AgentLoop(
     private val goalMode: Boolean = false,
     /** 3.7.130: 这是修复已有网页的任务（App 已放 4 阶段计划）；短用户输入「继续」也算文件任务，中途问「要继续修复吗」必须自动续轮。 */
     private val fixTask: Boolean = false,
+    /** 3.7.193: 用户明确要求只读检查整个项目（audit），不能套用「无文件修改就收尾」的进度保护。 */
+    private val readOnlyAudit: Boolean = false,
 ) {
     private val steps = ArrayList<AgentStep>()
     /**
@@ -536,6 +538,8 @@ class AgentLoop(
         var goalNudges = 0
         /** 3.7.123：模型停在“要继续推进吗/下一步计划”时自动续轮，最多 8 次。 */
         var taskContinues = 0
+        /** 3.7.194：网页任务最终回答前检查最近一次 browser 结果；仍有脚本错误时最多纠偏 2 次。 */
+        var webVerifyNudges = 0
         /** 3.7.128：模型输出「无法生成工具调用/原因：api」却没有真的发工具调用时，自动纠正重试最多 2 次。 */
         var toolErrorNudged = 0
         // 3.7.39: 本轮临时停用反复失败/限流的工具，避免小模型被同一个 MCP 错误卡十几步、烧光上下文。
@@ -547,6 +551,10 @@ class AgentLoop(
         var readCapHits = 0
         /** 3.7.188：一次成稿目标因 append 丢失而重复/被守卫拒绝时，有限次纠偏而不是直接停机。 */
         var writeLoopRescues = 0
+        /** 3.7.193：网页任务连续多少步没有真正修改目标文件（read/browser/list 空转的保护）。 */
+        var noProgressSteps = 0
+        var noProgressNudges = 0
+        val noProgressTarget = env.webWriteTarget?.trim()?.takeIf { it.isNotEmpty() }
         // 3.7.52: browser 因为停在明确登录/扫码页面而暂停（不是失败），等用户扫码后下一轮继续。
         val loginBlocked = HashSet<String>()
         // raw text of each unreadable call attempt (kept in the UI and logged), and the card of attempt 1.
@@ -732,6 +740,46 @@ class AgentLoop(
                         msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
                         msgs += PromptMessage(PromptMessage.USER, AgentPrompt.goalContinue())
                         continue
+                    }
+                    // 3.7.194：网页任务收尾硬门禁——最近一次 browser 结果仍有脚本错误时，
+                    // 不允许把「已完成/验证成功/渲染正常」当最终交付返回（本地小模型常无视报错直接编造成功）。
+                    val webVerifyIssue = if (!readOnlyAudit && noProgressTarget != null) lastBrowserVerificationIssue(steps) else null
+                    // 3.7.198：模型收尾前由 App 直接把目标 HTML 原文件整理成外部浏览器也能直接打开的版本
+                    // （importmap 前置/合并到 <head>、删 TEST 调试 module、iridis.local → 公网 CDN、补 viewport），
+                    // 不再依赖小模型自己 edit 成功，也不要求它下载 UMD/旧版 Three.js。
+                    val htmlAutoFixed = if (!readOnlyAudit && noProgressTarget != null) autoFixStandaloneHtmlOutputs(noProgressTarget, deliverableStartedAt) else false
+                    if (htmlAutoFixed) android.util.Log.i(AGENT_TAG, "standalone HTML auto-fixed before final: $noProgressTarget")
+                    // 3.7.195：原文件本身仍有末尾 importmap / TEST 调试脚本时，即使内置预览被运行时注入修好、没有脚本错误，
+                    // 也不能让模型声称「已修复原文件/直接打开也正常」；先逼它实际 edit，改不掉则如实加警告。
+                    val htmlIssue = if (!readOnlyAudit && noProgressTarget != null) htmlStructureIssue(noProgressTarget) else null
+                    if (webVerifyIssue != null || htmlIssue != null) {
+                        if (calls < maxSteps && webVerifyNudges < 2) {
+                            webVerifyNudges++
+                            android.util.Log.w(AGENT_TAG, "web verify gate nudge #$webVerifyNudges issue=${webVerifyIssue ?: htmlIssue}")
+                            val why = buildString {
+                                if (webVerifyIssue != null) append("最近一次 browser 打开/读取仍然返回页面错误：$webVerifyIssue。")
+                                if (htmlIssue != null) append("目标 HTML 文件本身仍有结构问题：$htmlIssue（内置预览会自动前置 importmap，但原文件直接打开仍黑屏）。")
+                            }
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                            msgs += PromptMessage(PromptMessage.USER,
+                                "<tool_response>\n收尾验证未通过：$why" +
+                                    "现在禁止对用户说已经修复/验证成功/渲染正常/无黑屏。请先用 read 查看目标文件末尾与报错行，再用 edit 直接修改原文件：删除页面末尾残留的测试 importmap、TEST 调试 module 脚本或修正真实报错，确保 importmap 只有一个且位于所有 module 脚本之前的 <head> 内；" +
+                                    "改完后调用 browser(action=\"open\", url=\"$noProgressTarget\") 验证，并确认目标文件中不再有末尾 importmap / TEST 脚本。\n</tool_response>")
+                            continue
+                        }
+                        val finalClean = if (goalDone) GoalIntent.stripDone(clean) else clean
+                        val finalKept = if (goalDone) GoalIntent.stripDone(kept) else kept
+                        val honest = buildString {
+                            append("⚠️ ")
+                            if (webVerifyIssue != null) append("最近一次浏览器验证仍检测到页面错误，尚未验证通过：$webVerifyIssue")
+                            if (htmlIssue != null) {
+                                if (webVerifyIssue != null) append("；")
+                                append("目标 HTML 原文件仍有结构问题：$htmlIssue（内置预览会自动兜底，直接打开原文件仍可能黑屏）")
+                            }
+                            append("\n\n").append(finalClean)
+                        }
+                        return AgentOutcome(AgentCarry.join(finalKept, honest), steps.toList(), AgentStop.DONE,
+                            transcript = msgs + PromptMessage(PromptMessage.ASSISTANT, AgentCarry.join(finalKept, honest)))
                     }
                     val finalClean = if (goalDone) GoalIntent.stripDone(clean) else clean
                     val finalKept = if (goalDone) GoalIntent.stripDone(kept) else kept
@@ -1157,6 +1205,27 @@ class AgentLoop(
                         for (k in 0 until msgs.size) if (msgs[k].images.isNotEmpty()) msgs[k] = msgs[k].copy(images = emptyList())
                     }
                     msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(call.name, shown), images = vis)
+                    // 3.7.193：网页任务卡在「只读/只截图但一直不改文件」的保护。
+                    // 2026-12-30 的雨夜便利店任务 5.5 小时 81 步没有任何 write/edit，模型反复整文件重读、
+                    // 重开浏览器截图，原有重复调用检测只认完全相同的参数，拦不住变化 offset/动作的空转。
+                    if (!readOnlyAudit && noProgressTarget != null) {
+                        val mutated = result.ok && call.name in MUTATING_TOOLS
+                        if (mutated) {
+                            noProgressSteps = 0
+                            noProgressNudges = 0
+                        } else {
+                            noProgressSteps++
+                            if (noProgressSteps == 8 && noProgressNudges == 0) {
+                                noProgressNudges++
+                                android.util.Log.w(AGENT_TAG, "no-progress nudge #1 target=$noProgressTarget steps=$noProgressSteps")
+                                injectNote(msgs, "【进度保护】已经连续 $noProgressSteps 步没有修改目标文件 $noProgressTarget。不要再重复整文件 read，也不要反复 browser open/shot 怀疑黑屏（内置浏览器返回的 [画布] 和真实 WebGL 截图已可用）。下一步二选一：① 页面有真实报错/缺项就用 edit 直接改 $noProgressTarget；② 文件已经完整且最近一次 browser 打开无脚本错误，就直接用 1–3 句话汇报完成，不要再调用任何工具。禁止编造验证通过。")
+                            } else if (noProgressSteps >= 12) {
+                                android.util.Log.w(AGENT_TAG, "no-progress stop target=$noProgressTarget steps=$noProgressSteps")
+                                injectNote(msgs, "【进度保护】已连续 $noProgressSteps 步没有修改任何工作区文件，判断为无进展循环，现已停止本次工具调用。禁止再调用任何工具，用中文 1–3 句话如实汇报：目标文件是否存在、最近一次浏览器真实结果是什么、还有哪些没完成/没验证；不要把空页、黑屏或截图失败说成验证通过。")
+                                return finishAfterPrompt(msgs, fixed, AgentStop.STUCK)
+                            }
+                        }
+                    }
                     val failLimit = if (call.name == "browser") 6 else 3
                     if (!result.ok && !readCapError && failRepeats >= failLimit) {
                         android.util.Log.w(AGENT_TAG, "unrecoverable repeated failure: tool=${call.name} repeats=$failRepeats summary=${result.summary}")
@@ -1174,6 +1243,65 @@ class AgentLoop(
         if (i >= 0 && msgs[i].role == PromptMessage.USER) msgs[i] = msgs[i].copy(content = msgs[i].content.trimEnd() + "\n\n" + note.trim())
         else msgs += PromptMessage(PromptMessage.USER, note.trim())
         android.util.Log.i(AGENT_TAG, "user note injected (${note.length} chars)")
+    }
+
+    /** 3.7.198：收尾时整理目标 HTML 和本次任务新写入/修改的其他 HTML（如作品名成品副本）；有改写返回 true。 */
+    private fun autoFixStandaloneHtmlOutputs(mainTarget: String, since: Long): Boolean {
+        var changed = autoFixStandaloneHtml(mainTarget)
+        val root = env.sandbox.root
+        val mainFile = runCatching { java.io.File(root, mainTarget.trimStart('/')).canonicalFile }.getOrNull()
+        runCatching {
+            root.walkTopDown().maxDepth(2).forEach { f ->
+                if (!f.isFile || f.length() <= 0L || f.lastModified() < since - 1000L) return@forEach
+                val ext = f.name.substringAfterLast('.', "").lowercase()
+                if (ext !in setOf("html", "htm", "xhtml")) return@forEach
+                val canon = runCatching { f.canonicalFile }.getOrNull() ?: return@forEach
+                if (canon == mainFile) return@forEach
+                if (autoFixStandaloneHtml(env.sandbox.relative(f))) changed = true
+            }
+        }
+        return changed
+    }
+
+    /** 3.7.198：收尾时把目标 HTML 原文件自动整理成外部浏览器可直接打开的独立 HTML；有改写返回 true。 */
+    private fun autoFixStandaloneHtml(target: String): Boolean {
+        val ext = target.substringAfterLast('.', "").lowercase()
+        if (ext !in setOf("html", "htm", "xhtml")) return false
+        val f = java.io.File(env.sandbox.root, target.trimStart('/'))
+        if (!f.isFile || !f.canWrite()) return false
+        val html = runCatching { f.readText() }.getOrNull() ?: return false
+        val fixed = com.iris.localai.ui.markdown.ThreeAssets.standalone(html) ?: return false
+        return runCatching {
+            env.undo.snapshot(env.sandbox, f, "外部浏览器兼容整理", env.clock())
+            f.writeText(fixed, Charsets.UTF_8)
+            env.reads.remove(env.sandbox.relative(f))
+            env.readRanges.remove(env.sandbox.relative(f))
+            true
+        }.getOrDefault(false)
+    }
+
+    /** 3.7.195：读取目标 HTML 原文件并检查末尾 importmap / TEST 调试脚本等结构问题。 */
+    private fun htmlStructureIssue(target: String): String? {
+        val ext = target.substringAfterLast('.', "").lowercase()
+        if (ext !in setOf("html", "htm", "xhtml")) return null
+        val f = java.io.File(env.sandbox.root, target.trimStart('/'))
+        if (!f.isFile) return null
+        val html = runCatching { f.readText() }.getOrNull() ?: return null
+        return com.iris.localai.ui.markdown.ThreeAssets.structureIssue(html)
+    }
+
+    /** 3.7.194：取最近一次 browser 工具结果里仍然存在的页面脚本错误；没有则返回 null。 */
+    private fun lastBrowserVerificationIssue(steps: List<AgentStep>): String? {
+        // 3.7.194：检查最近一次带页面文本的 browser 调用（open/read/snapshot，无论 OK/ERROR）；
+        // 后续单纯 shot 若只返回图片，则回退到上一次 open/read 的报错结果，避免漏判。
+        val browsers = steps.filter { it.tool == "browser" }
+        val actionRe = Regex("\"action\"\\s*:\\s*\"(open|read|snapshot|look|next)\"")
+        val b = browsers.lastOrNull { actionRe.containsMatchIn(it.args) } ?: browsers.lastOrNull() ?: return null
+        val text = (b.detail ?: "").ifBlank { b.result ?: "" }
+        val marks = listOf("页面脚本错误", "[脚本错误]", "Failed to resolve module specifier", "网页无法打开")
+        val line = text.lineSequence().firstOrNull { l -> marks.any { l.contains(it, true) } } ?: return null
+        val trimmed = line.trim()
+        return (if (trimmed.length > 260) trimmed.take(260) else trimmed).ifBlank { marks.first() }
     }
 
     /** optional reference-file args per tool (inputs only — never output paths). */
@@ -1319,7 +1447,15 @@ class AgentLoop(
         }
         // 2. this run's oldest outputs (2.1.7: never the newest one — the answer turn after a step
         // limit or an empty reply ends on a note, so "all but the last message" could stub it out)
+        // 3.7.193：先把本轮旧工具输出缩成开头 CURRENT_KEEP 字符，而不是直接换成完全空白的 ELIDED。
+        // 小模型看到「earlier tool output removed」会以为自己没读过文件，从而整文件重新 read 死循环。
         val newest = msgs.indexOfLast { isToolOut(it) }
+        for (i in fixed until msgs.size - 1) {
+            if (total() <= contextBudget) return fixed
+            if (i == newest) continue
+            val m = msgs[i]
+            if (isToolOut(m)) msgs[i] = m.copy(content = shortenToolOutput(m.content, CURRENT_KEEP), images = emptyList())
+        }
         for (i in fixed until msgs.size - 1) {
             if (total() <= contextBudget) return fixed
             if (i == newest) continue
@@ -1376,6 +1512,10 @@ class AgentLoop(
         const val AGENT_TAG = "IrisAgent"
         /** Characters of an earlier turn's tool output kept before it is stubbed out. */
         const val EARLIER_KEEP = 600
+        /** 3.7.193: 本轮旧工具输出先保留的开头长度，避免直接清空让模型误以为没读过文件。 */
+        const val CURRENT_KEEP = 1800
+        /** 3.7.193: 真正会修改工作区文件的工具（用于网页任务无进展保护）。 */
+        val MUTATING_TOOLS = AgentOutput.WRITE_TOOLS + setOf("edit", "edit_file", "tidy")
         /** 3.7.48: rough tokens one attached image (browser screenshot) costs in the context budget. */
         const val IMAGE_TOKENS = 320
 

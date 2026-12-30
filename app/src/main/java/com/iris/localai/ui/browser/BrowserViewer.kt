@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -140,9 +141,10 @@ fun MiniBrowserWindow(modifier: Modifier = Modifier) {
         AndroidView(
             factory = {
                 (web.parent as? ViewGroup)?.removeView(web)
+                browser.refitWebView(web)
                 web
             },
-            modifier = Modifier.fillMaxWidth().weight(1f),
+            modifier = Modifier.fillMaxWidth().weight(1f).onSizeChanged { browser.refitWebView(web) },
         )
     }
 }

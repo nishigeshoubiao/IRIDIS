@@ -3067,4 +3067,5 @@
     <string name="v37187_kv_title">KV cache precision (MobiInfer)</string>
     <string name="v37187_kv_auto">Auto</string>
     <string name="v37187_kv_sub">Auto uses F16 for short chats and Q8_0 for long contexts; Q8_0 halves KV memory; TQ4_0 (experimental) saves about 75% on models whose head_dim is a multiple of 128. Reload the model to apply.</string>
+    <string name="v3792_preview_released">Preview memory was released. Tap to reload.</string>
 </resources>

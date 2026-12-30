@@ -15,6 +15,9 @@ object MarkdownCache {
         cache.put(text, parsed)
         return parsed
     }
+
+    /** 3.7.192：预填充内存紧张时释放历史消息的解析缓存（只占字符串/块对象，可随时重新解析）。 */
+    fun clearMemory() { runCatching { cache.evictAll() } }
 }
 
 /**
