@@ -158,6 +158,8 @@ data class ContextUsage(
 ) {
     val fraction: Float get() = if (limit > 0) (used.toFloat() / limit).coerceIn(0f, 1f) else 0f
     val nearFull: Boolean get() = limit > 0 && used >= limit * NEAR_FULL
+    /** 3.7.208：达到 AgentOutput.FULL_RATIO（98%）后显示「已满」。 */
+    val full: Boolean get() = limit > 0 && used >= limit * 0.98f
     companion object { const val NEAR_FULL = 0.85f }
 }
 
@@ -572,14 +574,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
             if (id == conversation.value.id) { viewing.value = null; return }
             if (id == viewing.value?.id) return
             openJob?.cancel(); openJob = viewModelScope.launch { // 3.3.4：取消上一次未完成的加载
-                c.conversations.load(id)?.let { if (runningInBackground()) { viewing.value = it; noteBackground() } else { conversation.value = it; viewing.value = null; scheduleWarmUp(); drainQueue() } }
+                c.conversations.load(id)?.let {
+                    if (runningInBackground()) { viewing.value = it; noteBackground() }
+                    else { conversation.value = it; viewing.value = null; restoreAgentTranscript(it); scheduleWarmUp(); drainQueue() }
+                }
             }
             return
         }
         if (id == conversation.value.id && viewing.value == null) return
         openJob?.cancel(); openJob = viewModelScope.launch { // 3.3.4：取消上一次未完成的加载
             // 3.3.4：切回有排队消息的会话后接着发（drainQueue 只发当前会话的）。
-            c.conversations.load(id)?.let { conversation.value = it; viewing.value = null; scheduleWarmUp(); drainQueue() }
+            c.conversations.load(id)?.let {
+                conversation.value = it; viewing.value = null; restoreAgentTranscript(it); scheduleWarmUp(); drainQueue()
+            }
         }
     }
 
@@ -592,7 +599,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         val v = viewing.value ?: return
         viewing.value = null
         conversation.value = v
-        viewModelScope.launch { if (v.messages.isNotEmpty()) c.conversations.load(v.id)?.let { if (viewing.value == null && conversation.value.id == it.id) conversation.value = it } }
+        viewModelScope.launch {
+            if (v.messages.isNotEmpty()) c.conversations.load(v.id)?.let {
+                if (viewing.value == null && conversation.value.id == it.id) {
+                    conversation.value = it
+                    restoreAgentTranscript(it)
+                }
+            }
+        }
     }
 
     // ---- 2.2.14: 回收站 ----
@@ -617,6 +631,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         // to 回收站; attachment copies are discarded only when it is purged (purgeHook).
         c.conversations.delete(id)
         c.agent.plans.clear(id)
+        AgentTranscriptPersist.remove(getApplication(), id)
+        if (agentTranscript?.convId == id) agentTranscript = null
         if (conversation.value.id == id) conversation.value = Conversation()
     }
 
@@ -636,6 +652,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         try {
             c.conversations.deleteAll(permanent = false)
             ids.forEach { c.agent.plans.clear(it) }
+            AgentTranscriptPersist.clearAll(getApplication())
+            agentTranscript = null
         } finally { onDone() }
     }
 
@@ -776,7 +794,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         if (viewingOther()) return
         val last = conversation.value.messages.lastOrNull() ?: return
         conversation.update { it.copy(contextStartAfterId = last.id) }
-        measured.update { it - conversation.value.id }
+        forgetUsage(conversation.value.id)
         persist()
         notice.value = I18n.s(R.string.chat_adc46a)
     }
@@ -784,14 +802,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
     fun clearContextBreak() {
         if (viewingOther()) return
         conversation.update { it.copy(contextStartAfterId = null) }
-        measured.update { it - conversation.value.id }
+        forgetUsage(conversation.value.id)
         persist()
     }
 
     fun clearSummary() {
         if (viewingOther()) return
         conversation.update { it.copy(summary = "", summaryUpToId = null) }
-        measured.update { it - conversation.value.id }
+        forgetUsage(conversation.value.id)
         persist()
     }
 
@@ -843,7 +861,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
     fun clearCompaction() {
         if (viewingOther()) return
         conversation.update { it.copy(compaction = null) }
-        measured.update { it - conversation.value.id }
+        forgetUsage(conversation.value.id)
         persist()
         notice.value = I18n.s(R.string.chat_d4d648)
     }
@@ -1060,7 +1078,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         val msgs = conversation.value.messages
         val next = MessageVersions.editUser(msgs, messageId, newText) ?: return false
         conversation.update { it.copy(messages = next, updatedAt = System.currentTimeMillis()) }
-        measured.update { it - conversation.value.id }
+        forgetUsage(conversation.value.id)
         startReply(Requester.CHAT)
         return true
     }
@@ -1071,7 +1089,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         if (busy() || newText.isBlank()) return false
         val next = MessageVersions.editAssistant(conversation.value.messages, messageId, newText) ?: return false
         conversation.update { it.copy(messages = next, updatedAt = System.currentTimeMillis()) }
-        measured.update { it - conversation.value.id }
+        forgetUsage(conversation.value.id)
         persist()
         return true
     }
@@ -1090,7 +1108,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
                 compaction = it.compaction?.let { c -> if (upTo == null) null else c.copy(upToId = upTo) },
             )
         }
-        measured.update { it - conversation.value.id }
+        forgetUsage(conversation.value.id)
         persist()
     }
 
@@ -1100,7 +1118,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         if (busy()) { notice.value = I18n.s(R.string.chat_308cc5); return }
         val next = MessageVersions.switchTo(conversation.value.messages, messageId, target) ?: return
         conversation.update { it.copy(messages = next) }
-        measured.update { it - conversation.value.id }
+        forgetUsage(conversation.value.id)
         persist()
     }
 
@@ -1572,20 +1590,74 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
     internal data class AgentTranscript(val convId: String, val anchorId: String, val anchorText: String, val messages: List<PromptMessage>)
     internal var agentTranscript: AgentTranscript? = null
 
-    /** Engine-measured tokens in the window after a reply, or the plan's estimate plus the reply. */
+    /** 3.7.202：清掉某个对话的用量缓存；下次计算回退到当前保存对话的实际计划值。 */
+    internal fun forgetUsage(convId: String) {
+        measured.update { it - convId }
+        nearFullWarned.remove(convId)
+        // 3.7.204：上下文被压缩/清空/编辑后，上一轮内部 transcript 与它的落盘副本也不再有效。
+        if (agentTranscript?.convId == convId) agentTranscript = null
+        AgentTranscriptPersist.remove(getApplication(), convId)
+    }
+
+    /** 3.7.204：清掉某对话在内存和磁盘上的智能体 transcript（新任务开始、清上下文、删除对话时）。 */
+    internal fun clearAgentTranscript(convId: String) {
+        if (agentTranscript?.convId == convId) agentTranscript = null
+        AgentTranscriptPersist.remove(getApplication(), convId)
+    }
+
+    /**
+     * 3.7.204：退出重进 App 后恢复上一轮智能体的完整 transcript 和实测上下文用量。
+     * 只有会话最后一条消息仍是这份 transcript 对应的 assistant 回复时才恢复；否则丢弃旧文件，
+     * 继续使用保存对话重建的提示词，避免把旧任务上下文套到已经修改过的历史上。
+     */
+    internal fun restoreAgentTranscript(conv: Conversation) {
+        if (conv.messages.isEmpty()) return
+        // 同一对话已经在内存里有 transcript（正在运行或刚恢复），不重复覆盖。
+        if (agentTranscript?.convId == conv.id) return
+        val saved = AgentTranscriptPersist.load(getApplication(), conv.id) ?: return
+        val last = conv.messages.lastOrNull() ?: return
+        if (last.role != Role.ASSISTANT) return
+        if (!AgentTranscriptPersist.matchesAnchor(saved.transcript.anchorId, saved.transcript.anchorText, last.id, last.content)) {
+            AgentTranscriptPersist.remove(getApplication(), conv.id)
+            return
+        }
+        // 会话最后两条必须是「用户任务 → 助手回复」，与 continuedAgentBase 的续聊条件一致。
+        val prev = conv.messages.getOrNull(conv.messages.size - 2) ?: return
+        if (prev.role != Role.USER) return
+        agentTranscript = saved.transcript
+        if (saved.usedTokens > 0) {
+            measured.update { it + (conv.id to saved.usedTokens) }
+            nearFullWarned.remove(conv.id)
+        }
+    }
+
+    /**
+     * Tokens in the window after a reply (engine stats or the plan estimate). [forcePrompt] is for
+     * 3.7.202 agent runs: [agentPromptTokens] is the projected prompt for the NEXT turn, not the
+     * transient internal transcript / KV size of the run that just ended, so it must not be replaced
+     * by [GenerationStats.kvUsed] and must not warn about a context that will be discarded.
+     */
     internal fun recordUsage(
         convId: String, plan: ContextPlan, stats: GenerationStats?,
-        reply: String, ready: EngineState.Ready?, agentPromptTokens: Int = 0,
+        reply: String, ready: EngineState.Ready?, agentPromptTokens: Int = 0, forcePrompt: Boolean = false,
     ) {
-        val used = if (agentPromptTokens > 0 && (stats == null || stats.kvUsed <= 0)) agentPromptTokens else when {
+        val used = when {
+            forcePrompt -> agentPromptTokens.coerceAtLeast(0)
+            agentPromptTokens > 0 && (stats == null || stats.kvUsed <= 0) -> agentPromptTokens
             stats == null -> plan.estimatedTokens + TokenEstimator.estimate(reply)
             stats.kvUsed > 0 -> stats.kvUsed
             stats.promptTokens > 0 -> stats.promptTokens + stats.generatedTokens
             else -> plan.estimatedTokens + stats.generatedTokens.coerceAtLeast(TokenEstimator.estimate(reply))
         }
+        if (forcePrompt && used <= 0) {
+            forgetUsage(convId)
+            return
+        }
         measured.update { it + (convId to used) }
         val limit = ready?.details?.contextLength ?: return
-        if (limit > 0 && used >= limit * ContextUsage.NEAR_FULL && nearFullWarned.add(convId)) {
+        if (limit > 0 && used < limit * ContextUsage.NEAR_FULL) {
+            nearFullWarned.remove(convId)
+        } else if (limit > 0 && used >= limit * ContextUsage.NEAR_FULL && nearFullWarned.add(convId)) {
             notice.value = I18n.s(R.string.chat_4e6f51, used * 100 / limit)
         }
     }

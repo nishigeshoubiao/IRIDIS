@@ -367,8 +367,20 @@ fun LogExportRows() {
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             message = withContext(Dispatchers.IO) {
-                runCatching { (context.contentResolver.openOutputStream(uri) ?: throw java.io.IOException("无法打开所选文件")).use { it.write(LogExport.collect().toByteArray()) } }
+                runCatching { (context.contentResolver.openOutputStream(uri) ?: throw java.io.IOException("无法打开所选文件")).use { it.write(LogExport.collect(context).toByteArray()) } }
                     .fold({ I18n.s(R.string.agent_af33a3) }, { I18n.s(R.string.agent_e3fdcf, it.message) })
+            }
+        }
+    }
+    // 3.7.207：一键导出内存/进程诊断（含主进程与 :mobiinfer 探测详情、最近采样），不用 adb。
+    val exportMemDiag = rememberLauncherForActivityResult(CreateDocumentInConfig("text/plain")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            message = withContext(Dispatchers.IO) {
+                runCatching {
+                    (context.contentResolver.openOutputStream(uri) ?: throw java.io.IOException("无法打开所选文件"))
+                        .use { it.write(com.iris.localai.util.diagnostics.PerfDiag.report(context.applicationContext).toByteArray()) }
+                }.fold({ I18n.s(R.string.agent_af33a3) }, { I18n.s(R.string.agent_e3fdcf, it.message) })
             }
         }
     }
@@ -390,7 +402,7 @@ fun LogExportRows() {
                     val zone = java.time.ZoneId.systemDefault()
                     val appLine = "IRIDIS ${com.iris.localai.BuildConfig.VERSION_NAME} (${com.iris.localai.BuildConfig.VERSION_CODE}) · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
                     val header = FullLogExport.header(appLine, engineLine, zone, System.currentTimeMillis(), chats.size, if (all) "all" else "latest only")
-                    val log = runCatching { LogExport.collect() }.getOrElse { "(run log unavailable: ${it.message})" }
+                    val log = runCatching { LogExport.collect(context) }.getOrElse { "(run log unavailable: ${it.message})" }
                     (context.contentResolver.openOutputStream(uri) ?: throw java.io.IOException("无法打开所选文件")).use { FullLogExport.writeZip(it, header, log, chats, zone) }
                     chats.size
                 }.fold({ I18n.s(R.string.v250_fulllog_done, it) }, { I18n.s(R.string.agent_e3fdcf, it.message) })
@@ -401,11 +413,15 @@ fun LogExportRows() {
         exportLogs.launch("IRIS-log-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.ROOT).format(java.util.Date()) + ".txt")
     })
     Divider()
+    SettingsRow(I18n.s(R.string.v37207_memdiag_title), subtitle = I18n.s(R.string.v37207_memdiag_sub), onClick = {
+        exportMemDiag.launch("IRIS-memory-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.ROOT).format(java.util.Date()) + ".txt")
+    })
+    Divider()
     // 3.4.0：以文本分享（ACTION_SEND text/plain），过长只带最近部分并注明
     SettingsRow(I18n.s(R.string.v340_log_share), subtitle = I18n.s(R.string.v340_log_share_sub), onClick = {
         scope.launch {
             val text = withContext(Dispatchers.IO) {
-                runCatching { com.iris.localai.util.io.LogShare.trim(LogExport.collect(), I18n.s(R.string.v340_log_cut)) }.getOrNull()
+                runCatching { com.iris.localai.util.io.LogShare.trim(LogExport.collect(context), I18n.s(R.string.v340_log_cut)) }.getOrNull()
             }
             if (text == null) { message = I18n.s(R.string.agent_e3fdcf, "logcat"); return@launch }
             runCatching { context.startActivity(com.iris.localai.util.io.LogShare.intent(text, "IRIDIS log").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }

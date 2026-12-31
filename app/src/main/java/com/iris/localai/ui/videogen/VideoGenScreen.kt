@@ -29,7 +29,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -62,20 +64,22 @@ import com.iris.localai.ui.theme.IrisDimens
 import com.iris.localai.ui.theme.IrisType
 import com.iris.localai.videogen.VideoCatalog
 import java.io.File
+import kotlinx.coroutines.delay
 
 private data class VideoSize(val label: String, val w: Int, val h: Int)
 
 /**
- * 3.7.122 AI 视频页：
- * - Wan 2.2 Turbo 5B / Wan 2.2 14B（I2V）：下载后在 IRIDIS 内直接生成 MP4（libstable-diffusion.so 视频 C API，NPU 优先、可切 CPU）；
- * - MiniMax H3（带声音）：下载后用 Nightmare libdit_engine.so（ABI 111）直接生成带人声/音效/音乐的 MP4（仅 NPU）；
- * - Neodragon：只提供模型下载（Nightmare QNN 多图流水线，IRIDIS 未接入）；
+ * 3.7.205 AI 视频页（按用户要求替换为 MobiInfer 0.5.16.1 官方视频管线）：
+ * - MiniMax-H3 pi-H3 1.5 Q4（带声音）：下载后用 MobiInfer libimagegen.so + libstable-diffusion.so 直接生成带人声/音效/音乐的 MP4；
+ * - 原 Wan 2.2 Turbo 5B / Wan 2.2 14B(I2V) / Nightmare FastH3 / Neodragon 已移除；
  * - 本地生图模型（Z-Image Turbo / SD1.5）：生成两张关键帧并运镜成 MP4 的轻量动画。
  */
 @Composable
 fun VideoGenScreen(onBack: () -> Unit, onOpenImageGen: () -> Unit, vm: VideoGenViewModel = viewModel()) {
     val s by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    // 3.7.208：每次进入视频页重新扫描 workspace/videos，聊天里刚生成的视频也会出现在历史里。
+    LaunchedEffect(Unit) { vm.refresh() }
     val selected = vm.selectedModel(s)
     val direct = selected != null && VideoCatalog.canRunInApp(selected.id)
     val nightmareOnly = selected != null && VideoCatalog.isNightmareOnly(selected.id)
@@ -90,21 +94,7 @@ fun VideoGenScreen(onBack: () -> Unit, onOpenImageGen: () -> Unit, vm: VideoGenV
         )
     }
     val directSizes = remember {
-        when (selected?.id) {
-            VideoCatalog.WAN22_14B_I2V.id -> listOf(
-                VideoSize("竖屏 480×832", 480, 832), VideoSize("横屏 832×480", 832, 480),
-                VideoSize("方形 480×480", 480, 480), VideoSize("小竖屏 480×640", 480, 640),
-            )
-            VideoCatalog.MINIMAX_H3_FAST.id -> listOf(
-                VideoSize("横屏 832×480", 832, 480), VideoSize("方形 384×384（可 5.2 秒）", 384, 384),
-                VideoSize("竖屏 480×832", 480, 832), VideoSize("小横屏 640×480", 640, 480),
-                VideoSize("小竖屏 480×640", 480, 640),
-            )
-            else -> listOf(
-                VideoSize("横屏 832×480", 832, 480), VideoSize("竖屏 480×832", 480, 832),
-                VideoSize("小横屏 640×480", 640, 480), VideoSize("小竖屏 480×640", 480, 640),
-            )
-        }
+        listOf(VideoSize("512×288 · 16:9（官方固定规格）", 512, 288))
     }
 
     fun share(path: String) {
@@ -141,9 +131,9 @@ fun VideoGenScreen(onBack: () -> Unit, onOpenImageGen: () -> Unit, vm: VideoGenV
                 full { SectionTitle("视频模型") }
                 full {
                     GroupFootnote(
-                        "Wan 2.2 Turbo 5B / Wan 2.2 14B（I2V）和 MiniMax H3（带声音）下载后可直接在 IRIDIS 里生成 MP4" +
-                            "（4 步蒸馏；Wan 优先骁龙 NPU、失败可切 CPU，MiniMax H3 走 Nightmare libdit_engine.so 的 NPU + 音频 VAE，输出带声音视频）；" +
-                            "仅 Neodragon 还需要 Nightmare 的 QNN 多图流水线，目前只提供下载。" +
+                        "MiniMax-H3 pi-H3 1.5 Q4（带声音）来自 MobiInfer v0.5.16.1 官方视频管线：下载后可直接在 IRIDIS 里生成 512×288（16:9 固定）· 4.5/6.6 秒 · 24fps 的带音频 MP4" +
+                            "（2 步蒸馏 · CFG 1.0；DiT/VAE 走骁龙 Hexagon NPU，Qwen3-VL 文本编码器走 CPU，音频 VAE + ClipProj + 2-step adapter 一起加载）。" +
+                            "原 Wan 2.2 Turbo 5B / Wan 2.2 14B(I2V) / Nightmare FastH3 / Neodragon 已全部移除。" +
                             "本页下方仍可用本地生图模型（Z-Image Turbo / SD1.5）生成简单关键帧动画。"
                     )
                 }
@@ -228,9 +218,7 @@ fun VideoGenScreen(onBack: () -> Unit, onOpenImageGen: () -> Unit, vm: VideoGenV
                                     Text(sourceLongNote(m.id), style = IrisType.caption, color = Iris.colors.textSecondary)
                                     Spacer(Modifier.height(IrisDimens.space6))
                                     Text(
-                                        if (m.id == VideoCatalog.MINIMAX_H3_FAST.id)
-                                            "推理方式：Nightmare libdit_engine.so（ABI 111）· dit/vae/音频 VAE/ClipProj 在 NPU 上跑，Qwen3-VL 文本编码器在 CPU（4 步蒸馏 · CFG 1.0），输出带人声/音效/音乐的视频。"
-                                        else "推理方式：IRIDIS 内置 libstable-diffusion.so 视频引擎（4 步蒸馏 · CFG 1.0 · 骁龙 NPU 优先，加载失败自动回退 CPU）。",
+                                        "推理方式：MobiInfer v0.5.16.1 官方视频管线（libimagegen.so + libstable-diffusion.so）· DiT/视频 VAE 在骁龙 Hexagon NPU 上跑，Qwen3-VL-4B 文本编码器在 CPU，音频 VAE + ClipProj + pi-H3 2-step adapter 一起加载（2 步蒸馏 · CFG 1.0 · maxVram=4），输出带人声/音效/音乐的视频。",
                                         style = IrisType.caption, color = Iris.colors.accent,
                                     )
                                     if (m.licenseNote.isNotBlank()) {
@@ -252,36 +240,6 @@ fun VideoGenScreen(onBack: () -> Unit, onOpenImageGen: () -> Unit, vm: VideoGenV
                             }
                         }
 
-                        full { SectionTitle(if (needsInit) "首帧图片（必须）" else "首帧图片（可选）") }
-                        full {
-                            SettingsGroup {
-                                Column(Modifier.fillMaxWidth().padding(IrisDimens.rowPadding)) {
-                                    if (s.initImagePath != null) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(s.initImageName, style = IrisType.caption, color = Iris.colors.text, modifier = Modifier.weight(1f))
-                                            IrisButton("更换", {
-                                                pickInit.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                            }, style = IrisButtonStyle.Text, compact = true)
-                                            IrisButton("清除", vm::clearInitImage, style = IrisButtonStyle.Text, compact = true)
-                                        }
-                                    } else {
-                                        IrisButton(
-                                            if (needsInit) "选择首帧图片" else "选择首帧图片（可选）",
-                                            { pickInit.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                            style = IrisButtonStyle.Tonal, compact = true,
-                                        )
-                                    }
-                                    Spacer(Modifier.height(IrisDimens.space6))
-                                    Text(
-                                        if (needsInit) "Wan 2.2 14B 是图生视频：以这张图作为第一帧，按提示词生成后续动作；不选无法开始生成。"
-                                        else if (m.id == VideoCatalog.MINIMAX_H3_FAST.id) "不选就是纯文生视频；选了会以这张图作为第一帧（H3 I2VA，系统自动缩放到当前分辨率）。"
-                                        else "不选就是纯文生视频；选了会以这张图作为第一帧（需要和分辨率一致，系统会自动缩放裁剪）。",
-                                        style = IrisType.caption, color = Iris.colors.textTertiary,
-                                    )
-                                }
-                            }
-                        }
-
                         full { SectionTitle("提示词") }
                         full {
                             SettingsGroup {
@@ -291,27 +249,20 @@ fun VideoGenScreen(onBack: () -> Unit, onOpenImageGen: () -> Unit, vm: VideoGenV
                                     horizontalArrangement = Arrangement.spacedBy(IrisDimens.space6),
                                 ) {
                                     Pill("补画质词", selected = false, onClick = vm::addQuality)
-                                    Pill("补负面词", selected = s.negative.isNotBlank(), onClick = vm::addNegative)
+                                    Pill("补镜头词", selected = false, onClick = vm::addCamera)
                                 }
                                 Column(Modifier.fillMaxWidth().padding(vertical = IrisDimens.space12)) {
                                     Column(Modifier.fillMaxWidth().padding(horizontal = IrisDimens.rowPadding)) {
                                         Text("时长", style = IrisType.row, color = Iris.colors.text)
                                         Spacer(Modifier.height(IrisDimens.space6))
                                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(IrisDimens.space6)) {
-                                            if (m.id == VideoCatalog.MINIMAX_H3_FAST.id) {
-                                                val opts = VideoCatalog.directFramesOptions(m.id, s.width, s.height)
-                                                    .ifEmpty { VideoCatalog.H3_FRAMES.take(4) }
-                                                for (f in opts) {
-                                                    Pill("%.1f 秒".format(f / 24f), selected = s.frames == f) { vm.setDurationFrames(f) }
-                                                }
-                                            } else {
-                                                for (sec in 1..maxSec) {
-                                                    Pill("$sec 秒", selected = s.durationSec == sec) { vm.setDuration(sec) }
-                                                }
+                                            for (f in VideoCatalog.H3_FRAMES) {
+                                                val label = "%.1f 秒 · %d 帧%s".format(f / 24f, f, if (f == 158) "（默认）" else "")
+                                                Pill(label, selected = s.frames == f) { vm.setDurationFrames(f) }
                                             }
                                         }
                                         Spacer(Modifier.height(IrisDimens.space8))
-                                        Text("分辨率", style = IrisType.row, color = Iris.colors.text)
+                                        Text("分辨率 / 比例", style = IrisType.row, color = Iris.colors.text)
                                         Spacer(Modifier.height(IrisDimens.space6))
                                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(IrisDimens.space6)) {
                                             for (o in directSizes) {
@@ -320,36 +271,35 @@ fun VideoGenScreen(onBack: () -> Unit, onOpenImageGen: () -> Unit, vm: VideoGenV
                                                 }
                                             }
                                         }
+                                        Spacer(Modifier.height(IrisDimens.space4))
+                                        Text(
+                                            "pi-H3 1.5 官方只提供 512×288（16:9 · 24fps）这一个分辨率/比例，改其它尺寸会超出模型训练规格导致画面崩坏，所以锁定为官方规格；时长可选官方 4.5 秒（107 帧）或 6.6 秒（158 帧）。",
+                                            style = IrisType.caption, color = Iris.colors.textTertiary,
+                                        )
                                     }
                                     Spacer(Modifier.height(IrisDimens.space8))
                                     Text(
-                                        if (m.id == VideoCatalog.MINIMAX_H3_FAST.id)
-                                            "输出：${s.width}×${s.height} · ${s.frames} 帧 · ${s.fps}fps · %.2f 秒 · 4 步蒸馏 · CFG 1.0 · 带人声/音效/音乐".format(s.frames / s.fps.coerceAtLeast(1).toFloat())
-                                        else "输出：${s.width}×${s.height} · ${s.frames} 帧 · ${s.fps}fps · ${s.durationSec} 秒 · 4 步蒸馏 · CFG 1.0",
+                                        "输出：${s.width}×${s.height} · ${s.frames} 帧 · 24fps · %.1f 秒 · 2 步蒸馏 · CFG 1.0 · 带人声/音效/音乐".format(s.frames / 24f),
                                         style = IrisType.caption, color = Iris.colors.textSecondary,
+                                        modifier = Modifier.padding(horizontal = IrisDimens.rowPadding),
+                                    )
+                                    Spacer(Modifier.height(IrisDimens.space4))
+                                    Text(
+                                        "画质提示：本地 pi-H3 1.5 Q4 是 2 步蒸馏 · 512×288 · 4bit 模型，和云端完整 H3（1080P/多步/高精度）不是同一画质档位；提示词按「主体 + 动作 + 场景 + 镜头运动 + 光线/风格」写具体更接近官方示例。CFG 1.0 时反向提示词不参与计算，已隐藏。",
+                                        style = IrisType.caption, color = Iris.colors.textTertiary,
                                         modifier = Modifier.padding(horizontal = IrisDimens.rowPadding),
                                     )
                                 }
                                 AdvancedFold("videogen-direct-adv") {
-                                    Field(s.negative, "反向提示词（可选）", minLines = 2) { v -> vm.edit { it.copy(negative = v) } }
                                     Field(
                                         s.seed, "种子", number = true, placeholder = "留空随机", trailingText = "随机",
                                         onTrailing = if (s.seed.isBlank()) null else ({ vm.edit { it.copy(seed = "") } }),
                                     ) { v -> vm.edit { it.copy(seed = v.filter(Char::isDigit).take(18)) } }
                                     Column(Modifier.fillMaxWidth().padding(horizontal = IrisDimens.rowPadding, vertical = IrisDimens.space8)) {
-                                        if (m.id == VideoCatalog.MINIMAX_H3_FAST.id) {
-                                            Text(
-                                                "MiniMax H3 仅支持骁龙 NPU（8 Gen 3 / HTP v75+；832×480 3.0 秒档需 v79+ 的 8 Elite）：dit / vae / 音频 VAE 在 NPU，Qwen3-VL 文本编码器在 CPU；不支持 CPU 模式。",
-                                                style = IrisType.caption, color = Iris.colors.textTertiary,
-                                            )
-                                        } else {
-                                            Pill("CPU 兼容模式", selected = s.useCpu) { vm.edit { it.copy(useCpu = !it.useCpu) } }
-                                            Spacer(Modifier.height(IrisDimens.space4))
-                                            Text(
-                                                "默认骁龙 NPU；加载失败会自动回退 CPU（很慢）。也可以在这里手动强制 CPU。",
-                                                style = IrisType.caption, color = Iris.colors.textTertiary,
-                                            )
-                                        }
+                                        Text(
+                                            "MiniMax-H3 pi-H3 1.5 仅支持骁龙 Hexagon NPU（HTP v79+，8 Elite 及以上；建议 16GB 内存）：DiT / 视频 VAE 在 NPU，Qwen3-VL 文本编码器在 CPU；不支持 CPU 兼容模式。",
+                                            style = IrisType.caption, color = Iris.colors.textTertiary,
+                                        )
                                     }
                                 }
                             }
@@ -359,7 +309,7 @@ fun VideoGenScreen(onBack: () -> Unit, onOpenImageGen: () -> Unit, vm: VideoGenV
                             Column(Modifier.fillMaxWidth().padding(horizontal = IrisDimens.groupGutter, vertical = IrisDimens.space12)) {
                                 Text(
                                     (if (s.running) "正在生成：" else "将使用：") +
-                                        "${m.name} · 本机直接生成（${if (m.id == VideoCatalog.MINIMAX_H3_FAST.id) "NPU · 带声音" else if (s.useCpu) "CPU" else "NPU 优先"}）",
+                                        "${m.name} · 本机直接生成（MobiInfer pi-H3 · NPU · 带声音）",
                                     style = IrisType.caption, color = Iris.colors.accent,
                                     modifier = Modifier.padding(bottom = IrisDimens.space6),
                                 )
@@ -367,9 +317,29 @@ fun VideoGenScreen(onBack: () -> Unit, onOpenImageGen: () -> Unit, vm: VideoGenV
                                     Text("模型还没下载完整，请先点上方模型卡片上的「下载」。", style = IrisType.caption, color = Iris.colors.warning, modifier = Modifier.padding(bottom = IrisDimens.space6))
                                 }
                                 if (s.running) {
-                                    val frac = if (s.total > 0) s.step.toFloat() / s.total else null
+                                    // 3.7.208：pi-H3 走 0..100% 的平滑估算进度（原生无逐帧回调），并显示已运行时间；
+                                    // 关键帧动画仍按 step/total。
+                                    val frac = if (m.id == VideoCatalog.MINIMAX_H3_PI15.id) s.progress.coerceIn(0f, 1f)
+                                        else if (s.total > 0) s.step.toFloat() / s.total else null
+                                    val startedAt = s.startedAt
+                                    val live = m.id == VideoCatalog.MINIMAX_H3_PI15.id && startedAt > 0
+                                    val now by produceState(System.currentTimeMillis(), s.running, startedAt) {
+                                        while (s.running && startedAt > 0) {
+                                            value = System.currentTimeMillis()
+                                            delay(500)
+                                        }
+                                    }
+                                    val elapsed = if (live) ((now - startedAt) / 1000).coerceAtLeast(0) else 0
                                     IrisProgressBar(frac)
                                     Spacer(Modifier.height(IrisDimens.space6))
+                                    if (live) {
+                                        val pct = (s.progress.coerceIn(0f, 1f) * 100).toInt()
+                                        Text(
+                                            "$pct% · 已运行 ${elapsed / 60} 分 ${elapsed % 60} 秒 · 本地 NPU 无逐步回调，进度按耗时估算",
+                                            style = IrisType.caption.copy(fontFeatureSettings = "tnum"), color = Iris.colors.textSecondary,
+                                        )
+                                        Spacer(Modifier.height(IrisDimens.space2))
+                                    }
                                     Text(s.status.ifBlank { "生成中…" }, style = IrisType.caption.copy(fontFeatureSettings = "tnum"), color = Iris.colors.textSecondary)
                                     Spacer(Modifier.height(IrisDimens.space8))
                                     IrisButton("取消", onClick = vm::cancel, modifier = Modifier.fillMaxWidth(), style = IrisButtonStyle.Tonal, icon = com.iris.localai.ui.icons.IrisIcons.Stop)
@@ -527,19 +497,13 @@ fun VideoGenScreen(onBack: () -> Unit, onOpenImageGen: () -> Unit, vm: VideoGenV
 }
 
 private fun sourceSummary(id: String): String = when (id) {
-    VideoCatalog.WAN22_TURBO_5B.id -> "832×480 · 1–5 秒 · 24fps · 无音频"
-    VideoCatalog.MINIMAX_H3_FAST.id -> "832×480 · 0.9–3.0 秒（384×384 可 5.2 秒）· 带声音 · 可直接生成"
-    VideoCatalog.NEODRAGON_V79.id -> "1024×640 · 2 秒（49 帧）· 无音频 · 仅下载"
-    VideoCatalog.WAN22_14B_I2V.id -> "480×832 · 1–3 秒 · 16fps · 图生视频"
-    else -> ""
+    VideoCatalog.MINIMAX_H3_PI15.id -> "512×288 · 4.5/6.6 秒 · 24fps · 带声音 · 可直接生成"
+    else -> "512×288 · 6.6 秒（158 帧）· 24fps · 带声音 · 可直接生成"
 }
 
 private fun sourceLongNote(id: String): String = when (id) {
-    VideoCatalog.WAN22_TURBO_5B.id -> "手机端最均衡的 5 秒视频模型（4 步蒸馏）：8 Elite 实测 832×480 5 秒约 2 分 45 秒，支持文生视频和可选首帧图生视频。"
-    VideoCatalog.MINIMAX_H3_FAST.id -> "手机端少数能同时生成画面、人声、音效和音乐的模型；8 Elite 上 832×480 3.0 秒（73 帧）约 13 分钟，384×384 可到 5.2 秒（124 帧）。首帧图可选。"
-    VideoCatalog.NEODRAGON_V79.id -> "速度最快，适合 2 秒动态预览和氛围镜头；8 Elite 约 25 秒一条，不支持音频。"
-    VideoCatalog.WAN22_14B_I2V.id -> "画质细节最好：高低噪双模型 + 4 步蒸馏，必须给一张首帧图片；速度慢（480×832 2 秒约 9 分钟），需 12GB 级内存。"
-    else -> ""
+    VideoCatalog.MINIMAX_H3_PI15.id -> "MobiInfer v0.5.16.1 官方 2-step 视频+音频打包：Qwen3-VL-4B 文本编码器 + 音频 VAE + ClipProj + pi-H3 1.5 adapter 全部随模型下载，直接生成 512×288 · 24fps · 4.5 秒（107 帧）/ 6.6 秒（158 帧）带声 MP4。"
+    else -> "MobiInfer v0.5.16.1 官方 2-step 视频+音频打包：直接生成 512×288 · 158 帧 · 24fps 的带声 MP4。"
 }
 
 private fun LazyGridScope.full(key: Any? = null, content: @Composable androidx.compose.foundation.lazy.grid.LazyGridItemScope.() -> Unit) =

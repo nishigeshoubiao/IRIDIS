@@ -26,6 +26,41 @@ object AgentOutput {
     const val UNLIMITED = 1_000_000
 
     /**
+     * 3.7.202：一次智能体长任务结束后，估算「下一次真正会发给模型的上下文」。
+     * 上一轮内部 transcript 很大不代表当前对话真的占满：只有当 [AgentLoop] 的 transcript
+     * 在下一轮仍会被 [ChatViewModel.continuedAgentBase] 复用时，才按 transcript 大小显示；
+     * 否则下一轮会从保存的对话重新构建提示词，应改用 [freshPromptTokens]，避免上下文胶囊
+     * 停留在此前一次长任务的 100% 上。
+     */
+    data class NextContext(val tokens: Int, val continuesTranscript: Boolean)
+
+    /** 下一轮用户消息至少预留的空间（「继续」等短消息 + 角色标记）。 */
+    const val NEXT_USER_ALLOWANCE = 128
+
+    fun nextContext(
+        transcriptTokens: Int,
+        freshPromptTokens: Int,
+        contextTokens: Int,
+        userMax: Int = DEFAULT_USER_MAX,
+    ): NextContext {
+        val fresh = freshPromptTokens.coerceAtLeast(0)
+        if (contextTokens <= 0 || transcriptTokens <= 0) return NextContext(fresh, false)
+        val nextMax = maxNew(userMax, contextTokens, transcriptTokens)
+        val budget = (contextTokens - nextMax - 32).coerceAtLeast(contextTokens / 3)
+        // 除了能塞进下一轮 budget，还必须给下一轮回复至少留出 1/4 窗口；
+        // 否则上一轮 transcript 已贴近窗口上限，续聊只剩很少输出额度，会再次撞到上下文满，
+        // 这时应丢弃旧 transcript，从保存的对话重新构建提示词。
+        val leavesRoom = transcriptTokens.toLong() * 4 <= contextTokens.toLong() * 3
+        val fits = leavesRoom && transcriptTokens + NEXT_USER_ALLOWANCE <= budget
+        return if (fits) NextContext(transcriptTokens, true) else NextContext(fresh, false)
+    }
+
+    /** 3.7.208：上下文占用达到 98% 就视为已满，下一轮模型调用前直接停止并提示，不再硬挤。 */
+    const val FULL_RATIO = 0.98f
+    fun isContextFull(promptTokens: Int, contextTokens: Int): Boolean =
+        contextTokens > 0 && promptTokens >= (contextTokens * FULL_RATIO).toInt().coerceAtLeast(1)
+
+    /**
      * 3.7.188：智能体单轮输出额度不再有 8192 或 3/8 的人为档位，默认自动档直接使用
      * 当前剩余上下文可安全输出的额度（预留 1/4 给提示词/工具结果/系统余量）：
      * - 默认(2048)或未设置：直接使用上下文安全输出额度，等同于原来的「无限」档；

@@ -122,8 +122,10 @@ data class EffectiveModelConfig(
     val threads: Int,
     val batchSize: Int,
     val kvCacheType: Int,
-    /** MobiInfer v0.5.14 KV Cache 精度：auto / f16 / q8_0 / tq4_0。 */
+    /** MobiInfer v0.5.16.1 KV Cache 精度：auto / f16 / q8_0 / tq4_0。 */
     val mobiKvPrecision: String = "auto",
+    /** MobiInfer v0.5.16.1 无限制模式（residual adapter），全局设置。 */
+    val mobiUncensored: Boolean = false,
     val flashAttention: Boolean,
     val useMmap: Boolean,
     val warmup: Boolean,
@@ -171,6 +173,7 @@ data class EffectiveModelConfig(
                 batchSize = m.batchSize ?: s.batchSize,
                 kvCacheType = m.kvCacheType ?: s.kvCacheType.coerceAtLeast(0),
                 mobiKvPrecision = com.iris.localai.engine.mobi.MobiKvPrecision.normalize(m.kvPrecision),
+                mobiUncensored = s.mobiUncensored,
                 flashAttention = m.flashAttention ?: s.flashAttention,
                 useMmap = m.useMmap ?: s.useMmap,
                 warmup = m.warmup ?: s.warmup,

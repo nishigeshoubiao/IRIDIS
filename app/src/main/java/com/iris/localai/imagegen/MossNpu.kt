@@ -39,6 +39,7 @@ object MossNpuNative {
         private set
 
     @Volatile private var engine: ImageEngine? = null
+    @Volatile private var appCtx: Context? = null
     @Volatile private var tmpDir: File? = null
     @Volatile private var archArg: String = ""
     @Volatile private var adspPath: String? = null
@@ -73,6 +74,7 @@ object MossNpuNative {
     fun ensureLoaded(context: Context): String? {
         if (loaded) return if (initFailed) (errorOverride?.takeIf { it.isNotBlank() } ?: "MOSS NPU init failed") else null
         if (!supported) return NO_ARCH
+        appCtx = context.applicationContext
         val dir = File(context.applicationInfo.nativeLibraryDir)
         val noLib = I18n.s(R.string.imagegen_sd240_nolib)
         if (!File(dir, "libimagegen.so").isFile || !File(dir, "libstable-diffusion.so").isFile) return noLib
@@ -129,8 +131,16 @@ object MossNpuNative {
         val e = engine ?: return false
         errorOverride = null
         val be = backend.ifBlank { HTP }
+        val archNum = archArg.removePrefix("v").toIntOrNull() ?: 0
+        val ramTier = runCatching {
+            val mi = android.app.ActivityManager.MemoryInfo()
+            appCtx?.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(mi)
+            val gb = mi.totalMem / 1_000_000_000L
+            when { gb >= 24 -> 5; gb >= 16 -> 4; gb >= 12 -> 3; gb >= 8 -> 2; gb >= 6 -> 1; else -> 0 }
+        }.getOrDefault(0)
         val ok = runCatching {
-            e.nativeInit(diffusion, llm, vae, tokenizer, threads, be, archArg)
+            // 0.5.16.1: hexagonStatus=1 (READY), vmemTier=0 (auto), policyFlags=0.
+            e.nativeInit(diffusion, llm, vae, tokenizer, threads, be, archNum, 1, ramTier, 0, 0)
         }.getOrElse {
             errorOverride = it.message ?: it.javaClass.simpleName
             Log.w(TAG, "nativeInit threw", it)
@@ -156,6 +166,12 @@ object MossNpuNative {
         cancelled = true
         progress = null
         runCatching { engine?.nativeFree() }
+        errorOverride = null
+    }
+
+    /** 3.7.205：同进程里 H3 pi-H3 视频要用 libimagegen，清除之前 MOSS 生图初始化失败留下的阻塞标记。 */
+    fun clearInitFailureForVideo() {
+        initFailed = false
         errorOverride = null
     }
 

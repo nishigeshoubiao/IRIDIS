@@ -471,6 +471,18 @@ object ReadTool : AgentTool {
         // 只保留「重复读取完全相同区间」的死循环检测，避免模型为读完整文件绕路或另建 *_fixed.html。
         val offset = (Args.int(args, "offset", "start", "line", "from") ?: 1).coerceAtLeast(1)
         val limit = (Args.int(args, "limit", "lines", "count") ?: defaultLines(env)).coerceIn(1, 2000)
+        val stamp = bytes.size.toString() + ":" + bytes.contentHashCode()
+        val prevStamp = env.readStamps.put(rel, stamp)
+        if (prevStamp != null && prevStamp != stamp) env.readRanges.remove(rel)
+        // 3.7.201：offset 超过文件末尾时不再返回「第 462-461 行 / 共 461 行」这种空成功，
+        // 直接告诉模型有效行号范围与末尾读取方式，避免它反复重读同一段浪费预填充。
+        if (offset > lines.size) {
+            val total = lines.size
+            val tail = (total - 39).coerceAtLeast(1)
+            return ToolResult(false,
+                "Error: offset=$offset 超过了文件末尾（$rel 共 $total 行）。有效行号是 1-$total；要看末尾请用 read(path=\"$rel\", offset=$tail, limit=40)；要修改直接用 edit(path=\"$rel\", fromLine=起始行, toLine=结束行, new=\"新代码\") 或 edit(path=\"$rel\", line=行号, new=\"...\")，不要再读空范围。",
+                "读取越界（$rel 共 $total 行）")
+        }
         val from = (offset - 1).coerceAtMost(lines.size)
         var to = from
         var used = 0
@@ -554,6 +566,26 @@ internal fun fillSingleShotWritePath(args: JsonObject, webWriteTarget: String?):
     return JsonObject(args + ("path" to JsonPrimitive(target)))
 }
 
+private val SINGLE_SHOT_EDIT_KEYS = setOf(
+    "old", "old_string", "old_text", "oldText", "old_str", "oldString", "search", "find", "before",
+    "new", "new_string", "new_text", "newText", "new_str", "newString", "replace", "replacement", "content", "text", "after", "code", "insert", "body", "snippet", "value",
+    "line", "insert_line", "before_line", "line_number", "at",
+    "fromLine", "from_line", "startLine", "start_line", "start_line_number", "begin_line", "firstLine", "first_line",
+    "toLine", "to_line", "endLine", "end_line", "end_line_number", "lastLine", "last_line",
+    "delete", "delete_count", "deleteCount", "remove_lines", "delete_lines",
+)
+
+/**
+ * 3.7.201：一次成稿网页任务（[webWriteTarget] 非空）中，edit/edit_file 只带了 old/new/line/fromLine
+ * 等内容参数却漏写 path 时，自动补上当前唯一目标文件。没有编辑类参数时原样返回，避免误伤别的调用。
+ */
+internal fun fillSingleShotEditPath(args: JsonObject, webWriteTarget: String?): JsonObject {
+    val target = webWriteTarget?.trim()?.trimStart('/')?.takeIf { it.isNotEmpty() } ?: return args
+    if (Args.str(args, "path", "file", "file_path", "filename", "name", "target") != null) return args
+    if (args.keys.none { it in SINGLE_SHOT_EDIT_KEYS && args[it]?.toString()?.isNotBlank() == true }) return args
+    return JsonObject(args + ("path" to JsonPrimitive(target)))
+}
+
 /** edit：查找替换一段（old/new），或 line=N 在第 N 行前插入；修改前备份，可撤销。 */
 object EditTool : AgentTool {
     override val group = ToolGroup.FILES
@@ -563,7 +595,8 @@ object EditTool : AgentTool {
     override val promptLine = "edit(path, old, new, all?): 只改文件的一段（old 原样复制要替换的文本，new 新内容，可多带几行上下文使其唯一）；或 edit(path, line=N, new=\"...\") 在第 N 行前插入代码（不需要 old，补缺失的 const 定义很方便）；或 edit(path, fromLine=A, toLine=B, new=\"\") 按行号替换/删除第 A–B 行（含首尾；new 省略或空字符串=删除，删重复粘贴的整段 HTML/script 不需要抄 old）。old 找不到时先用 read 看报错附近并原样复制，再用 edit 重试；修已有 HTML/JS 必须用它，禁止改用 write 整页重建或新建 *_complete.html / *_fixed.html"
     override val risk = ToolRisk.WRITE
 
-    override fun run(args: JsonObject, env: ToolEnv): ToolResult {
+    override fun run(args0: JsonObject, env: ToolEnv): ToolResult {
+        val args = fillSingleShotEditPath(args0, env.webWriteTarget)
         val path = Args.str(args, "path", "file", "file_path", "filename", "name", "target")
             ?: throw IllegalArgumentException("缺少参数 path（收到参数：${gotArgs(args)}）。正确写法：edit(path=\"文件名\", old=\"要替换的原文\", new=\"新内容\")")
         writeGuard(path, env)?.let { return it }

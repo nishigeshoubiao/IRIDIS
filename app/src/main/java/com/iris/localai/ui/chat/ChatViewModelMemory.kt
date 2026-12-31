@@ -162,7 +162,7 @@ internal fun ChatViewModel.compactIfNeeded(agentMode: Boolean, ready: EngineStat
     val next = Compactor.maybeCompact(active, prev, fixed, policy, withTools = agentMode, manual = manual) ?: return 0
     val folded = next.messages - (prev?.messages ?: 0)
     conversation.update { it.copy(compaction = next) }
-    measured.update { it - conv.id }
+    forgetUsage(conv.id)
     persist()
     android.util.Log.i(GEN_TAG, "compaction: folded $folded messages (total ${next.messages}, #${next.times}, manual=$manual)")
     return folded

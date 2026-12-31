@@ -289,9 +289,18 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
             val u = runCatching { java.net.URI(target) }.getOrNull()
             val rel = u?.path.orEmpty().trimStart('/')
             if (rel.endsWith(".html", true) || rel.endsWith(".htm", true)) {
-                val ws = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "IRIDIS/workspace")
-                val f = File(ws, rel)
-                if (f.isFile) runCatching { BrowserText.previewUrl(f.toURI().toString(), ws) }.getOrNull()?.let { target = it }
+                // 3.7.200：旧地址重映射必须优先用当前智能体工作区（应用私有目录 / 自定义文件夹也适用），
+                // 不能一律映射到 Download/IRIDIS/workspace —— 否则同名 index.html 会打开旧工作区里的旧文件，
+                // 看起来就像「内置浏览器打不开当前页面，外部浏览器却正常」。
+                val current = runCatching { (ctx as? com.iris.localai.IrisApp)?.container?.agent?.workspace?.value?.root }.getOrNull()
+                val legacy = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "IRIDIS/workspace")
+                val candidates = listOfNotNull(current, legacy).distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+                for (ws in candidates) {
+                    val f = File(ws, rel)
+                    if (f.isFile) {
+                        runCatching { BrowserText.previewUrl(f.toURI().toString(), ws) }.getOrNull()?.let { target = it; break }
+                    }
+                }
             }
         }
         // resolved here (tool thread) so the agent gets a clear refusal (SecurityException).

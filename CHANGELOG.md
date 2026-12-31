@@ -1,3 +1,85 @@
+## 3.7.209
+- 修复聊天步骤卡里的生成视频在聊天模型切回后看不到/黑屏、点开提示「无法播放此视频」的问题：聊天列表里的视频预览改为静态首帧缩略图 + 播放按钮，不再直接内嵌 VideoView；点击后用自带错误处理的播放对话框播放（点击画面暂停/继续）。
+- 聊天视频路径解析支持当前工作区、App 根目录、私有工作区、缓存目录等多个候选位置，并要求文件真实存在且非空。
+- 在「AI 视频」页删除视频后，聊天里的视频卡片自动刷新为「视频已删除」占位，不再弹系统「无法播放此视频」对话框；播放器错误改为应用内提示。
+- 生成视频改为先把 MP4 从缓存复制进工作区 `videos/`，再切回聊天模型，避免切回模型时缓存失效导致视频丢失。
+- 性能浮窗内存补齐次进程 `summary.total-swap`（`/proc` 不可读时的兜底），并同时显示「可用」；可用低于 2GB 标黄、低于 1GB 标红；内存诊断同步记录 totalPss / swap / 系统总内存。
+
+## 3.7.208
+
+- **上下文常驻**：聊天输入框左上角上下文胶囊常驻显示（空对话/加载模型/生成中都不收起），智能体每轮调用模型前实时刷新；达到 98% 直接停止调用并提示。
+- **AI 视频**：新增官方 4.5 秒（107 帧）/6.6 秒（158 帧）时长选择，分辨率锁定官方 512×288（16:9 · 24fps）；聊天 generate_video 同样映射到两档并如实报告规格。
+- **视频进度**：后台计时线程持续上报 1%–95% 估算进度，显示百分比和已运行时间，不再 0/50/100 跳变。
+- **视频历史**：扫描工作区 `videos/VID_*.mp4` 与本页缓存，聊天生成的视频也会出现在 AI 视频历史里。
+
+## 3.7.207
+
+- **诊断导出增强**：设置 › 诊断新增「导出内存诊断」；「导出日志」「导出完整日志」内置资源诊断（主进程 + 次进程内存、`/proc` 探测详情、最近 40 分钟采样），无需 adb。
+- 内存合计探测统计本应用所有次进程（不只按 `:mobiinfer` 名字过滤），并记录每项探测结果便于定位。
+
+## 3.7.205
+
+- **性能浮窗内存改为一行合计**：`内存` = 主进程（Compose/WebView/原生库等，VmRSS + VmSwap）+ 独立 `:mobiinfer` 进程（模型权重、NPU 缓冲与推理 KV）。不再逐行显示「主进程 / Mobi 进程 / 系统可用」；「系统可用」是空闲内存，不计入应用占用，仍随 `IrisResource` 日志每 10 秒输出供排查。主进程没有 `:mobiinfer` 在运行时，合计就是主进程本身；两边都读不到时显示 `—`。
+- **MobiInfer 无限制模式**：设置 › 模型加载新增开关（默认关闭），仅 Hexagon NPU 的 Qwen4 / Qwen3.5 / MiniCPM5 / MiniCPM-V 4.7 生效；按需从魔搭下载 0.45–1.3 MB 的 `edit.safetensors` 适配器并校验字节数 + SHA-256，在 `LlamaEngine.load()` 前通过 `setResidualProjectionNative(path, scale)` 启用，失败自动回退普通加载并在模型说明标注原因。
+- **完整整合 MobiInfer v0.5.16.1**：同步全部核心/Hexagon 原生库（`libmobiinfer` / `libomni` / `libmtmd` / `libllama` / `libggml*` / `libstable-diffusion`），用 0.5.16.1 imagegen + 官方 sdcpp 补丁重新编译自定义 `libimagegen.so`（保留 img2img 与 nativeSetenv）；模型说明版本号更新为 v0.5.16.1。
+- **Krea 2 生图**：新增 Krea 2 Turbo Q4（8 步 CFG 1）与 Krea 2 Raw Q4（28 步 CFG 4），共用 Qwen3-VL-4B-Instruct 编码器与 Wan 2.1 VAE，ModelScope 直连。
+- **视频生成整体替换为 MobiInfer 官方管线**：移除原 Wan 2.2 Turbo 5B / Wan 2.2 14B(I2V) / Nightmare FastH3 / Neodragon 与 `libdit_engine.so` / `libiris_h3.so` / `libiris_video.so`；AI 视频页使用同位置、同下载/生成/取消/历史/分享逻辑，模型改为 **MiniMax-H3 pi-H3 1.5 Q4（带声音）**（512×288 · 158 帧 · 24fps · 6.6 秒 · 2 步蒸馏 CFG 1.0 · 视频+音频，约 21.09 GB，ModelScope 直连），由 `libimagegen.so` + `libstable-diffusion.so` 官方视频 C API 与 `H3VideoMuxer` 生成 MP4。
+- **修复网页生成误报验证通过**：收尾门禁只认目标文件最后一次修改之后的 `browser open` 成功 + 无脚本错误，且只统计打开目标文件的调用；自动 HTML 整理后强制重新验证。静态检查新增未闭合 `<script>`、缺失 `</body></html>`、非法十六进制（如 `0x2b3category`）、括号不完整、缺少 `requestAnimationFrame` / `renderer.render(...)`、module 顶层直接调用 `updateX(dt)`。系统提示要求每次修改后重新 open + shot，禁止用旧截图冒充。
+
+## 3.7.204
+
+- **重启后保留智能体上下文**：每轮结束后把智能体完整内部 transcript 与实测上下文用量落盘到应用私有目录（`agent-transcripts/`，最多保留最近 8 份）；回到同一对话时先校验最后一条 assistant 回复仍是当时那条，再恢复 transcript 和上下文胶囊数值（不再从 `12k / 32k` 掉回 `≈1.8k / 32k`）。下一轮回复「继续」可直接复用上一轮读到的文件内容、工具结果与步骤，不必从头重读；会话最后一条消息被编辑/删除/切换版本或上下文被压缩时会自动丢弃旧缓存。
+- **未完成暂停也保留上下文与完整步骤**：`⚠️ 任务尚未完成` 的 `STUCK` 结果同样带回完整 transcript，收尾优先使用 `AgentLoop` 返回的完整步骤列表，修复提示保留 15 步但保存/导出的消息只有 2 步的问题；退出重进后步骤摘要也不会缺前文。
+- **SAF 工作区本地预览修复**：Downloads 模式下 `read` 可通过 SAF 读到 `Download/IRIDIS/workspace/index.html`，但 `browser open` 只查直接 `File` 路径导致「本地文件不存在/打开本地文件失败」；现在打开本地 HTML 失败时经 SAF 读取目标文件及同目录/子目录的小型 CSS/JS/图片等资源，镜像到 `cache/preview-saf` 后交给本地预览服务器，浏览器验证不再卡在第一步。
+- **性能浮窗内存拆分**：`内存` 一行拆成「主进程」「Mobi 进程」「系统可用」三行。主进程仍是 `/proc/self/status` 的 VmRSS + VmSwap（Compose/WebView/原生库等）；Mobi 进程单独读取独立 `:mobiinfer` 进程的 VmRSS + VmSwap（读不到时退回 PSS），没有运行则显示「未运行」；系统可用来自 `ActivityManager.MemoryInfo.availMem`。避免把约 1.99 GB 的主进程占用误认为整个 35B 模型占用。
+- **修正 8192 旧文案**：简体中文 `agent245_cut_saved` / `agent245_cut_nothing` 去掉过期的「智能体单轮 8192 token 上限」，改为「本轮达到输出长度上限」；实际额度自 3.7.188 起按剩余上下文动态计算。
+- 每 10 秒写入 logcat 的 `IrisResource` 日志同步增加 main / mobi / avail 分项。
+
+## 3.7.203
+
+修复长任务收尾和步骤记录问题：
+
+- **`/goal` / 网页任务空回答不再伪装完成**：模型连续空回答时返回 `STUCK` 和明确的「⚠️ 任务尚未完成」提示，说明是达到输出/上下文上限还是未通过浏览器验证，保留已执行步骤并提示回复「继续」；不再返回 `DONE` 把原始 `read` 结果当最终回答。
+- **`edit` 不再失败 5 次永久停用**：工具成功后 `failedToolCount` 清零；`edit` 参数/原文匹配失败不再加入 `disabledTools`，连续 5 次失败（期间无成功）本轮诚实暂停并提示用 `read` 确认行号后回复「继续」，避免模型只剩 `read` 空转。
+- **完整导出补全字段**：JSON 新增 `interrupted`、`error`、`stop`（`DONE/MAX_STEPS/ERROR/REPEATED/STUCK`）、`outputChars`、`outputMs`、`totalMs`、`finishedAt`，并新增 `versions` 导出历史消息版本（含步骤、修改记录、思考、错误和耗时）。
+
+## 3.7.202
+
+修复长任务结束后上下文用量显示“占满”的问题：
+
+- **按下一轮真实提示词计用量**：智能体长任务结束后，不再把本次运行内部的大 transcript / KV 缓存量当成当前对话的上下文用量；只有这份 transcript 下一轮还能续聊复用时才按它显示，否则改用从保存对话重建的提示词估算，并丢弃不会复用的旧 transcript。
+- **去掉假性“上下文已用 100%”提醒**：3.7.200 里 `edit`/`read` 反复失败可能导致内部上下文接近上限，任务结束后即使保存的对话只有两条消息也会留下满上下文提醒；现在提醒只在下一轮实际提示词接近窗口上限时弹出。
+- **重置提醒状态**：压缩上下文、从这里开始新上下文、编辑/删除消息等清理用量缓存的操作会同步重置满上下文提醒标记，后续真正接近上限时仍能再次提醒。
+- **续聊余量保护**：旧 transcript 即使能塞进下一轮预算，只要占掉窗口 3/4 以上、无法给下一轮回复留下足够空间，也会放弃续用，改从保存对话重建提示词。
+
+## 3.7.201
+
+减少 `edit`/`read` 反复失败造成的空转与长上下文预填充浪费：
+
+- **`edit` 自动补 `path`**：一次成稿网页任务里只有一个目标 HTML、模型只发了 `old/new/line/fromLine` 等编辑参数却漏写 `path` 时，自动补成目标文件，不再直接失败一次把整段上下文重发。
+- **`read` 越界不再假成功**：`offset` 超过文件总行数时明确报错并给出有效行号范围与末尾读取建议，不再出现「第 462-461 行 / 共 461 行」；越界提示不累计失败次数、不禁用 `read`。
+- **`old` 找不到直接给行号原文**：展示当前文件最接近位置的带行号真实原文（前后 2 行），明确要求改用 `edit(path, fromLine, toLine, new)` 或 `edit(path, line, new)`；同一个 `old` 连续失败时禁止原样重试。
+- **读取缓存**：记录文件内容指纹，文件修改后自动重置已读区间；文件未变时重复读取同一区间直接拦截，避免上下文膨胀。
+
+## 3.7.200
+
+修复网页/3D 任务里“模型明明被要求打开核实，却整轮没调用浏览器就直接结束”的问题：
+
+- **没打开过浏览器不能收尾**：网页任务结束时检查本轮是否存在成功的 `browser open/read/snapshot/shot` 步骤；0 次浏览器调用不再被当作“没问题”，会先拦截并要求立刻 `browser(action="open", url="目标文件")` 核实，仍不打开则最终回复前强制标注「本轮尚未用浏览器实际打开/截图核实」。
+- **无进展保护不再强制停掉 `/goal`**：连续只读 6 步先提示「文件还有占位符 / 缺 README/task.md/成品 HTML / 还没打开浏览器」，要求直接 edit 或 write；连续 12 步只读且仍缺交付物或目标 HTML 还有 `__FILL_` 占位符时，最多救援 2 次，明确要求先落盘修改再 browser 打开核实，不再注入“禁止调用工具”让模型交一篇未完成的说明就结束。
+- **停止前自动验证**：达到无进展上限且整轮从未打开过浏览器时，App 在收尾前自动调用一次 `browser(action="open", url="目标文件")` 并把真实验证结果交给模型汇报。
+- **修正 browser 动作识别**：旧正则只匹配 JSON 引号格式，而步卡参数实际是 `action=open, url=...`；现在两种格式都能识别，浏览器验证门禁才真正生效。
+- **内置浏览器本地预览离线化**：`LocalPreviewServer` 提供 HTML 前先用内置 `assets/three` 把 three 与用到的 addons 内联成 `data:` 模块的完全离线单文件，再注入响应式 viewport / 错误浮层 / WebGL 截图钩子；不再依赖 WebView 拦截 `iridis.local` 或外部 CDN，内置预览与外部浏览器离线文件走同一套渲染路径。
+- **修正预览地址重映射**：`WebViewBrowser.navigate` 对 `127.0.0.1:42349` 旧地址优先映射回当前智能体工作区（应用私有目录/自定义位置也可用），避免同名 `index.html` 被映射到 `Download/IRIDIS/workspace` 的旧文件而显示空白。
+
+## 3.7.199
+
+外部浏览器打开的 HTML 默认改为**完全离线单文件**：
+
+- **内联 Three.js 与 addons**：分享、用其他应用打开、从文件页导出已有 HTML 时，App 在 `cacheDir/shared/offline` 生成离线副本：把 `three` 和页面实际用到的 `OrbitControls` / `GLTFLoader` / `BufferGeometryUtils` 以 `data:text/javascript;base64,...` 写入 importmap，不访问 CDN，断网用 `file://` 或 `content://` 也可渲染。
+- **原文件保持干净**：工作区里的原 HTML 仍是 3.7.198 规范化的公网 CDN 版本，便于后续让智能体继续编辑，不会因为内联 1MB base64 影响读写；导出前会先对旧文件执行 `standalone` 规范化和截图验证。
+- **使用内置 r170 资产**：离线副本直接读取 App 内置 `assets/three` 的 `three.module.js` 与 addons（MIT），和内置预览版本一致；页面引用了内置列表之外的 addon 时仍保留 CDN 前缀兜底。
+
 ## 3.7.198
 
 让智能体制作的 HTML/Three.js 原文件可以直接用外部浏览器打开：

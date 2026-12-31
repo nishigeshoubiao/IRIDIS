@@ -199,11 +199,15 @@ object Backup {
 
 /** the app's own log lines (IrisLoad, IrisGen, IrisAgent …) for bug reports, no adb needed. */
 object LogExport {
-    fun collect(maxLines: Int = 20_000): String {
+    fun collect(context: android.content.Context? = null, maxLines: Int = 20_000): String {
         val p = ProcessBuilder("logcat", "-d", "-v", "time", "-t", maxLines.toString(), "--pid=" + android.os.Process.myPid()).redirectErrorStream(true).start()
         val text = p.inputStream.bufferedReader().use { it.readText() }
         p.waitFor()
         val header = "IRIDIS ${com.iris.localai.BuildConfig.VERSION_NAME} (${com.iris.localai.BuildConfig.VERSION_CODE}) · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n\n"
-        return header + text
+        // 3.7.207：日志导出内置资源/内存诊断，不依赖 adb；logcat 被系统限制或为空时仍能看到探测结果。
+        val diag = runCatching { com.iris.localai.util.diagnostics.PerfDiag.report(context?.applicationContext) }
+            .getOrElse { "资源诊断生成失败: ${it.javaClass.simpleName}: ${it.message}\n" }
+        val logSection = if (text.isBlank()) "(logcat 无输出，可能被系统限制；以上为应用内缓存的资源诊断)\n" else text
+        return header + diag + "\n---------- logcat (主进程) ----------\n" + logSection
     }
 }

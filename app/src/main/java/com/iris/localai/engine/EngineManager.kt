@@ -635,6 +635,7 @@ class EngineManager(
                                 backend = backend,
                                 kvCacheType = if (cfg.flashAttention) cfg.kvCacheType else 0,
                                 mobiKvPrecision = cfg.mobiKvPrecision,
+                                mobiUncensored = cfg.mobiUncensored,
                                 batchSize = cfg.batchSize.takeIf { it > 0 } ?: plan.batch,
                                 // 专家按需加载依赖 mmap
                                 useMmap = (cfg.useMmap || (moeCpu && model.format == ModelFormat.GGUF)) && !settings.current.mnnForceNoMmap,

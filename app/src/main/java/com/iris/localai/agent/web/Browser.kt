@@ -124,7 +124,14 @@ object BrowserTool : AgentTool {
                 }
                 val target = if (localTarget != null) {
                     runCatching { BrowserText.previewUrl(localTarget, env.sandbox.root) }.getOrElse { e ->
-                        return ToolResult(false, "Error: ${e.message ?: "本地文件打不开"}。请先用 list/read 确认 workspace 里的真实路径（工作区：${env.sandbox.root.path}）；不要编造文件名。", "打开本地文件失败")
+                        // 3.7.204：Downloads 模式（Scoped Storage/SAF）下，用户或别的 App 放进
+                        // Download/IRIDIS/workspace 的文件能被 read/edit 通过 SAF 看到，但 app 的
+                        // 直接 File 路径看不到它；以前这里只查 File.exists()，于是出现
+                        // 「读取 index.html 成功（507 行），browser open index.html 却提示本地文件不存在」。
+                        // 预览服务器只能服务真实文件：先经 SAF 读出并镜像到应用缓存目录，再打开镜像。
+                        val mirrored = mirrorExternalPreview(localTarget, env)
+                            ?: return ToolResult(false, "Error: ${e.message ?: "本地文件打不开"}。请先用 list/read 确认 workspace 里的真实路径（工作区：${env.sandbox.root.path}）；不要编造文件名。", "打开本地文件失败")
+                        mirrored
                     }
                 } else {
                     val t = BrowserText.normalizeUrl(url)
@@ -295,6 +302,59 @@ object BrowserTool : AgentTool {
 }
 
 /** Pure helpers of the browser tool (unit-tested). */
+/**
+ * 3.7.204：把 SAF 外部工作区里的本地 HTML（及同目录/子目录下的小型静态资源）镜像到应用缓存，
+ * 供 LocalPreviewServer 从真实文件提供预览。返回预览地址；无法读取时返回 null。
+ */
+private const val PREVIEW_MIRROR_MAX_FILE = 2L * 1024 * 1024
+private const val PREVIEW_MIRROR_MAX_FILES = 16
+private val PREVIEW_MIRROR_ASSETS = setOf(
+    "html", "htm", "xhtml", "css", "js", "mjs", "json", "svg", "png", "jpg", "jpeg", "webp", "gif", "wasm", "glb", "gltf", "txt",
+)
+
+private fun mirrorExternalPreview(localTarget: String, env: ToolEnv): String? {
+    val external = env.external ?: return null
+    val ctx = env.context ?: return null
+    val file = BrowserText.localFile(localTarget) ?: return null
+    val rel = runCatching { env.sandbox.relative(file) }.getOrNull() ?: return null
+    if (rel == "." || rel.startsWith("/") || rel.split('/').any { it == ".." }) return null
+    val base = File(ctx.cacheDir, "preview-saf")
+    // 每次重新镜像，避免 SAF 里已删除/改名的旧资源继续从缓存命中。
+    runCatching { base.deleteRecursively() }
+    if (!base.mkdirs() && !base.isDirectory) return null
+    var copied = 0
+    fun copyOne(r: String): Boolean {
+        if (copied >= PREVIEW_MIRROR_MAX_FILES) return false
+        val bytes = external.read(r, PREVIEW_MIRROR_MAX_FILE) ?: return false
+        val out = File(base, r)
+        val parent = out.parentFile ?: return false
+        if (!parent.exists() && !parent.mkdirs()) return false
+        return runCatching { out.writeBytes(bytes); copied++; true }.getOrDefault(false)
+    }
+    val target = File(base, rel)
+    if (!target.isFile && !copyOne(rel)) return null
+    fun walk(dirRel: String, depth: Int) {
+        if (depth > 2 || copied >= PREVIEW_MIRROR_MAX_FILES) return
+        val entries = runCatching { external.list(dirRel) }.getOrNull() ?: return
+        for (e in entries) {
+            if (copied >= PREVIEW_MIRROR_MAX_FILES) break
+            val child = if (dirRel == ".") e.name else "$dirRel/${e.name}"
+            if (e.isDir) {
+                walk(child, depth + 1)
+            } else {
+                val ext = e.name.substringAfterLast('.', "").lowercase()
+                if (ext in PREVIEW_MIRROR_ASSETS && e.size <= PREVIEW_MIRROR_MAX_FILE) copyOne(child)
+            }
+        }
+    }
+    // 目标在根目录时从镜像根遍历；在子目录时只镜像该子目录这一层及下一层，不扫整个大工作区。
+    val parentRel = rel.substringBeforeLast('/', "")
+    walk(parentRel.ifEmpty { "." }, 0)
+    // 目标文件刚刚已被删除/改名的极端情况
+    if (!target.isFile) return null
+    return runCatching { BrowserText.previewUrl(target.toURI().toString(), base) }.getOrNull()
+}
+
 object BrowserText {
     /** 3.7.52: 明确的登录/扫码页面标记——AgentLoop 看到后本轮不再让模型继续操作浏览器。 */
     const val LOGIN_MARK = "【页面需要登录】"

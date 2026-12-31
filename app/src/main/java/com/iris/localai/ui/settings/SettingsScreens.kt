@@ -421,6 +421,12 @@ fun ColumnScope.ModelLoadSettings(vm: SettingsViewModel) {
                     vm.update { it.copy(autoThreads = on) }
                     if (!on) vm.clearAutoThreads()
                 }
+                Divider()
+                // 3.7.205：MobiInfer 0.5.16.1 无限制模式（Hexagon NPU MoE residual adapter，按模型家族自动匹配）
+                SwitchRow(I18n.s(R.string.v37205_uncensored_title), s.mobiUncensored,
+                    subtitle = I18n.s(R.string.v37205_uncensored_sub)) { on ->
+                    vm.update { it.copy(mobiUncensored = on) }
+                }
             }
 
             // 加载选项 moved to 设置 › 生成 (模型与加载 manages models only).

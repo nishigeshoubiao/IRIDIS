@@ -59,7 +59,7 @@ import com.iris.localai.ui.theme.IrisType
 /** "1.2k / 4k" with a thin fill bar; turns to the warning colour near the limit. Tap = context menu. */
 @Composable
 fun ContextMeter(usage: ContextUsage, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    if (usage.limit <= 0 && usage.used <= 0) return
+    // 3.7.208：不再在没有模型/空对话时隐藏，胶囊常驻显示当前状态。
     val c = Iris.colors
     val frac by animateFloatAsState(usage.fraction, motionSpec(IrisMotion.Gentle, 0.001f), label = "ctxFrac")
     val tint by animateColorAsState(if (usage.nearFull) c.danger else c.textTertiary, motionSpec(IrisMotion.Color), label = "ctxTint")
@@ -78,11 +78,12 @@ fun ContextMeter(usage: ContextUsage, onClick: () -> Unit, modifier: Modifier = 
             drawRoundRect(track, cornerRadius = r)
             if (frac > 0f) drawRoundRect(tint, Offset.Zero, Size(size.width * frac, size.height), r)
         }
-        Text(
-            (if (usage.exact) "" else "≈") + "${short(usage.used)} / ${if (usage.limit > 0) short(usage.limit) else "?"}" +
-                (if (usage.summarizing) I18n.s(R.string.chat_744a56) else "") + ContextText.meterSuffix(usage),
-            style = IrisType.caption, color = tint, maxLines = 1,
-        )
+        val pct = (usage.fraction * 100).toInt()
+        val meterText = if (usage.limit <= 0 && usage.used <= 0) "上下文 未加载"
+            else (if (usage.exact) "" else "≈") + "${short(usage.used)} / ${if (usage.limit > 0) short(usage.limit) else "?"}" +
+                (if (usage.limit > 0) " · $pct%" else "") + (if (usage.full) I18n.s(R.string.v37208_ctx_full) else if (usage.nearFull) I18n.s(R.string.v37208_ctx_near_full) else "") +
+                (if (usage.summarizing) I18n.s(R.string.chat_744a56) else "") + ContextText.meterSuffix(usage)
+        Text(meterText, style = IrisType.caption, color = tint, maxLines = 1)
     }
 }
 

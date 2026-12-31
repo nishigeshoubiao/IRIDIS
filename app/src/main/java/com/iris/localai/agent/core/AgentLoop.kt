@@ -181,7 +181,9 @@ object AgentPrompt {
             if (tools.any { it.name == WriteTool.name || it.name == WriteFileTool.name }) {
                 append("- 任务文字里的「全新任务 / 不能查记忆 / 不能用已有的文件 / 不能剽窃其他文件夹」只是评分防作弊要求：禁止参考或复用与本任务无关的旧作品、旧记忆；**不禁止**你继续修改自己在本次任务中已经创建的文件。用户发「继续」或在同一任务里多轮推进时，必须在原文件上用 read/edit 补全，绝不能因为这句话拒绝修改已有文件，也不能另建第二个 HTML 或换新文件名来替代当前目标；但任务明确要求完整项目结构、README/task.md 或最后额外一个作品名命名的独立 HTML 时，允许并必须创建这些文件，并在主页面验证通过后另存唯一一个最终命名副本（主目标保留，不得用副本替代它）。\n")
                 append("- 用户让你做网页/HTML 或代码文件时：必须用 write 把内容写进工作区 .html/.js/.css 文件（大文件分轮写，下一轮用 write(path=\"文件名\", append=true, content=\"剩余代码\") 接着写，append=true 必须写在 content 前面），禁止把整页代码贴在聊天正文里；没写完就继续写，禁止写到一半停下来问「要继续推进吗 / 要不要继续」，直到生成完整、可直接打开的 .html 文件并确认路径后再简短汇报。\n")
-                append("- 修已有 HTML/JS/CSS 的脚本报错时：只能用 browser 拿报错行号 → read(path, offset=报错行-15, limit=30) 读报错附近 → edit(path, old, new) 改原文件那几行；如果只是要在某行前补一段代码（例如补一个缺失的 const 定义），直接用 edit(path, line=行号, new=\"要插入的完整代码\") 插入，不需要 old；line 和 new 必须在同一次 edit 调用里，代码放进 new 字符串，不能只传 line 或把代码写在工具调用之后。edit 报「找不到 old」时先 read 原文并原样复制，再用 edit 重试；绝对禁止改用 write 重建、另存 xxx_fixed.html / xxx_new.html / xxx_complete.html 或整页重写。\n")
+                append("- 每次修改目标 HTML（write/edit）之后，之前所有 browser 验证结果立即失效：必须重新调用 browser(action=\"open\", url=目标文件) 并 browser(action=\"shot\") 确认【最后一次修改后的】页面没有 [页面脚本错误]、截图里场景真实可见，才能说验证通过/交付；禁止拿修改前的截图或旧验证结果冒充，禁止编造截图结果。\n")
+            append("- Three.js 网页必须完整闭合（</script></body></html>）并包含 requestAnimationFrame 渲染循环和 renderer.render(...)；动画 updateX(dt) 只能放在渲染循环/回调内部，禁止放在 module 顶层；大文件宁可分多轮 write(append=true) 写完整，也不能把半截文件当成品交付。\n")
+            append("- 修已有 HTML/JS/CSS 的脚本报错时：只能用 browser 拿报错行号 → read(path, offset=报错行-15, limit=30) 读报错附近 → edit(path, old, new) 改原文件那几行；如果只是要在某行前补一段代码（例如补一个缺失的 const 定义），直接用 edit(path, line=行号, new=\"要插入的完整代码\") 插入，不需要 old；line 和 new 必须在同一次 edit 调用里，代码放进 new 字符串，不能只传 line 或把代码写在工具调用之后。edit 报「找不到 old」时先 read 原文并原样复制，再用 edit 重试；绝对禁止改用 write 重建、另存 xxx_fixed.html / xxx_new.html / xxx_complete.html 或整页重写。\n")
             }
             if (folded.isNotEmpty()) {
                 append("## More (call activate(group) first)\n")
@@ -554,6 +556,8 @@ class AgentLoop(
         /** 3.7.193：网页任务连续多少步没有真正修改目标文件（read/browser/list 空转的保护）。 */
         var noProgressSteps = 0
         var noProgressNudges = 0
+        /** 3.7.200：只读空转时给的目标性救援次数（先催 edit/写文件/补交付物，再考虑停）。 */
+        var noProgressRescues = 0
         val noProgressTarget = env.webWriteTarget?.trim()?.takeIf { it.isNotEmpty() }
         // 3.7.52: browser 因为停在明确登录/扫码页面而暂停（不是失败），等用户扫码后下一轮继续。
         val loginBlocked = HashSet<String>()
@@ -695,6 +699,20 @@ class AgentLoop(
                             msgs += PromptMessage(PromptMessage.USER, AgentPrompt.goalContinue())
                             continue
                         }
+                        // 3.7.203：/goal 或网页制作任务里空回答不能伪装成正常收尾（以前会返回 DONE
+                        // 并把工具结果当最终回答，绕过 [GOAL_DONE] 和浏览器验证门禁，用户以为任务做完了）。
+                        if (goalMode || (!readOnlyAudit && noProgressTarget != null)) {
+                            val why = if (turn.truncated) "本轮达到输出/上下文长度上限，模型只输出了思考或被截断，没有生成有效回答"
+                                else "模型连续多次没有生成有效正文"
+                            val webNote = if (!readOnlyAudit && noProgressTarget != null && !hasBrowserVerification(steps))
+                                "；目标文件 $noProgressTarget 也尚未通过浏览器实际打开验证" else ""
+                            val text = "⚠️ 任务尚未完成：$why$webNote。已保留已执行的 ${steps.size} 个步骤；" +
+                                "请回复「继续」接着做（如果上下文太满，可在上下文菜单里选「从这里开始新上下文」后再继续）。"
+                            // 3.7.204：把已经读到的完整内部 transcript 也带回（含最后那条诚实未完成提示），
+                            // 这样退出重进/回复「继续」时能继续用上已读到的文件内容，不必从摘要重建。
+                            return AgentOutcome(text, steps.toList(), AgentStop.STUCK, "$why，任务未完成",
+                                transcript = msgs + PromptMessage(PromptMessage.ASSISTANT, text))
+                        }
                         if (steps.any { it.tool != FORMAT_ERROR }) {
                             val text = closeThink(turn.text) + fallbackAnswer(steps)
                             return AgentOutcome(text, steps.toList(), AgentStop.DONE,
@@ -743,28 +761,41 @@ class AgentLoop(
                     }
                     // 3.7.194：网页任务收尾硬门禁——最近一次 browser 结果仍有脚本错误时，
                     // 不允许把「已完成/验证成功/渲染正常」当最终交付返回（本地小模型常无视报错直接编造成功）。
-                    val webVerifyIssue = if (!readOnlyAudit && noProgressTarget != null) lastBrowserVerificationIssue(steps) else null
                     // 3.7.198：模型收尾前由 App 直接把目标 HTML 原文件整理成外部浏览器也能直接打开的版本
                     // （importmap 前置/合并到 <head>、删 TEST 调试 module、iridis.local → 公网 CDN、补 viewport），
                     // 不再依赖小模型自己 edit 成功，也不要求它下载 UMD/旧版 Three.js。
+                    // 3.7.205：自动整理本身也是一次文件修改，必须放在验证判定之前，整理后强制要求重新打开验证。
                     val htmlAutoFixed = if (!readOnlyAudit && noProgressTarget != null) autoFixStandaloneHtmlOutputs(noProgressTarget, deliverableStartedAt) else false
                     if (htmlAutoFixed) android.util.Log.i(AGENT_TAG, "standalone HTML auto-fixed before final: $noProgressTarget")
+                    val webVerifyIssue = if (!readOnlyAudit && noProgressTarget != null) lastBrowserVerificationIssue(steps, noProgressTarget) else null
+                    // 3.7.200：网页任务本轮一次都没有成功用 browser 打开过目标文件时，也不允许直接收尾
+                    // （3.7.194 只检查「最近一次 browser 报错」；0 次 browser 会被错误放行）。
+                    // 3.7.205：必须是【最后一次修改目标文件之后】的 browser 成功结果；自动整理后同样作废旧验证。
+                    val browserVerified = if (noProgressTarget != null) hasBrowserVerification(steps, noProgressTarget) && !htmlAutoFixed else true
+                    val noBrowserVerify = !readOnlyAudit && noProgressTarget != null && !browserVerified
                     // 3.7.195：原文件本身仍有末尾 importmap / TEST 调试脚本时，即使内置预览被运行时注入修好、没有脚本错误，
                     // 也不能让模型声称「已修复原文件/直接打开也正常」；先逼它实际 edit，改不掉则如实加警告。
                     val htmlIssue = if (!readOnlyAudit && noProgressTarget != null) htmlStructureIssue(noProgressTarget) else null
-                    if (webVerifyIssue != null || htmlIssue != null) {
+                    if (webVerifyIssue != null || htmlIssue != null || noBrowserVerify) {
                         if (calls < maxSteps && webVerifyNudges < 2) {
                             webVerifyNudges++
-                            android.util.Log.w(AGENT_TAG, "web verify gate nudge #$webVerifyNudges issue=${webVerifyIssue ?: htmlIssue}")
+                            android.util.Log.w(AGENT_TAG, "web verify gate nudge #$webVerifyNudges issue=${webVerifyIssue ?: htmlIssue ?: "no-browser-open"}")
                             val why = buildString {
                                 if (webVerifyIssue != null) append("最近一次 browser 打开/读取仍然返回页面错误：$webVerifyIssue。")
-                                if (htmlIssue != null) append("目标 HTML 文件本身仍有结构问题：$htmlIssue（内置预览会自动前置 importmap，但原文件直接打开仍黑屏）。")
+                                if (noBrowserVerify) append("目标文件 $noProgressTarget 在最近一次修改之后还没有重新成功用内置 browser 打开/截图核实（之前的旧验证结果已失效）。")
+                                if (htmlIssue != null) append("目标 HTML 文件本身仍有结构问题：$htmlIssue（这类问题会直接黑屏/不显示，内置预览也无法掩盖）。")
                             }
                             msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                            val fixHint = when {
+                                htmlIssue != null || webVerifyIssue != null ->
+                                    "请先用 read 查看目标文件末尾与报错行，再用 edit 直接修改原文件：若文件被截断就先用 write(append=true) 或 edit 把剩余代码补完并闭合 </script></body></html>；修正非法数字/括号/未定义函数，删掉顶层直接调用的 updateX(dt)，把动画调用放进 requestAnimationFrame 循环并确保有 renderer.render(...)；importmap 只能有一份且位于所有 module 脚本之前的 <head> 内；"
+                                else ->
+                                    "现在不要直接结束，下一步立刻调用 browser(action=\"open\", url=\"$noProgressTarget\") 重新打开刚修改过的目标文件，有需要再 browser(action=\"shot\") 看截图；若发现页面报错、占位符未填或功能未完成，先用 edit/write 改完再重新 browser open 验证；只有最后一次修改之后的 browser open 无脚本错误且截图画面真实可见才能收尾。"
+                            }
                             msgs += PromptMessage(PromptMessage.USER,
                                 "<tool_response>\n收尾验证未通过：$why" +
-                                    "现在禁止对用户说已经修复/验证成功/渲染正常/无黑屏。请先用 read 查看目标文件末尾与报错行，再用 edit 直接修改原文件：删除页面末尾残留的测试 importmap、TEST 调试 module 脚本或修正真实报错，确保 importmap 只有一个且位于所有 module 脚本之前的 <head> 内；" +
-                                    "改完后调用 browser(action=\"open\", url=\"$noProgressTarget\") 验证，并确认目标文件中不再有末尾 importmap / TEST 脚本。\n</tool_response>")
+                                    "现在禁止对用户说已经修复/验证成功/渲染正常/无黑屏。" + fixHint +
+                                    "改完后必须再次调用 browser(action=\"open\", url=\"$noProgressTarget\") 并 screenshot 验证最后一次修改后的结果；确认无脚本错误、画面真实可见、目标文件完整闭合。\n</tool_response>")
                             continue
                         }
                         val finalClean = if (goalDone) GoalIntent.stripDone(clean) else clean
@@ -772,9 +803,13 @@ class AgentLoop(
                         val honest = buildString {
                             append("⚠️ ")
                             if (webVerifyIssue != null) append("最近一次浏览器验证仍检测到页面错误，尚未验证通过：$webVerifyIssue")
-                            if (htmlIssue != null) {
+                            if (noBrowserVerify) {
                                 if (webVerifyIssue != null) append("；")
-                                append("目标 HTML 原文件仍有结构问题：$htmlIssue（内置预览会自动兜底，直接打开原文件仍可能黑屏）")
+                                append("目标文件 $noProgressTarget 在最近一次修改后尚未用浏览器实际打开/截图核实，页面能否运行和画面是否正常都未经验证")
+                            }
+                            if (htmlIssue != null) {
+                                if (webVerifyIssue != null || noBrowserVerify) append("；")
+                                append("目标 HTML 原文件仍有结构问题：$htmlIssue（页面可能黑屏或无法运行）")
                             }
                             append("\n\n").append(finalClean)
                         }
@@ -962,10 +997,11 @@ class AgentLoop(
                     if (tool != null) call = call.copy(args = dropMissingInputs(tool.name, call.args, env))
                     // 3.7.174：一次成稿网页只有一个目标文件，模型 write 只发 content 漏了 path 时现场补全，
                     // 让步骤卡标题、执行参数和历史记录都是完整调用，避免一整个失败回合白算。
-                    if (tool != null && call.name in AgentOutput.WRITE_TOOLS) {
-                        val filled = fillSingleShotWritePath(call.args, env.webWriteTarget)
+                    if (tool != null && (call.name in AgentOutput.WRITE_TOOLS || call.name == "edit" || call.name == "edit_file")) {
+                        val filled = if (call.name in AgentOutput.WRITE_TOOLS) fillSingleShotWritePath(call.args, env.webWriteTarget)
+                            else fillSingleShotEditPath(call.args, env.webWriteTarget)
                         if (filled != call.args) {
-                            android.util.Log.i(AGENT_TAG, "write path auto-filled: ${Args.summary(call.args)} -> ${Args.summary(filled)}")
+                            android.util.Log.i(AGENT_TAG, "${call.name} path auto-filled: ${Args.summary(call.args)} -> ${Args.summary(filled)}")
                             call = call.copy(args = filled)
                         }
                     }
@@ -1089,7 +1125,7 @@ class AgentLoop(
                                 ToolResult(false, "Error: ${t.message ?: t.javaClass.simpleName}$usage", (t.message ?: "执行失败").take(40))
                             }
                             status = if (result.ok) StepStatus.OK else StepStatus.ERROR
-                            if (result.ok) { failSig = ""; failRepeats = 0 }
+                            if (result.ok) { failSig = ""; failRepeats = 0; failedToolCount.remove(call.name) }
                             android.util.Log.i(AGENT_TAG, "step $calls: tool=${call.name} ok=${result.ok} ${System.currentTimeMillis() - stepStart}ms")
                             if (result.ok && tool.risk in CHANGES) callbacks.onWorkspaceChanged()
                             if (result.ok && tool.risk == ToolRisk.MEMORY) callbacks.onMemoryChanged()
@@ -1109,6 +1145,9 @@ class AgentLoop(
                     // 避免重试读取直接触发 STUCK；连续多次仍不改正再用收尾提示中止。
                     val readCapError = !result.ok && (call.name == "read" || call.name == "read_file") &&
                         (result.output.contains("已禁止继续 read") || result.summary.contains("已达上限") || result.summary.contains("已禁止继续读"))
+                    // 3.7.201：read 越界（offset 超过总行数）不是工具坏了，不累计失败次数/不禁用 read，只把正确范围回给模型。
+                    val readRangeError = !result.ok && (call.name == "read" || call.name == "read_file") &&
+                        (result.summary.contains("读取越界") || result.output.contains("offset=") && result.output.contains("超过文件末尾"))
                     if (readCapError) {
                         Args.str(call.args, "path", "file", "file_path", "filename", "name", "target")?.let { readCapFiles += fileKey(it) }
                         readCapHits++
@@ -1124,7 +1163,9 @@ class AgentLoop(
                         injectNote(msgs, "该文件读取已多次被拒绝。禁止再调用任何工具，直接用中文 1–3 句话汇报本批实际完成了什么、哪些还没做，不要编造。")
                         return finishAfterPrompt(msgs, fixed, AgentStop.STUCK)
                     }
-                    if (!result.ok && tool != null && !readCapError) {
+                    var editStuck = false
+                    var editStuckCount = 0
+                    if (!result.ok && tool != null && !readCapError && !readRangeError) {
                         val missingWritePath = (call.name == "write" || call.name == "write_file") &&
                             result.summary == "缺少参数 path"
                         // 3.7.188：一次成稿目标上因 append 被截断/漏写而触发整页覆盖守卫时，先给一次带
@@ -1154,13 +1195,26 @@ class AgentLoop(
                         // 3.7.49/3.7.52: browser 的「找不到元素/点空了/页面还没加载好」是可恢复的软失败——页面动态变化、
                         // 需要先 read 拿新编号或换截图坐标；不要几次没点中就停用，让它多找几遍（只有限流/参数等硬失败立即停用）。
                         val browserSoft = call.name == "browser" && !hardFail
-                        // 3.7.121: edit 缺参数/old 没匹配上是可恢复问题，不能两次就停用 edit 把模型逼去 write 整页覆盖。
-                        val editSoft = call.name == "edit" && !hardFail
+                        // 3.7.121/3.7.203: edit 参数/原文匹配失败是可恢复问题，不永久停用 edit；连续 5 次失败本轮诚实暂停。
+                        val editSoft = call.name == "edit"
                         // 3.7.153：write 缺 content/参数写错也是可恢复问题，不能两次就永久停用并让模型告诉用户
                         // 「write 工具不可用，请手动创建文件」。多给几次并明确引导改用 edit 修改已有文件。
                         val writeSoft = (call.name == "write" || call.name == "write_file") && !hardFail
                         val limit = when { browserSoft -> 30; editSoft -> 5; writeSoft -> 4; else -> 2 }
-                        if (hardFail || n >= limit) {
+                        if (editSoft) {
+                            // 3.7.203：edit 参数/原文匹配失败不再永久加入 disabledTools——
+                            // 长任务里其余工具会继续跑很久，永久停用 edit 会让模型只剩 read 空转。
+                            // 成功一次就清零计数；连续 5 次没成功则本轮直接如实暂停，等用户回复「继续」重试。
+                            if (n >= limit) {
+                                editStuck = true
+                                editStuckCount = n
+                                result = result.copy(output = result.output +
+                                    "\n（提示：edit 已连续失败 $n 次，本轮先暂停并如实告知用户任务未完成；回复「继续」会重新启用 edit 重试，不要改用 write 整页覆盖已有文件。）")
+                                android.util.Log.w(AGENT_TAG, "edit paused after $n soft failures")
+                            } else {
+                                result = result.copy(output = result.output + "\n（提示：这是 edit 的参数或原文匹配问题，不是文件不能用；按上面的正确写法修正参数后继续用 edit 只改报错的那几行，不要改用 write 整页覆盖已有 HTML/JS/CSS 文件。）")
+                            }
+                        } else if (hardFail || n >= limit) {
                             disabledTools += call.name
                             val note = when {
                                 call.name == "browser" ->
@@ -1174,8 +1228,6 @@ class AgentLoop(
                             android.util.Log.w(AGENT_TAG, "tool disabled for this run: ${call.name} (fail #$n, hard=$hardFail)")
                         } else if (browserSoft) {
                             result = result.copy(output = result.output + "\n（提示：这次只是没成功，不算失败，可以继续多试几次：先 browser(action=read) 看最新元素编号，或看截图用 x,y 坐标点击；页面加载慢就稍等再试。没成功前不要对用户说已完成。若截图/页面显示需要登录，才告诉用户扫码登录。）")
-                        } else if (editSoft) {
-                            result = result.copy(output = result.output + "\n（提示：这是 edit 的参数或原文匹配问题，不是文件不能用；按上面的正确写法修正参数后继续用 edit 只改报错的那几行，不要改用 write 整页覆盖已有 HTML/JS/CSS 文件。）")
                         } else if (writeSoft) {
                             // 3.7.174：缺 path 的 write 已尽量自动补全；确实补不了时只回一句短指令，
                             // 不再追加一屏 Usage/提示占满上下文，避免模型为同一处格式问题反复思考。
@@ -1194,6 +1246,14 @@ class AgentLoop(
                     }
                     update(step.copy(result = result.summary, status = status,
                         detail = (if (result.ok) codePreview(call) else null) ?: result.output, plan = result.plan, images = result.images, videos = result.videos))
+                    if (editStuck) {
+                        val lastErr = result.summary.ifBlank { result.output.lineSequence().firstOrNull().orEmpty().take(120) }
+                        val text = "⚠️ 任务尚未完成：edit 连续失败 $editStuckCount 次，本轮已暂停。\n" +
+                            "最近一次错误：$lastErr\n" +
+                            "文件当前内容以磁盘为准；请检查失败原因后回复「继续」重新尝试（可先用 read 查看准确行号，再用 edit(path, fromLine, toLine, new) 或 edit(path, line, new) 修改）。"
+                        return AgentOutcome(text, steps.toList(), AgentStop.STUCK, "edit 连续失败 $editStuckCount 次，任务未完成，已暂停",
+                            transcript = msgs + PromptMessage(PromptMessage.ASSISTANT, text))
+                    }
                     // the model's own text (cut at the end of its call), not a rewritten
                     // canonical block: it matches what the engine decoded, so the KV cache is kept.
                     msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, call))
@@ -1215,14 +1275,63 @@ class AgentLoop(
                             noProgressNudges = 0
                         } else {
                             noProgressSteps++
-                            if (noProgressSteps == 8 && noProgressNudges == 0) {
+                            val browserSeen = hasBrowserVerification(steps)
+                            val unfinished = targetUnfinishedIssue(noProgressTarget)
+                            val goalMissing = if (goalMode) missingGoalDeliverables(deliverableStartedAt, deliverableBaseline) else emptyList()
+                            if (noProgressSteps == 6 && noProgressNudges == 0) {
                                 noProgressNudges++
                                 android.util.Log.w(AGENT_TAG, "no-progress nudge #1 target=$noProgressTarget steps=$noProgressSteps")
-                                injectNote(msgs, "【进度保护】已经连续 $noProgressSteps 步没有修改目标文件 $noProgressTarget。不要再重复整文件 read，也不要反复 browser open/shot 怀疑黑屏（内置浏览器返回的 [画布] 和真实 WebGL 截图已可用）。下一步二选一：① 页面有真实报错/缺项就用 edit 直接改 $noProgressTarget；② 文件已经完整且最近一次 browser 打开无脚本错误，就直接用 1–3 句话汇报完成，不要再调用任何工具。禁止编造验证通过。")
+                                val state = buildString {
+                                    if (unfinished != null) append("目标文件仍未完成：$unfinished。")
+                                    if (goalMissing.isNotEmpty()) append("还缺交付文件：${goalMissing.joinToString("、")}。")
+                                    if (!browserSeen) append("本轮还没有用 browser 打开核实过页面。")
+                                }
+                                injectNote(msgs, "【进度保护】已经连续 $noProgressSteps 步没有修改目标文件 $noProgressTarget。$state 不要再重复整文件 read/list；下一步必须二选一：① 用 edit 直接替换占位符/补写功能（缺少 README/task.md/作品名 HTML 就用 write 创建）；② 修改完立刻调用 browser(action=\"open\", url=\"$noProgressTarget\") 打开并看真实截图/报错。禁止继续只读空转，禁止编造验证通过。")
                             } else if (noProgressSteps >= 12) {
-                                android.util.Log.w(AGENT_TAG, "no-progress stop target=$noProgressTarget steps=$noProgressSteps")
-                                injectNote(msgs, "【进度保护】已连续 $noProgressSteps 步没有修改任何工作区文件，判断为无进展循环，现已停止本次工具调用。禁止再调用任何工具，用中文 1–3 句话如实汇报：目标文件是否存在、最近一次浏览器真实结果是什么、还有哪些没完成/没验证；不要把空页、黑屏或截图失败说成验证通过。")
-                                return finishAfterPrompt(msgs, fixed, AgentStop.STUCK)
+                                // 3.7.200：/goal 还缺交付物、或目标 HTML 仍有占位符/从未打开验证时，不直接硬停；
+                                // 先给 2 次明确救援，要求 edit/write 落盘并 browser 打开核实。
+                                if (noProgressRescues < 2 && (goalMissing.isNotEmpty() || unfinished != null)) {
+                                    noProgressRescues++
+                                    noProgressSteps = 0
+                                    noProgressNudges = 0
+                                    android.util.Log.w(AGENT_TAG, "no-progress rescue #$noProgressRescues target=$noProgressTarget missing=$goalMissing unfinished=$unfinished")
+                                    val state = buildString {
+                                        if (unfinished != null) append("目标文件 $noProgressTarget 仍有未完成占位符：$unfinished。")
+                                        if (goalMissing.isNotEmpty()) append("还缺用户明确要求的交付文件：${goalMissing.joinToString("、")}。")
+                                        if (!browserSeen) append("本轮还没有用 browser 打开核实过。")
+                                    }
+                                    injectNote(msgs, "【进度保护·救援】已连续 12 步只读没有修改任何文件，不能这样结束任务。$state 下一步禁止再整文件 read/list，必须立刻：先用 edit 替换占位符/补写功能或用 write 创建缺失文件；改完立刻调用 browser(action=\"open\", url=\"$noProgressTarget\") 打开核实，确认无脚本错误、画面真实可见后才能收尾。")
+                                } else {
+                                    android.util.Log.w(AGENT_TAG, "no-progress stop target=$noProgressTarget steps=$noProgressSteps")
+                                    // 如果整轮一次 browser 都没成功调用过，App 在收尾前自动做一次真实打开验证，
+                                    // 避免像 3.7.199 那样模型从没打开页面却直接写“没验证”结束。
+                                    var autoVerified = false
+                                    if (!browserSeen && noProgressTarget != null) {
+                                        val bt = tools.firstOrNull { it.name == "browser" }
+                                        if (bt != null) {
+                                            val autoArgs = kotlinx.serialization.json.buildJsonObject {
+                                                put("action", kotlinx.serialization.json.JsonPrimitive("open"))
+                                                put("url", kotlinx.serialization.json.JsonPrimitive(noProgressTarget))
+                                            }
+                                            val autoResult = try { runTool { bt.run(autoArgs, env) } } catch (t: Throwable) {
+                                                if (t is CancellationException) throw t
+                                                ToolResult(false, "Error: 自动打开验证失败：${t.message ?: t.javaClass.simpleName}", "自动验证失败")
+                                            }
+                                            val autoStep = AgentStep(tool = "browser", title = "打开网页（自动验证）",
+                                                args = "action=open, url=$noProgressTarget", result = autoResult.summary,
+                                                status = if (autoResult.ok) StepStatus.OK else StepStatus.ERROR,
+                                                detail = autoResult.output)
+                                            steps += autoStep
+                                            callbacks.onSteps(steps.toList())
+                                            msgs += PromptMessage(PromptMessage.ASSISTANT, "browser(action=\"open\", url=\"$noProgressTarget\")")
+                                            msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse("browser", autoResult))
+                                            autoVerified = true
+                                            android.util.Log.i(AGENT_TAG, "no-progress auto browser verify ok=${autoResult.ok} target=$noProgressTarget")
+                                        }
+                                    }
+                                    injectNote(msgs, "【进度保护】已连续 $noProgressSteps 步没有修改任何工作区文件，判断为无进展循环，现已停止本次工具调用。${if (autoVerified) "App 已在停止前自动执行一次 browser 打开验证，结果见上一条 tool_response。" else ""}禁止再调用任何工具，用中文 1–3 句话如实汇报：目标文件是否存在、最近一次浏览器真实结果是什么（是否真的打开、有无脚本错误）、还有哪些没完成/没验证；不要把空页、黑屏或截图失败说成验证通过。")
+                                    return finishAfterPrompt(msgs, fixed, AgentStop.STUCK)
+                                }
                             }
                         }
                     }
@@ -1276,6 +1385,7 @@ class AgentLoop(
             f.writeText(fixed, Charsets.UTF_8)
             env.reads.remove(env.sandbox.relative(f))
             env.readRanges.remove(env.sandbox.relative(f))
+            env.readStamps.remove(env.sandbox.relative(f))
             true
         }.getOrDefault(false)
     }
@@ -1290,12 +1400,57 @@ class AgentLoop(
         return com.iris.localai.ui.markdown.ThreeAssets.structureIssue(html)
     }
 
+    /** 3.7.200：步卡里的 browser 参数摘要形如 `action=open, url=index.html`（JSON 形式也兼容）。 */
+    private val browserActionRe = Regex("(?:[\"']action[\"']\\s*[:=]\\s*[\"']?|\\baction\\s*[:=]\\s*[\"']?)(open|read|snapshot|look|next|shot)\\b", RegexOption.IGNORE_CASE)
+
+    /** 3.7.205：目标文件最近一次成功写入/修改的步骤下标；没有修改过返回 -1。 */
+    private fun lastTargetMutationIndex(steps: List<AgentStep>, target: String): Int {
+        val base = target.substringAfterLast('/')
+        return steps.indexOfLast { st ->
+            st.status == StepStatus.OK &&
+                st.tool in setOf("write", "write_file", "edit", "edit_file", "multi_edit") &&
+                (st.args.contains(target) || st.args.contains(base))
+        }
+    }
+
+    /**
+     * 3.7.205：本轮是否在【最后一次修改目标文件之后】成功用 browser 打开/读取/截图过目标页面。
+     * 旧实现只要本轮任何时间成功打开过一次就放行，写坏文件后不复验也会被当作“验证通过”交付。
+     */
+    private fun hasBrowserVerification(steps: List<AgentStep>, target: String? = null): Boolean {
+        if (target == null) {
+            return steps.any { it.tool == "browser" && it.status == StepStatus.OK && browserActionRe.containsMatchIn(it.args) }
+        }
+        val lastMut = lastTargetMutationIndex(steps, target)
+        val base = target.substringAfterLast('/')
+        return steps.withIndex().any { (i, st) ->
+            i > lastMut && st.tool == "browser" && st.status == StepStatus.OK &&
+                browserActionRe.containsMatchIn(st.args) &&
+                (st.args.contains(target) || st.args.contains(base))
+        }
+    }
+
+    /** 3.7.200：目标 HTML 是否还留着模型没写完的占位符（如 `//__FILL_INTERIOR__`）。 */
+    private fun targetUnfinishedIssue(target: String): String? {
+        val ext = target.substringAfterLast('.', "").lowercase()
+        if (ext !in setOf("html", "htm", "xhtml")) return null
+        val f = java.io.File(env.sandbox.root, target.trimStart('/'))
+        if (!f.isFile) return null
+        val html = runCatching { f.readText() }.getOrNull() ?: return null
+        val marks = Regex("//\\s*__FILL_[A-Za-z0-9_]*__|__FILL_[A-Za-z0-9_]*__")
+            .findAll(html).map { it.value.trim() }.distinct().take(5).toList()
+        return marks.takeIf { it.isNotEmpty() }?.joinToString("、")
+    }
+
     /** 3.7.194：取最近一次 browser 工具结果里仍然存在的页面脚本错误；没有则返回 null。 */
-    private fun lastBrowserVerificationIssue(steps: List<AgentStep>): String? {
-        // 3.7.194：检查最近一次带页面文本的 browser 调用（open/read/snapshot，无论 OK/ERROR）；
-        // 后续单纯 shot 若只返回图片，则回退到上一次 open/read 的报错结果，避免漏判。
-        val browsers = steps.filter { it.tool == "browser" }
-        val actionRe = Regex("\"action\"\\s*:\\s*\"(open|read|snapshot|look|next)\"")
+    private fun lastBrowserVerificationIssue(steps: List<AgentStep>, target: String? = null): String? {
+        // 3.7.205：只检查目标文件最后一次修改之后的 browser 结果；更早版本的报错已经被新版本覆盖。
+        val lastMut = if (target != null) lastTargetMutationIndex(steps, target) else -1
+        val base = target?.substringAfterLast('/')
+        val browsers = steps.drop(lastMut.coerceAtLeast(-1) + 1).filter {
+            it.tool == "browser" && (target == null || it.args.contains(target) || it.args.contains(base ?: ""))
+        }
+        val actionRe = Regex("(?:[\"']action[\"']\\s*[:=]\\s*[\"']?|\\baction\\s*[:=]\\s*[\"']?)(open|read|snapshot|look|next)\\b", RegexOption.IGNORE_CASE)
         val b = browsers.lastOrNull { actionRe.containsMatchIn(it.args) } ?: browsers.lastOrNull() ?: return null
         val text = (b.detail ?: "").ifBlank { b.result ?: "" }
         val marks = listOf("页面脚本错误", "[脚本错误]", "Failed to resolve module specifier", "网页无法打开")

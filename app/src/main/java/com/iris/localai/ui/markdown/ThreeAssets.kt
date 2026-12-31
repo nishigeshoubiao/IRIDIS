@@ -172,6 +172,19 @@ object ThreeAssets {
         "three/addons/" to PUBLIC_CDN + JSM,
         "three/examples/jsm/" to PUBLIC_CDN + JSM,
     )
+    /** 3.7.199：离线单文件把 three/已使用的 addons 内联成 data: URL 时需要的内置资源路径。 */
+    private val OFFLINE_ASSETS: Map<String, String> = linkedMapOf(
+        "three" to MODULE,
+        "three/addons/controls/OrbitControls.js" to "examples/jsm/controls/OrbitControls.js",
+        "three/addons/loaders/GLTFLoader.js" to "examples/jsm/loaders/GLTFLoader.js",
+        "three/addons/utils/BufferGeometryUtils.js" to "examples/jsm/utils/BufferGeometryUtils.js",
+        "three/examples/jsm/controls/OrbitControls.js" to "examples/jsm/controls/OrbitControls.js",
+        "three/examples/jsm/loaders/GLTFLoader.js" to "examples/jsm/loaders/GLTFLoader.js",
+        "three/examples/jsm/utils/BufferGeometryUtils.js" to "examples/jsm/utils/BufferGeometryUtils.js",
+    )
+    private val ADDON_REF = Regex("three/(?:addons|examples/jsm)/[A-Za-z0-9_./-]+\\.js")
+    private val OFFLINE_MIME = "data:text/javascript;base64,"
+
     private val VIEWPORT_META = Regex("<meta\\b[^>]*\\bname\\s*=\\s*[\"']?viewport[\"']?[^>]*>", RegexOption.IGNORE_CASE)
     private val json = Json { prettyPrint = false }
 
@@ -213,7 +226,76 @@ object ThreeAssets {
         MODULE_BLOCK.findAll(html).firstOrNull { TEST_RENDER.containsMatchIn(it.groupValues[1]) }?.let {
             parts += "第 ${lineOf(html, it.range.first)} 行仍保留 TEST 调试 module 脚本"
         }
-        return parts.takeIf { it.isNotEmpty() }?.joinToString("；")
+        // 3.7.205：模型单轮输出被截断时，旧检查只看 importmap/TEST，截断文件、未闭合 script、
+        // 语法错误、缺失渲染循环和挂在顶层的 updateX(dt) 全都检测不到，最后却被当成「验证通过」交付。
+        val openScripts = Regex("<script\\b", RegexOption.IGNORE_CASE).findAll(html).count()
+        val closeScripts = Regex("</script\\s*>", RegexOption.IGNORE_CASE).findAll(html).count()
+        if (openScripts > closeScripts) {
+            val lastOpen = Regex("<script\\b", RegexOption.IGNORE_CASE).findAll(html).lastOrNull()?.range?.first ?: 0
+            parts += "HTML 被截断：第 ${lineOf(html, lastOpen)} 行的 <script> 没有闭合（缺少 ${openScripts - closeScripts} 个 </script>）"
+        }
+        if (html.contains("<html", true) && !Regex("</body\\s*>", RegexOption.IGNORE_CASE).containsMatchIn(html)) {
+            parts += "HTML 未闭合：缺少 </body></html>，文件末尾可能被输出上限截断"
+        }
+        val moduleCode = MODULE_BLOCK.findAll(html).joinToString("\n") { it.groupValues[1] }
+        if (moduleCode.isNotBlank()) {
+            Regex("\\b0x[0-9a-fA-F]*[G-Zg-z_][A-Za-z0-9_]*").find(moduleCode)?.let { bad ->
+                val at = html.indexOf(bad.value).coerceAtLeast(0)
+                parts += "第 ${lineOf(html, at)} 行有非法十六进制颜色/数字「${bad.value.take(24)}」（JS 语法错误，整个 module 不会执行）"
+            }
+            val cleaned = stripJsForBalance(moduleCode)
+            var brace = 0; var paren = 0; var bracket = 0; var negative = false
+            for (ch in cleaned) {
+                when (ch) {
+                    '{' -> brace++; '}' -> { brace--; if (brace < 0) negative = true }
+                    '(' -> paren++; ')' -> { paren--; if (paren < 0) negative = true }
+                    '[' -> bracket++; ']' -> { bracket--; if (bracket < 0) negative = true }
+                }
+            }
+            if (negative || brace != 0 || paren != 0 || bracket != 0) {
+                parts += "module 脚本括号/花括号不完整（{=$brace, (=$paren, [=$bracket），代码可能被截断"
+            }
+            // 顶层直接出现的 updateX(dt);（不在任何函数/回调里）——即使语法修好也会在模块求值时 ReferenceError。
+            var depth = 0
+            for (rawLine in cleaned.lineSequence()) {
+                val t = rawLine.trim()
+                if (depth == 0 && Regex("^[A-Za-z_$][\\w$]*\\s*\\([^)]*\\bdt\\b[^)]*\\)\\s*;?$").matches(t)) {
+                    parts += "module 顶层直接调用动画函数「${t.take(40)}」：未包在 requestAnimationFrame 循环里，会在场景构建前报错"
+                    break
+                }
+                for (c in rawLine) when (c) { '{' -> depth++; '}' -> if (depth > 0) depth-- }
+            }
+            if (USES_THREE.containsMatchIn(html) && moduleCode.contains("WebGLRenderer")) {
+                if (!moduleCode.contains("requestAnimationFrame")) parts += "缺少 requestAnimationFrame 渲染循环（页面不会持续绘制，可能一直黑屏）"
+                if (!Regex("\\.render\\s*\\(").containsMatchIn(moduleCode)) parts += "没有调用 renderer.render(...)（画布从未绘制）"
+            }
+        }
+        return parts.distinct().takeIf { it.isNotEmpty() }?.joinToString("；")
+    }
+
+    /** 去掉 JS 注释与字符串/模板字面量（保留换行），供括号平衡与顶层调用检查使用。 */
+    private fun stripJsForBalance(src: String): String {
+        val out = StringBuilder(src.length)
+        var i = 0
+        while (i < src.length) {
+            val c = src[i]
+            val n = if (i + 1 < src.length) src[i + 1] else '\u0000'
+            when {
+                c == '/' && n == '/' -> { while (i < src.length && src[i] != '\n') i++; if (i < src.length) out.append('\n') }
+                c == '/' && n == '*' -> { i += 2; while (i + 1 < src.length && !(src[i] == '*' && src[i + 1] == '/')) { if (src[i] == '\n') out.append('\n'); i++ }; i = (i + 2).coerceAtMost(src.length) }
+                c == '\'' || c == '"' || c == '`' -> {
+                    val q = c; i++
+                    while (i < src.length && src[i] != q) {
+                        if (src[i] == '\\') i++
+                        if (i < src.length && src[i] == '\n') out.append('\n')
+                        i++
+                    }
+                    if (i < src.length) i++
+                }
+                else -> { out.append(c); i++ }
+            }
+        }
+        return out.toString()
     }
 
     private fun lineOf(s: String, index: Int): Int {
@@ -297,7 +379,37 @@ object ThreeAssets {
      *  - 缺少 viewport 时补 device-width，手机外部浏览器打开不会按 980px 缩放。
      * 返回 null 表示原文件已符合要求、无需改写。函数幂等：连续调用第二次返回 null。
      */
-    fun standalone(html: String): String? {
+    fun standalone(html: String): String? = standaloneInternal(html, null)
+
+    /**
+     * 3.7.199：生成完全离线的单文件 HTML：把 three 和页面实际用到的 OrbitControls/GLTFLoader/
+     * BufferGeometryUtils 以 `data:text/javascript;base64,...` 写进 importmap（浏览器按内容内联，
+     * 不访问网络也不依赖 file:// 相对模块），外部浏览器断网打开也能渲染。
+     * [readAsset] 按 `build/three.module.js` 这类包内路径返回字节；缺失时退回公网 CDN 版本。
+     */
+    fun standaloneOffline(html: String, readAsset: (String) -> ByteArray?): String? {
+        val specs = LinkedHashSet<String>()
+        specs += "three"
+        val refs = ADDON_REF.findAll(html).map { it.value }.toSet()
+        for ((spec, _) in OFFLINE_ASSETS) {
+            if (spec != "three" && spec in refs) specs += spec
+        }
+        val dataImports = LinkedHashMap<String, String>()
+        for (spec in specs) {
+            val path = OFFLINE_ASSETS[spec] ?: return standalone(html)
+            val bytes = runCatching { readAsset(path) }.getOrNull() ?: return standalone(html)
+            dataImports[spec] = OFFLINE_MIME + java.util.Base64.getEncoder().encodeToString(bytes)
+        }
+        // 页面用了内置列表之外的 addon 时，未知模块仍需 CDN 兜底；否则不保留任何 three CDN 前缀。
+        val unknownAddon = refs.any { it !in OFFLINE_ASSETS }
+        return standaloneInternal(html, dataImports, dropCdnPrefix = !unknownAddon)
+    }
+
+    private fun standaloneInternal(
+        html: String,
+        dataImports: Map<String, String>?,
+        dropCdnPrefix: Boolean = false,
+    ): String? {
         var base = html.replace(LOCAL_ROOT, PUBLIC_CDN)
         val modules = MODULE_BLOCK.findAll(base).toList()
         if (modules.size > 1) {
@@ -318,7 +430,18 @@ object ThreeAssets {
         if (merged != null && (uses || hasThreeKey)) {
             val imports = LinkedHashMap<String, JsonElement>()
             runCatching { merged["imports"]?.jsonObject }.getOrNull()?.forEach { (k, v) -> imports[k] = v }
-            PUBLIC_IMPORTS.forEach { (k, v) -> if (k !in imports) imports[k] = JsonPrimitive(v) }
+            if (dataImports != null) {
+                // 已知的 three / addon 一律改用内联 data URL，覆盖旧 importmap 里的 CDN 地址。
+                dataImports.forEach { (k, v) -> imports[k] = JsonPrimitive(v) }
+                if (dropCdnPrefix) {
+                    imports.remove("three/addons/")
+                    imports.remove("three/examples/jsm/")
+                }
+            }
+            PUBLIC_IMPORTS.forEach { (k, v) ->
+                val skipPrefix = dataImports != null && dropCdnPrefix && (k == "three/addons/" || k == "three/examples/jsm/")
+                if (k !in imports && !skipPrefix) imports[k] = JsonPrimitive(v)
+            }
             val root = LinkedHashMap<String, JsonElement>()
             merged.forEach { (k, v) -> if (k != "imports") root[k] = v }
             root["imports"] = JsonObject(imports)

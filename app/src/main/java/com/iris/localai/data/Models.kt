@@ -64,6 +64,8 @@ data class ChatMessage(
     val totalMs: Long = 0,
     /** 智能体 mode: the tool steps of this reply, drawn as cards above the answer. */
     val agentSteps: List<AgentStep> = emptyList(),
+    /** 3.7.203: how an agent run ended (DONE/MAX_STEPS/ERROR/REPEATED/STUCK); null for normal chat. */
+    val agentStop: String? = null,
     /** files / pictures sent with a user message (copies in filesDir/attachments). */
     val attachments: List<Attachment> = emptyList(),
     /** skills / agent tools the user picked for this turn (「技能」 chip); one prompt line on this turn only. */
@@ -103,6 +105,7 @@ data class MessageVersion(
     val outputMs: Long = 0,
     val totalMs: Long = 0,
     val agentSteps: List<AgentStep> = emptyList(),
+    val agentStop: String? = null,
     val attachments: List<Attachment> = emptyList(),
     val edited: Boolean = false,
     val tail: List<ChatMessage> = emptyList(),
@@ -251,6 +254,8 @@ data class AppSettings(
     val kvDiskCache: Boolean = true,
     /** 3.1：没手动指定线程时，按机型 + 模型自动选线程数。 */
     val autoThreads: Boolean = true,
+    /** 3.7.205：MobiInfer v0.5.16.1 无限制模式（Hexagon NPU MoE residual adapter，默认关闭，按需下载）。 */
+    val mobiUncensored: Boolean = false,
     /** crash-diag: global override — force off mmap weight mapping on every load. Takes effect on next model load. */
     val mnnForceNoMmap: Boolean = false,
     val keepScreenOn: Boolean = true,

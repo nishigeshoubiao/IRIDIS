@@ -31,13 +31,15 @@ object EditPatch {
             ?: Result.Err(notFoundMessage(original, old))
     }
 
-    /** 3.7.125：找不到 old 时给出最接近的 1–2 行（带行号），并把模型引回 read + edit，而不是改用 write 整页重建。 */
+    /** 3.7.201：找不到 old 时给出最接近位置的当前真实原文（带行号），并引导模型改用行号模式，
+     *  而不是继续原样重试旧 old（上下文压缩后旧文本常常已和文件对不上）。 */
     private fun notFoundMessage(original: String, old: String): String {
         val hint = closestLines(original, old)
-        return "在文件中找不到 old 指定的文本" + (if (hint.isNotEmpty()) "（最接近的是：$hint）" else "") +
-            "。不要改用 write 重建文件或新建 *_complete.html / *_fixed.html（会被拒绝）。" +
-            "请用 read(path=\"该文件\", offset=报错行-15, limit=30) 看原文后，原样复制要替换的那一整行作为 old 重试 edit；" +
-            "如果只是要在某行前插入代码（例如补一个缺失的 const 定义），用 edit(path=\"该文件\", line=行号, new=\"要插入的代码\") 插入，不需要 old。"
+        return "在文件中找不到 old 指定的文本。" + (if (hint.isNotEmpty()) "当前文件最接近的位置（真实原文，带行号）：$hint。" else "") +
+            "不要改用 write 重建文件或新建 *_complete.html / *_fixed.html（会被拒绝）；也不要再原样重试同一个 old。" +
+            "请直接改用行号模式修改：edit(path=\"该文件\", fromLine=起始行, toLine=结束行, new=\"新代码\") 按行替换/删除，" +
+            "或在某行前插入用 edit(path=\"该文件\", line=行号, new=\"要插入的代码\")；" +
+            "若必须用 old，只能从上面显示的真实原文里原样复制一整行。"
     }
 
     private fun closestLines(original: String, old: String): String {
@@ -58,9 +60,14 @@ object EditPatch {
             if (score >= need) hits.add(Triple(idx + 1, score, t))
         }
         if (hits.isEmpty()) return ""
-        return hits.sortedWith(compareByDescending<Triple<Int, Int, String>> { it.second }.thenBy { it.first })
-            .take(2)
-            .joinToString("；") { (n, _, t) -> "第 $n 行「${t.take(140)}」" }
+        val best = hits.maxWithOrNull(compareBy<Triple<Int, Int, String>> { it.second }.thenByDescending { -it.first }) ?: return ""
+        val n = best.first
+        val a = (n - 2).coerceAtLeast(1)
+        val b = (n + 2).coerceAtMost(lines.size)
+        return (a..b).joinToString("；") { i ->
+            val raw = lines[i - 1].trim()
+            "第 $i 行「" + raw.take(180) + if (raw.length > 180) "…" else "" + "」"
+        }
     }
 
     private fun exact(text: String, old: String, new: String, all: Boolean): Result? {

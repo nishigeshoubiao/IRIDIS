@@ -4,12 +4,12 @@
 > **二改说明（非官方版本 · AI 参与修改）**
 > 本仓库是基于原作者 [WWRJ3321/IRIDIS](https://github.com/WWRJ3321/IRIDIS) 的第三方二改版本，**不是官方版本**。原版地址：<https://github.com/WWRJ3321/IRIDIS>。
 > 本二改版从 3.7.55 起的改动均由 **AI 编程助手（豆包工作 / Doubao）** 根据维护者需求生成、修改和调试，再由维护者在真机上测试并反馈；源码和效果可能存在缺陷，稳定性与兼容性请以原版为准。原作者及 IRIDIS Authors 不对本二改版负责；原版代码、名称和商标归原作者所有（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。
-> 当前二改版版本：**3.7.198**（二改分支自己的版本号，非官方版本号）。
+> 当前二改版版本：**3.7.209**（二改分支自己的版本号，非官方版本号）。
 >
 > **和原版相比的主要改动：**
-> - **MobiInfer / Hexagon NPU**：接入 MobiInfer 官方 v0.5.14 运行时与 Qwen4-35B-A3B 全新五档 H-Quant（HQ2 / Mix23 / HQ3 / HQ4 / HQ5）+ v36 sl96k-IQ4 DFlashSpine 草稿加速，并支持 KV Cache 精度选择（自动 / F16 / Q8_0 / TQ4_0）；保留旧 Qwen4 K-quant 本地兼容。独立 `:mobiinfer` 进程，内置魔搭 ModelScope 下载源，支持视觉投影/识图、深度思考、上下文档位（默认 32K，可调 2K–256K）、温控暂停/续写、180 秒无输出看门狗自动回收重启、进程退出自动重载，以及对齐官方的性能和发热优化。
+> - **MobiInfer / Hexagon NPU**：完整整合 MobiInfer 官方 v0.5.16.1 运行时（含 Qwen4-35B-A3B 五档 H-Quant、v36 sl96k-IQ4 DFlashSpine 草稿加速、KV Cache 精度选择），新增「无限制模式」（Hexagon NPU MoE 四家族 residual adapter，按需魔搭下载并校验 SHA-256）；保留旧 Qwen4 K-quant 本地兼容。独立 `:mobiinfer` 进程，内置魔搭 ModelScope 下载源，支持视觉投影/识图、深度思考、上下文档位（默认 32K，可调 2K–256K）、温控暂停/续写、180 秒无输出看门狗自动回收重启、进程退出自动重载，以及对齐官方的性能和发热优化。
 > - **MOSS-Image 生图 NPU**：接入 MOSS-Image（Q4 / FP16）的 Hexagon NPU 文生图与以图生图；生图页可显式选择「生成方式」，聊天中可直接触发生图并自动补全提示词，支持尺寸记忆与比例传递。
-> - **本地视频生成**：接入 Wan 2.2 Turbo 5B / 14B（文生视频 / 首帧图生视频）和 MiniMax H3（带人声/音效/音乐）应用内直接生成，配套独立任务服务、原生库与结果保存。
+> - **本地视频生成（MobiInfer 0.5.16.1 官方管线）**：AI 视频页已整体替换为 MiniMax-H3 pi-H3 1.5 Q4（带人声/音效/音乐，512×288 · 158 帧 · 24fps · 2-step video+audio），由 `libimagegen.so` + `libstable-diffusion.so` 与 `H3VideoMuxer` 在应用内直接生成带音轨 MP4；原 Wan 2.2 / Nightmare FastH3 / Neodragon 已移除。生图同步新增 Krea 2 Turbo/Raw Q4（共用 Qwen3-VL-4B + Wan 2.1 VAE）。
 > - **智能体与本地网页修复**：加入本地预览服务（脚本错误捕获回传、Three.js 本地 import map、固定端口）、禁止 `write` 整页覆盖已有网页、`read` 分段/定向读取保护、`edit` 报错提示最接近行、按行号 `fromLine/toLine/new` 删除/替换整段、裸 `edit` JSON 解析；新建网页 6 阶段 / 修复网页 4 阶段进度条，页面验证以无脚本错误为准，中途「要继续修复吗」自动续轮，支持 `/goal` 长期任务；支持「完整项目结构 + task.md/README + 最终作品名 HTML」类项目交付，不再被禁止另建文件的规则误拦。
 > - **浏览器与识图/搜索**：修复 B 站搜索/评论/发布/观看等操作，支持 GitHub 页面与 APK 直链点击下载、本地/局域网地址访问；能力问题不再误调识图，调整图片逆向搜索引擎顺序。
 > - **写代码展示与性能界面**：流式「正在写入」卡片与代码预览、修复已写代码的预览、上下文档位自由切换、MobiInfer 的 tok/s 不再计入温控暂停时间、生图尺寸记忆，并合并上游 3.7.1 的多轮更新。

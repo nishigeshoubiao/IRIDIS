@@ -36,6 +36,25 @@ object ChatExport {
         val args: String = "",
         val preview: String = "",
     )
+    /** 3.7.203：未激活的历史消息版本也一并导出，避免重新生成/继续后的旧步骤丢失。 */
+    @Serializable data class ExportVersion(
+        val index: Int,
+        val active: Boolean = false,
+        val content: String = "",
+        val time: Long = 0,
+        val model: String? = null,
+        val thinking: String? = null,
+        val steps: List<ExportStep> = emptyList(),
+        val filesTouched: List<String> = emptyList(),
+        val edits: List<ExportEdit> = emptyList(),
+        val interrupted: Boolean = false,
+        val error: String? = null,
+        val stop: String? = null,
+        val outputChars: Int = 0,
+        val outputMs: Long = 0,
+        val totalMs: Long = 0,
+        val finishedAt: Long = 0,
+    )
     @Serializable data class ExportMessage(
         val role: String,
         val content: String,
@@ -45,6 +64,15 @@ object ChatExport {
         val steps: List<ExportStep> = emptyList(),
         val filesTouched: List<String> = emptyList(),
         val edits: List<ExportEdit> = emptyList(),
+        /** 3.7.203：结束原因 / 中断 / 错误 / 耗时，便于排查任务为何停下。 */
+        val interrupted: Boolean = false,
+        val error: String? = null,
+        val stop: String? = null,
+        val outputChars: Int = 0,
+        val outputMs: Long = 0,
+        val totalMs: Long = 0,
+        val finishedAt: Long = 0,
+        val versions: List<ExportVersion> = emptyList(),
     )
     @Serializable data class ExportConversation(val id: String, val title: String, val createdAt: Long, val updatedAt: Long, val messages: List<ExportMessage>)
     @Serializable data class ExportFile(val app: String = "IRIDIS", val version: String, val exportedAt: Long, val conversations: List<ExportConversation>)
@@ -71,14 +99,53 @@ object ChatExport {
         return ARG_PATH.find(s.args)?.groupValues?.getOrNull(1)?.trim().orEmpty()
     }
 
-    fun stepsOf(m: ChatMessage): List<ExportStep> = m.agentSteps.map {
+    private fun stepsOfList(agentSteps: List<AgentStep>): List<ExportStep> = agentSteps.map {
         ExportStep(tool = it.tool, title = it.title, status = it.status.name, args = it.args,
             result = it.result, lead = it.lead, detail = it.detail)
     }
 
-    fun editsOf(m: ChatMessage): List<ExportEdit> = m.agentSteps.filter { it.tool in EDIT_TOOLS }.map {
+    fun stepsOf(m: ChatMessage): List<ExportStep> = stepsOfList(m.agentSteps)
+
+    private fun editsOfList(agentSteps: List<AgentStep>): List<ExportEdit> = agentSteps.filter { it.tool in EDIT_TOOLS }.map {
         ExportEdit(file = pathOf(it).ifBlank { "（未知文件）" }, tool = it.tool, title = it.title,
             status = it.status.name, result = it.result, args = it.args, preview = it.detail)
+    }
+
+    fun editsOf(m: ChatMessage): List<ExportEdit> = editsOfList(m.agentSteps)
+
+    private fun finishedAt(createdAt: Long, totalMs: Long): Long = if (totalMs > 0) createdAt + totalMs else 0
+
+    /** 3.7.203：把消息的历史版本（含当前激活版本）整理成可导出的记录；没有版本历史时返回空。 */
+    private fun versionsOf(m: ChatMessage): List<ExportVersion> {
+        if (m.versions.isEmpty()) return emptyList()
+        val activeIndex = MessageVersions.active(m)
+        return m.versions.mapIndexed { i, v ->
+            val live = i == activeIndex
+            val content = if (live) m.content else v.content
+            val steps = stepsOfList(if (live) m.agentSteps else v.agentSteps)
+            val edits = editsOfList(if (live) m.agentSteps else v.agentSteps)
+            val created = if (live) m.createdAt else v.createdAt
+            val totalMs = if (live) m.totalMs else v.totalMs
+            val outputMs = if (live) m.outputMs else v.outputMs
+            ExportVersion(
+                index = i,
+                active = live,
+                content = ThinkParser.parse(content).answer,
+                time = created,
+                model = if (live) m.modelName else v.modelName,
+                thinking = ThinkParser.parse(content).thinking.takeIf { it.isNotBlank() },
+                steps = steps,
+                filesTouched = filesTouched(edits),
+                edits = edits,
+                interrupted = if (live) m.interrupted else v.interrupted,
+                error = if (live) m.error else v.error,
+                stop = if (live) m.agentStop else v.agentStop,
+                outputChars = if (live) m.outputChars else v.outputChars,
+                outputMs = outputMs,
+                totalMs = totalMs,
+                finishedAt = finishedAt(created, totalMs),
+            )
+        }
     }
 
     private fun filesTouched(edits: List<ExportEdit>): List<String> =
@@ -188,6 +255,14 @@ object ChatExport {
                     steps = stepsOf(m),
                     filesTouched = filesTouched(edits),
                     edits = edits,
+                    interrupted = m.interrupted,
+                    error = m.error,
+                    stop = m.agentStop,
+                    outputChars = m.outputChars,
+                    outputMs = m.outputMs,
+                    totalMs = m.totalMs,
+                    finishedAt = finishedAt(m.createdAt, m.totalMs),
+                    versions = versionsOf(m),
                 )
             })
         },

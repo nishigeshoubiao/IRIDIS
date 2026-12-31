@@ -12,6 +12,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.iris.localai.IrisApp
 import com.iris.localai.ui.browser.LocalHtmlPreview
+import com.iris.localai.ui.browser.OfflineHtmlExport
 import com.iris.localai.agent.workspace.WorkspaceResolver
 import com.iris.localai.files.Crumb
 import com.iris.localai.files.FileEntry
@@ -215,9 +216,12 @@ class FilesViewModel(app: Application) : AndroidViewModel(app), FilesActions {
 
     private fun uriFor(entry: FileEntry): android.net.Uri? {
         val f = root()?.let { FilesPaths.resolve(it, entry.relPath) }?.takeIf { it.isFile } ?: return null
-        // 3.7.198：分享/用其他应用打开已有 HTML 前，先把原文件整理成外部浏览器可直接打开的版本。
-        if (LocalHtmlPreview.isHtml(entry.name)) LocalHtmlPreview.ensureStandalone(f)
-        return runCatching { FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f) }.getOrNull()
+        // 3.7.198/199：分享或用其他应用打开已有 HTML 时，先规范原文件，再给完全离线单文件副本。
+        val target = if (LocalHtmlPreview.isHtml(entry.name)) {
+            LocalHtmlPreview.ensureStandalone(f)
+            OfflineHtmlExport.ensureStandalone(ctx, f) ?: f
+        } else f
+        return runCatching { FileProvider.getUriForFile(ctx, ctx.packageName + ".files", target) }.getOrNull()
     }
 
     private fun start(intent: Intent, title: String, fail: String) {

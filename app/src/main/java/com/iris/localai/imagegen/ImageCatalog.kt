@@ -322,13 +322,58 @@ object ImageCatalog {
     )
 
     /**
+     * 3.7.205：Krea 2（MobiInfer v0.5.16.1 新增官方 Hexagon 打包，ModelScope 国内直连）。
+     * Turbo 8 步 CFG 1 / Raw 28 步 CFG 4；共用 Qwen3-VL-4B-Instruct 编码器与 Wan 2.1 VAE。
+     */
+    private const val KREA_REPO = "fengerhu1/KREA-2_GGUFs"
+    private const val KREA_ENCODER_NAME = "Qwen3VL-4B-Instruct-Q4_K_M.gguf"
+    private const val KREA_VAE_NAME = "wan_2.1_vae.safetensors"
+    private val KREA_ENCODER = RemoteFile(
+        ms("Qwen/Qwen3-VL-4B-Instruct-GGUF", KREA_ENCODER_NAME),
+        2_497_281_664L, "$SHARED_DIR/krea2/$KREA_ENCODER_NAME",
+    )
+    private val KREA_VAE = RemoteFile(
+        ms("Comfy-Org/Wan_2.1_ComfyUI_repackaged", "split_files/vae/$KREA_VAE_NAME"),
+        253_815_318L, "$SHARED_DIR/krea2/$KREA_VAE_NAME",
+    )
+    private fun kreaSdFiles(dit: String) = SdFiles(dit, KREA_ENCODER.path, KREA_VAE.path, llmResident = true)
+
+    val KREA2_TURBO_Q4 = ImageModel(
+        id = "krea2-turbo-q4", tier = Tier.HIGH, name = "Krea 2 Turbo Q4", backend = Backend.SDCPP,
+        files = listOf(
+            RemoteFile(ms(KREA_REPO, "TURBO/Krea-2-Turbo-Q4_K_M.gguf"), 7_216_993_376L,
+                "krea2-turbo-q4/Krea-2-Turbo-Q4_K_M.gguf"),
+            KREA_ENCODER, KREA_VAE, SD_LIB,
+        ),
+        fixedSize = null, defaultSteps = 8, defaultCfg = 1f,
+        hfRepo = KREA_REPO,
+        note = "MobiInfer 0.5.16.1 新增 · 8 步 · NPU（骁龙 8 Elite 及以上），约 9.7 GB",
+        sdFiles = kreaSdFiles("krea2-turbo-q4/Krea-2-Turbo-Q4_K_M.gguf"),
+        mossNpu = true,
+    )
+
+    val KREA2_RAW_Q4 = ImageModel(
+        id = "krea2-raw-q4", tier = Tier.HIGH, name = "Krea 2 Raw Q4", backend = Backend.SDCPP,
+        files = listOf(
+            RemoteFile(ms(KREA_REPO, "BASE/Krea-2-Base-Q4_K_M.gguf"), 7_259_460_832L,
+                "krea2-raw-q4/Krea-2-Base-Q4_K_M.gguf"),
+            KREA_ENCODER, KREA_VAE, SD_LIB,
+        ),
+        fixedSize = null, defaultSteps = 28, defaultCfg = 4f,
+        hfRepo = KREA_REPO,
+        note = "MobiInfer 0.5.16.1 新增 · 28 步 · NPU（骁龙 8 Elite 及以上），约 9.8 GB",
+        sdFiles = kreaSdFiles("krea2-raw-q4/Krea-2-Base-Q4_K_M.gguf"),
+        mossNpu = true,
+    )
+
+    /**
      * 内置 Anima Turbo 已移除（非商用许可，App 内提供下载会影响收捐助）。Anima 只能用户自己「导入模型」。
      * 旧版下载过的目录 anima-turbo/ 留给存储页删除；导入预设仍可复用其中的文件。
      */
     const val ANIMA_OLD_ID = "anima-turbo"
 
     /** Every model the app knows (downloaded ones are found by id even on another phone). */
-    val builtIn: List<ImageModel> = listOf(SD15_QNN, SD15_GGUF, FLUX2_KLEIN, Z_IMAGE_TURBO, MOSS_IMAGE_Q4, MOSS_IMAGE_FP16, FLUX2_KLEIN_NPU, Z_IMAGE_NPU)
+    val builtIn: List<ImageModel> = listOf(SD15_QNN, SD15_GGUF, FLUX2_KLEIN, Z_IMAGE_TURBO, MOSS_IMAGE_Q4, MOSS_IMAGE_FP16, KREA2_TURBO_Q4, KREA2_RAW_Q4, FLUX2_KLEIN_NPU, Z_IMAGE_NPU)
 
     /** the NPU (sdq) models are listed only on HTP v79+ chips (8 Elite and newer). */
     private val builtInListed: List<ImageModel> by lazy {

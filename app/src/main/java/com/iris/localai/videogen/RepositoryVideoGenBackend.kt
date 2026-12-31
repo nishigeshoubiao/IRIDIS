@@ -25,20 +25,19 @@ class RepositoryVideoGenBackend(
 
     override fun runnableModels(): List<VideoGenBackend.Model> {
         val dl = runCatching { VideoCatalog.downloadedVideo(context) }.getOrDefault(emptySet())
-        // H3 (带声音) first, then the faster Wan 5B text-to-video, then Wan 14B I2V (needs a first frame).
-        val order = listOf(VideoCatalog.MINIMAX_H3_FAST.id, VideoCatalog.WAN22_TURBO_5B.id, VideoCatalog.WAN22_14B_I2V.id)
-        val all = order.mapNotNull { id ->
+        // 3.7.205：仅 MobiInfer 0.5.16.1 的 MiniMax-H3 pi-H3 1.5 Q4（带声音）。
+        val all = VideoCatalog.sourceModels.mapNotNull { m ->
+            val id = m.id
             if (id !in dl || !VideoCatalog.canRunInApp(id)) return@mapNotNull null
-            val m = VideoCatalog.sourceModels.firstOrNull { it.id == id } ?: return@mapNotNull null
             val spec = VideoCatalog.sourceSpec(id)
             VideoGenBackend.Model(
                 id = m.id, name = m.name,
-                width = spec?.first ?: 832, height = spec?.second ?: 480,
-                needsImage = VideoCatalog.needsInitImage(id),
+                width = spec?.first ?: 512, height = spec?.second ?: 288,
+                needsImage = false,
             )
         }
-        // 3.7.124：H3 在总内存不足的机型上不参与自动选择（聊天自动改用 Wan 5B）；若只下载了 H3，则保留它让 generate 返回具体内存不足原因。
-        val fits = all.filter { it.id != VideoCatalog.MINIMAX_H3_FAST.id || H3VideoEngine.memoryBlockReason(context, it.id) == null }
+        // 总内存不足的机型不参与自动选择；若已下载仍保留它，让 generate 返回具体内存不足原因。
+        val fits = all.filter { H3PiVideoEngine.memoryBlockReason(context, it.id) == null }
         return fits.ifEmpty { all }
     }
 
@@ -53,21 +52,16 @@ class RepositoryVideoGenBackend(
         width: Int, height: Int, durationSec: Float, seed: Long, initImagePath: String?,
         onProgress: (step: Int, total: Int) -> Unit, onStatus: (String) -> Unit,
     ): Result<File> {
-        val isH3 = model.id == VideoCatalog.MINIMAX_H3_FAST.id
-        if (isH3) H3VideoEngine.memoryBlockReason(context, model.id)?.let { msg ->
+        if (model.id != VideoCatalog.MINIMAX_H3_PI15.id) return Result.failure(IllegalStateException("未知视频模型：${model.id}"))
+        H3PiVideoEngine.memoryBlockReason(context, model.id)?.let { msg ->
             return Result.failure(IllegalStateException(msg))
         }
         val fps = VideoCatalog.directFps(model.id)
-        // H3 needs multiples of 32; Wan 2.2 is happiest at multiples of 32 too.
-        val w = width.coerceAtLeast(320).let { it - (it % 32) }
-        val h = height.coerceAtLeast(320).let { it - (it % 32) }
-        val frames = if (isH3) {
-            // 3s @ 24fps → 73 frames (the 17k+5 grid); clamp to what this device's HTP can hold at this size.
-            VideoCatalog.fitH3Frames(w, h, (durationSec * fps).roundToInt() + 1)
-        } else {
-            val secs = durationSec.roundToInt().coerceIn(1, VideoCatalog.directMaxSeconds(model.id))
-            secs * fps + 1
-        }
+        // pi-H3 1.5 官方规格：512×288（16:9）· 24fps · 4.5 秒（107 帧）或 6.6 秒（158 帧）。
+        // 3.7.208：聊天 generate_video 传进来的时长按官方两档吸附，不再永远写死 158 帧（也不再报告虚假的 3.0s）。
+        val w = 512
+        val h = 288
+        val frames = VideoCatalog.fitH3Frames(w, h, (durationSec * fps).roundToInt())
         val args = Bundle().apply {
             putString("model", model.id)
             putString("prompt", prompt.trim())

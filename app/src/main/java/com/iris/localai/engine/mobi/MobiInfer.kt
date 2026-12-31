@@ -550,7 +550,7 @@ internal class MobiCore(private val context: Context) {
     private var trackedSystem: String? = null
     private var trackedTurns: List<Turn> = emptyList()
     private var hasTrackedState = false
-    fun load(modelPath: String, requestedCtx: Int, mmprojPath: String? = null, onProgress: (Float) -> Unit): ModelDetails {
+    fun load(modelPath: String, requestedCtx: Int, mmprojPath: String? = null, uncensored: Boolean = false, onProgress: (Float) -> Unit): ModelDetails {
         val dir = File(modelPath)
         val spec = MobiBundle.specForDir(dir) ?: MobiBundle.QWEN4_Q2K
         val main = MobiBundle.mainFile(dir)
@@ -598,6 +598,16 @@ internal class MobiCore(private val context: Context) {
         // 启用后由 MobiCore.generate() 用显式分隔标记把思考/正文切开（详见那里的 ANSWER_MARKER）。
         e.setEnableThinkingNative(false)
         e.setSamplingTemperatureNative(0.6f)
+        // 3.7.205：MobiInfer 0.5.16.1 无限制模式（residual projection adapter），必须在 e.load() 之前设置。
+        val residual = MobiResidual.syncBeforeLoad(context, e, spec.family, uncensored) { p -> onProgress(0.04f + 0.10f * p.coerceIn(0f, 1f)) }
+        val residualDesc = when (residual) {
+            is MobiResidual.Outcome.Applied -> " · 无限制模式"
+            is MobiResidual.Outcome.Unsupported -> if (uncensored) " · 无限制模式未启用（当前模型不支持）" else ""
+            is MobiResidual.Outcome.Failed -> " · 无限制模式未启用：${residual.reason.take(60)}"
+            MobiResidual.Outcome.Disabled -> ""
+        }
+        if (residual is MobiResidual.Outcome.Applied) Log.i("IrisMobiInfer", "residual adapter active family=${spec.family}")
+        else if (residual is MobiResidual.Outcome.Failed) Log.w("IrisMobiInfer", "residual adapter failed: ${residual.reason}")
         e.onPrefillProgress = { processed, total, _, _ ->
             if (total > 0) runCatching { onProgress(0.15f + 0.35f * (processed.toFloat() / total).coerceIn(0f, 1f)) }
         }
@@ -667,15 +677,15 @@ internal class MobiCore(private val context: Context) {
         }
         val desc = runCatching { e.nativeGetBackendDescription() }.getOrNull().orEmpty().trim()
         val htpFallback = MobiNativeHolder.htpCrashedFallback
-        val backendText = "MobiInfer v0.5.14" +
+        val backendText = "MobiInfer v0.5.16.1" +
             (if (desc.isNotEmpty()) " · $desc" else if (code.isNotEmpty()) " · $code" else "") +
-            (if (htpFallback) " · HTP已回退" else "")
+            (if (htpFallback) " · HTP已回退" else "") + residualDesc
         if (htpFallback) Log.w("IrisMobiInfer", "HTP crash-guard fallback active; backendCode=$code")
         if (draftExpected && !draftOk) Log.w("IrisMobiInfer", "draft not found: ${spec.draftPath}（decode 会明显变慢）")
         Log.i("IrisMobiInfer", "loaded ${main.name} ctx=$ctx budget=${budgetMb}MB elastic=true backendCode=$code desc=$desc")
         onProgress(1f)
         return ModelDetails(
-            description = "${spec.family} · MobiInfer Hexagon NPU" + (if (!draftExpected || draftOk) "" else " · 未找到草稿") + visionFail + (if (htpFallback) " · 上次HTP探测中断，已回退" else ""),
+            description = "${spec.family} · MobiInfer Hexagon NPU" + (if (!draftExpected || draftOk) "" else " · 未找到草稿") + visionFail + residualDesc + (if (htpFallback) " · 上次HTP探测中断，已回退" else ""),
             parameterCount = spec.parameterCount,
             contextLength = ctx,
             trainContextLength = 262_144,
@@ -1102,11 +1112,12 @@ class MobiInferService : Service() {
                 val path = msg.data?.getString("path") ?: return
                 val ctx = msg.data?.getInt("ctx", 262_144) ?: 262_144
                 val mmproj = msg.data?.getString("mmproj")?.takeIf { it.isNotBlank() }
+                val uncensored = msg.data?.getBoolean("uncensored", false) == true
                 worker.execute {
                     runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT) }
                     val c = core ?: MobiCore(applicationContext).also { core = it }
                     try {
-                        val d = c.load(path, ctx, mmproj) { p -> sendTo(reply, MobiInferIpc.PROGRESS, (p.coerceIn(0f, 1f) * 1000f).toInt()) }
+                        val d = c.load(path, ctx, mmproj, uncensored) { p -> sendTo(reply, MobiInferIpc.PROGRESS, (p.coerceIn(0f, 1f) * 1000f).toInt()) }
                         sendTo(reply, MobiInferIpc.LOAD_DONE, data = Bundle().apply {
                             putBoolean("ok", true)
                             putString("backend", d.backend)
@@ -1293,7 +1304,7 @@ internal class RemoteMobiInfer private constructor(private val context: Context)
         return svc ?: throw EngineException("MobiInfer 推理进程启动超时")
     }
 
-    suspend fun load(modelPath: String, ctx: Int, mmprojPath: String? = null, onProgress: (Float) -> Unit): LoadResult {
+    suspend fun load(modelPath: String, ctx: Int, mmprojPath: String? = null, uncensored: Boolean = false, onProgress: (Float) -> Unit): LoadResult {
         val svc = connect()
         return suspendCancellableCoroutine { cont ->
             val handler = Handler(clientHandler.looper) { msg ->
@@ -1330,7 +1341,7 @@ internal class RemoteMobiInfer private constructor(private val context: Context)
             }
             val m = Message.obtain(null, MobiInferIpc.LOAD).apply {
                 replyTo = Messenger(handler)
-                data = Bundle().apply { putString("path", modelPath); putInt("ctx", ctx); putString("mmproj", mmprojPath.orEmpty()) }
+                data = Bundle().apply { putString("path", modelPath); putInt("ctx", ctx); putString("mmproj", mmprojPath.orEmpty()); putBoolean("uncensored", uncensored) }
             }
             runCatching { svc.send(m) }.onFailure {
                 pendingLoadFail = null
@@ -1513,7 +1524,7 @@ class MobiEngine(private val context: Context) : InferenceEngine {
                 loaded = false
             }
             val r = try {
-                remote.load(model.path, ctx, config.mmprojPath) { p -> onProgress((0.05f + 0.95f * p.coerceIn(0f, 1f))) }
+                remote.load(model.path, ctx, config.mmprojPath, config.mobiUncensored) { p -> onProgress((0.05f + 0.95f * p.coerceIn(0f, 1f))) }
             } catch (t: Throwable) {
                 if (t is EngineException) throw t
                 throw EngineException("MobiInfer 加载失败：${t.message ?: t.javaClass.simpleName}", t)

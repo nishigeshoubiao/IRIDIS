@@ -20,15 +20,23 @@ class PerfSampler(
     private val cores: Int = Runtime.getRuntime().availableProcessors(),
     private val cpuTimeMs: () -> Long = { android.os.Process.getElapsedCpuTime() },
     private val readText: (String) -> String? = { p -> runCatching { File(p).readText() }.getOrNull() },
+    /** 3.7.204：`:mobiinfer` 独立进程的模型/推理内存；没运行时返回 null。 */
+    private val mobiFootprint: () -> Long? = { null },
+    /** 3.7.204：系统当前可用内存（ActivityManager.MemoryInfo.availMem）。 */
+    private val availableMem: () -> Long? = { null },
 ) {
     data class Reading(
         val cpuPercent: Float?,
-        /** 进程内存占用：VmRSS + VmSwap（overlay 显示的数）。 */
+        /** 主进程内存占用：VmRSS + VmSwap（overlay 的主进程数值）。 */
         val rssBytes: Long?,
         val gpuPercent: Int?,
         val anonBytes: Long? = null,
         val fileBytes: Long? = null,
         val swapBytes: Long? = null,
+        /** 3.7.204：`:mobiinfer` 进程的模型/推理内存（主进程 RSS 不包含它）。 */
+        val mobiRssBytes: Long? = null,
+        /** 3.7.204：系统可用内存。 */
+        val availMemBytes: Long? = null,
     )
 
     private var lastCpu = -1L
@@ -45,6 +53,8 @@ class PerfSampler(
             anonBytes = st?.let { parseStatusBytes(it, "RssAnon:") },
             fileBytes = st?.let { parseStatusBytes(it, "RssFile:") },
             swapBytes = st?.let { parseStatusBytes(it, "VmSwap:") },
+            mobiRssBytes = runCatching { mobiFootprint() }.getOrNull(),
+            availMemBytes = runCatching { availableMem() }.getOrNull(),
         )
     }
 
@@ -77,6 +87,17 @@ class PerfSampler(
         /** 3.2.5 vc334：进程真实内存占用 = VmRSS + VmSwap（没有 VmSwap 行按 0）；没有 VmRSS 返回 null。 */
         fun parseFootprint(status: String): Long? =
             parseVmRss(status)?.let { it + (parseStatusBytes(status, "VmSwap:") ?: 0L) }
+
+        /**
+         * 3.7.205：性能浮窗的一行「内存」= 主进程占用 + 独立 :mobiinfer 进程占用。
+         * 不把「系统可用」算进来（那是空闲内存，不是本应用的占用）。两者都读不到才返回 null。
+         */
+        fun combinedMemoryBytes(mainBytes: Long?, mobiBytes: Long?): Long? {
+            val main = mainBytes?.takeIf { it >= 0 }
+            val mobi = mobiBytes?.takeIf { it >= 0 }
+            if (main == null && mobi == null) return null
+            return (main ?: 0L) + (mobi ?: 0L)
+        }
 
         /** "37 %" or "37" → 37. */
         fun parseGpuPercent(text: String): Int? =

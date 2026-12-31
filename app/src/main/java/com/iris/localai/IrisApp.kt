@@ -136,6 +136,10 @@ class IrisApp : Application() {
         appContext = applicationContext
         // 3.7.103：智能体浏览器 / 网页工具允许直接访问本机与局域网地址（如 http://localhost:8080）。
         com.iris.localai.agent.web.NetGuard.allowLocal = true
+        // 3.7.200：本地预览服务器内联内置 three/addons，和外部浏览器离线单文件走同一套渲染路径。
+        com.iris.localai.agent.web.LocalPreviewServer.assetReader = { path ->
+            runCatching { assets.open("three/$path").use { it.readBytes() } }.getOrNull()
+        }
         I18n.init(this) // 2.3.1
         // 3.7.73：MobiInfer 独立进程只跑原生推理服务，不初始化 AppContainer/CrashReporter 等主进程组件。
         if (android.os.Build.VERSION.SDK_INT >= 28 && android.app.Application.getProcessName().endsWith(":mobiinfer")) return

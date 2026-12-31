@@ -21,7 +21,7 @@ import com.iris.localai.service.ImageGenJobService
 import com.iris.localai.service.VideoJobService
 import com.iris.localai.videogen.RemoteVideoGen
 import com.iris.localai.videogen.VideoCatalog
-import com.iris.localai.videogen.H3VideoEngine
+import com.iris.localai.videogen.H3PiVideoEngine
 import com.iris.localai.videogen.VideoEncoder
 import com.iris.localai.videogen.VideoGenDownloads
 import com.iris.localai.videogen.VideoStorage
@@ -63,6 +63,10 @@ data class VideoGenUi(
     val running: Boolean = false,
     val step: Int = 0,
     val total: Int = 4,
+    /** 3.7.208：直出视频的平滑进度 0..1（原生无逐步回调，按耗时估算）。 */
+    val progress: Float = 0f,
+    /** 3.7.208：本次生成开始时间，用于显示已运行时间。 */
+    val startedAt: Long = 0L,
     val status: String = "",
     val resultPath: String? = null,
     val history: List<String> = emptyList(),
@@ -109,11 +113,24 @@ class VideoGenViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 3.7.208：视频历史不再只存在内存里——同时扫描聊天生成的 workspace/videos 与本页缓存中的 VID_*.mp4。 */
+    private fun diskHistory(app: Application, current: List<String> = emptyList()): List<String> {
+        val wsRoot = runCatching { (app as? IrisApp)?.container?.agent?.workspace?.value?.root }.getOrNull()
+            ?: File(app.filesDir, "workspace")
+        val dirs = listOf(File(wsRoot, "videos"), File(app.cacheDir, "shared"))
+        val found = dirs.flatMap { d ->
+            d.listFiles().orEmpty().filter { it.isFile && it.name.startsWith("VID_") && it.name.endsWith(".mp4") }.map { it.absolutePath }
+        }
+        return (found + current).distinct().filter { File(it).isFile }
+            .sortedByDescending { File(it).lastModified() }.take(24)
+    }
+
     fun refresh() {
         val app = getApplication<Application>()
         val v = VideoCatalog.downloadedVideo(app)
         val imgs = runCatching { repo.downloaded() }.getOrDefault(emptySet())
         val dir = runCatching { VideoStorage.displayDir(app) }.getOrDefault(_ui.value.modelsDir)
+        val hist = diskHistory(app, _ui.value.history)
         _ui.update { s ->
             val valid = VideoCatalog.all().any { it.id == s.selectedId }
             // 优先选已下载的直接生成视频模型，其次已下载的本地生图模型，再其次 Nightmare 源。
@@ -123,7 +140,7 @@ class VideoGenViewModel(app: Application) : AndroidViewModel(app) {
                 ?: VideoCatalog.sourceModels.firstOrNull()?.id
                 ?: ""
             val targetId = if (valid) s.selectedId else preferred
-            val base = s.copy(downloadedVideo = v, downloadedImages = imgs, modelsDir = dir)
+            val base = s.copy(downloadedVideo = v, downloadedImages = imgs, modelsDir = dir, history = hist)
             if (targetId != s.selectedId) {
                 VideoCatalog.all().firstOrNull { it.id == targetId }?.let { applyModelDefaults(base, it) } ?: base.copy(selectedId = targetId)
             } else base
@@ -141,7 +158,7 @@ class VideoGenViewModel(app: Application) : AndroidViewModel(app) {
         val frames = VideoCatalog.defaultFrames(m.id, w, h)
         return s.copy(
             selectedId = m.id,
-            steps = if (direct) 4 else m.defaultSteps.coerceIn(4, 20),
+            steps = if (direct) (if (m.id == VideoCatalog.MINIMAX_H3_PI15.id) 2 else 4) else m.defaultSteps.coerceIn(4, 20),
             cfg = if (direct) 1f else m.defaultCfg,
             width = w,
             height = h,
@@ -250,42 +267,24 @@ class VideoGenViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectedModel(s: VideoGenUi = _ui.value): ImageModel? = VideoCatalog.all().firstOrNull { it.id == s.selectedId }
 
-    /** 3.7.120：直接生成模型的时长/帧数联动（Wan 用整秒；MiniMax H3 用 17k+5 帧数档位）。 */
+    /** 3.7.208：pi-H3 1.5 固定 512×288（16:9）· 24fps，时长可选官方 107 帧（4.5 秒）或 158 帧（6.6 秒）。 */
     fun setDuration(sec: Int) {
         val s = _ui.value
-        val id = s.selectedId
-        if (!VideoCatalog.canRunInApp(id)) return
-        if (id == VideoCatalog.MINIMAX_H3_FAST.id) {
-            setDurationFrames(sec * VideoCatalog.directFps(id))
-            return
-        }
-        val secs = sec.coerceIn(1, VideoCatalog.directMaxSeconds(id))
-        val fps = VideoCatalog.directFps(id)
-        _ui.update { it.copy(durationSec = secs, fps = fps, frames = secs * fps + 1) }
+        if (!VideoCatalog.canRunInApp(s.selectedId)) return
+        setDurationFrames(if (sec <= 5) 107 else 158)
     }
 
-    /** 3.7.122：MiniMax H3 的时长档位（0.9 / 1.6 / 2.3 / 3.0 / 5.2 秒 = 22/39/56/73/124 帧）。 */
     fun setDurationFrames(frames: Int) {
         val s = _ui.value
-        if (s.selectedId != VideoCatalog.MINIMAX_H3_FAST.id) return
-        val fit = VideoCatalog.fitH3Frames(s.width, s.height, frames)
-        val fps = VideoCatalog.directFps(s.selectedId)
-        _ui.update {
-            it.copy(
-                frames = fit,
-                fps = fps,
-                durationSec = ((fit - 1) / fps).coerceAtLeast(1),
-            )
-        }
+        if (s.selectedId != VideoCatalog.MINIMAX_H3_PI15.id) return
+        val f = VideoCatalog.fitH3Frames(s.width, s.height, frames)
+        _ui.update { it.copy(frames = f, fps = 24, durationSec = ((f - 1) / 24f).toInt().coerceAtLeast(1)) }
     }
 
-    /** 3.7.122：切换分辨率时按 H3 token 上限夹取帧数（384×384 才能选 5.2 秒 124 帧）。 */
     fun setSize(w: Int, h: Int) {
         _ui.update { s ->
-            if (s.selectedId == VideoCatalog.MINIMAX_H3_FAST.id) {
-                val fit = VideoCatalog.fitH3Frames(w, h, s.frames)
-                val fps = VideoCatalog.directFps(s.selectedId)
-                s.copy(width = w, height = h, frames = fit, fps = fps, durationSec = ((fit - 1) / fps).coerceAtLeast(1))
+            if (s.selectedId == VideoCatalog.MINIMAX_H3_PI15.id) {
+                s.copy(width = w, height = h, fps = 24)
             } else s.copy(width = w, height = h)
         }
     }
@@ -307,6 +306,14 @@ class VideoGenViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 3.7.208：补镜头/稳定性描述，对 2 步蒸馏视频模型比堆负面词更有效。 */
+    fun addCamera() {
+        edit { s ->
+            val q = "，镜头缓慢推近，主体动作连贯自然，画面稳定无闪烁，光影层次丰富"
+            if (s.prompt.contains("镜头缓慢推近")) s else s.copy(prompt = s.prompt.trimEnd() + q)
+        }
+    }
+
     fun addNegative() {
         edit { s ->
             if (s.negative.isNotBlank()) s else s.copy(negative = "模糊，低质量，变形，水印，闪烁，文字")
@@ -325,7 +332,7 @@ class VideoGenViewModel(app: Application) : AndroidViewModel(app) {
         if (VideoCatalog.isSourceOnly(sel.id)) {
             _ui.update {
                 it.copy(
-                    error = "「${sel.name}」目前只能下载：它需要 Nightmare 的 QNN 多图流水线，IRIDIS 暂未接入。本页可直接用 MiniMax H3（带声音）、Wan 2.2 Turbo 5B 或 Wan 2.2 14B（I2V）生成。"
+                    error = "「${sel.name}」当前无法直接生成：请在「AI 视频」选择并下载 MiniMax-H3 pi-H3 1.5 Q4（带声音，MobiInfer 官方视频管线）。"
                 )
             }
             return
@@ -387,44 +394,35 @@ class VideoGenViewModel(app: Application) : AndroidViewModel(app) {
                     u.copy(running = false, resultPath = f.absolutePath, history = h, status = "已生成：${f.name}（${outW}×${outH} · ${keyFps}fps · ${keyFrames} 帧 · %.1f 秒 · ${maxOf(1, f.length() / 1024)} KB）".format(keyDuration))
                 }
             }.onFailure { e ->
-                _ui.update { it.copy(running = false, error = e.message ?: e.javaClass.simpleName, status = "") }
+                _ui.update { it.copy(running = false, progress = 0f, error = e.message ?: e.javaClass.simpleName, status = "") }
             }
         }
     }
 
-    /** 3.7.120/3.7.122：直接生成（:imagegen 进程；Wan 走 libstable-diffusion.so，MiniMax H3 走 libdit_engine.so）。 */
+    /** 3.7.205：直接生成（:imagegen 进程；MobiInfer libimagegen.so + libstable-diffusion.so 的 pi-H3 视频管线）。 */
     private fun generateDirect(app: Application, sel: ImageModel, s: VideoGenUi) {
         if (sel.id !in s.downloadedVideo) {
             _ui.update { it.copy(error = "「${sel.name}」还没下载完整，请先点模型卡片的「下载」") }
             return
         }
         if (s.prompt.isBlank()) { _ui.update { it.copy(error = "请先输入提示词") }; return }
-        if (VideoCatalog.needsInitImage(sel.id) && s.initImagePath == null) {
-            _ui.update { it.copy(error = "Wan 2.2 14B（I2V）需要一张首帧图片，请先点「选择首帧图片」") }
-            return
-        }
         if (s.running) return
-        val isH3 = sel.id == VideoCatalog.MINIMAX_H3_FAST.id
+        val isH3 = sel.id == VideoCatalog.MINIMAX_H3_PI15.id
         if (isH3) {
-            H3VideoEngine.memoryBlockReason(app, sel.id)?.let { msg ->
+            H3PiVideoEngine.memoryBlockReason(app, sel.id)?.let { msg ->
                 _ui.update { it.copy(error = msg) }
                 return
             }
         }
         if (isH3 && s.useCpu) {
-            _ui.update { it.copy(error = "MiniMax H3 只支持骁龙 NPU（HTP v75+），请先关闭高级设置里的「CPU 兼容模式」") }
+            _ui.update { it.copy(error = "MiniMax-H3 pi-H3 1.5 只支持骁龙 Hexagon NPU（HTP v79+），不支持 CPU 兼容模式") }
             return
         }
 
         val fps = VideoCatalog.directFps(sel.id)
-        val width = s.width.coerceAtLeast(320).let { it - (it % 32) }
-        val height = s.height.coerceAtLeast(320).let { it - (it % 32) }
-        val frames = if (isH3) {
-            VideoCatalog.fitH3Frames(width, height, s.frames)
-        } else {
-            val secs = s.durationSec.coerceIn(1, VideoCatalog.directMaxSeconds(sel.id))
-            secs * fps + 1
-        }
+        val width = s.width.coerceIn(256, 512).let { it - (it % 32) }
+        val height = s.height.coerceIn(288, 288).let { it - (it % 32) }
+        val frames = if (isH3) VideoCatalog.fitH3Frames(width, height, s.frames) else s.frames.coerceIn(8, 600)
         val seed = ImageSeed.fromField(s.seed)
         val sampler = "euler"
         val initPath = s.initImagePath
@@ -443,8 +441,9 @@ class VideoGenViewModel(app: Application) : AndroidViewModel(app) {
 
         _ui.update {
             it.copy(
-                running = true, error = null, resultPath = null, step = 0, total = 4,
-                status = if (useCpu) "正在关闭文字模型并释放内存…" else if (isH3) "正在关闭文字模型、释放内存并准备 H3 NPU…" else "正在关闭文字模型、释放内存并准备 NPU…",
+                running = true, error = null, resultPath = null, step = 0, total = if (isH3) 100 else 4,
+                progress = 0f, startedAt = System.currentTimeMillis(),
+                status = if (isH3) "正在关闭文字模型、释放内存并准备 MobiInfer pi-H3 NPU…" else "正在关闭文字模型并释放内存…",
             )
         }
         viewModelScope.launch {
@@ -453,14 +452,16 @@ class VideoGenViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             runCatching { container.engine.unload("为视频生成让出内存") }
-            // 视频和生图共用 :imagegen 进程，先让 MOSS-Image 释放 NPU 内存再加载 Wan。
+            // 视频和生图共用 :imagegen 进程，先让 MOSS-Image 释放 NPU 内存再加载 MobiInfer pi-H3。
             runCatching { engines.releaseBlocking() }
             VideoJobService.start(app)
             _ui.update { it.copy(status = "正在启动视频引擎…") }
             val r = RemoteVideoGen.get(app).generate(
                 args,
                 onProgress = { step, total ->
-                    if (total > 0) {
+                    if (isH3 && total == 100) {
+                        _ui.update { it.copy(step = step, total = 100, progress = (step / 100f).coerceIn(0f, 1f)) }
+                    } else if (total > 0) {
                         _ui.update { it.copy(step = step, total = total, status = "采样 $step/$total") }
                     } else {
                         _ui.update { it.copy(status = if (step > 0) "模型加载 / 采样准备（$step）…" else "加载模型 / 解码…") }
@@ -471,9 +472,10 @@ class VideoGenViewModel(app: Application) : AndroidViewModel(app) {
             VideoJobService.stop(app)
             r.onSuccess { f ->
                 _ui.update { u ->
-                    val h = (listOf(f.absolutePath) + u.history.filter { it != f.absolutePath }).take(12)
+                    val h = diskHistory(app, listOf(f.absolutePath) + u.history.filter { it != f.absolutePath }).take(24)
                     u.copy(
-                        running = false, resultPath = f.absolutePath, history = h, step = 4, total = 4,
+                        running = false, resultPath = f.absolutePath, history = h, step = if (isH3) 100 else 4, total = if (isH3) 100 else 4,
+                        progress = if (isH3) 1f else u.progress,
                         status = "已生成：${f.name}（${width}×${height} · ${fps}fps · $frames 帧 · %.1f 秒${if (isH3) " · 带声音" else ""} · ${maxOf(1, f.length() / 1024)} KB）".format(frames.toFloat() / fps),
                     )
                 }
@@ -488,6 +490,8 @@ class VideoGenViewModel(app: Application) : AndroidViewModel(app) {
         if (path.isBlank()) return
         val file = File(path)
         val removed = runCatching { file.isFile && file.delete() }.getOrDefault(false)
+        // 3.7.209：通知聊天步骤卡里的视频缩略图重查文件，显示「视频已删除」而不是继续拿着失效的 VideoView。
+        runCatching { com.iris.localai.ui.agent.GeneratedVideoRevision.bump() }
         _ui.update { u ->
             val wasResult = u.resultPath == path
             u.copy(

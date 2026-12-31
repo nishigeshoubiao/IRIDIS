@@ -33,6 +33,13 @@ object LocalPreviewServer {
     private val lock = Any()
     private var current: Serving? = null
 
+    /**
+     * 3.7.200：内置预览也用离线单文件模式——把 three 和页面用到的 addons 内联成 data: URL 后直接服务，
+     * 不再依赖 WebView 拦截 https://iridis.local 或外部 CDN（外部浏览器能打开的离线页面，内置预览同样能打开）。
+     * 由 IrisApp.onCreate 注入读取 assets/three 的实现；为空时退回旧的 hookHtml 本地拦截模式。
+     */
+    @Volatile var assetReader: ((String) -> ByteArray?)? = null
+
     /** 返回 [file] 在本地预览服务器上的 URL；优先以 [preferRoot]（智能体工作区）为根。 */
     fun urlFor(file: File, preferRoot: File? = null): String {
         val canonical = file.canonicalFile
@@ -331,7 +338,14 @@ window.__irisCanvasShots=function(maxSide,quality){
      */
     internal fun hookHtml(bytes: ByteArray): ByteArray {
         val raw = String(bytes, Charsets.UTF_8)
-        val (prepared0, mergedMap) = ThreeAssets.prepare(raw)
+        // 3.7.200：优先转成完全离线单文件（three/addons 用 data: URL 内联），和外部浏览器打开的是同一套运行方式；
+        // 这样即使 WebView 无法访问外部 CDN、或自定义/私有工作区发生端口重映射，内置预览也能直接出画面。
+        val offline = assetReader?.let { reader ->
+            runCatching { ThreeAssets.standaloneOffline(raw, reader) }.getOrNull()
+        }
+        // standaloneOffline 已经把 importmap 合并并放到 <head>、删掉 TEST module、内联 three/addons，
+        // 不再需要 prepare() 再补 iridis.local 映射（那样页面里仍会残留不可达的本地地址）。
+        val (prepared0, mergedMap) = if (offline != null) offline to null else ThreeAssets.prepare(raw)
         // 3.7.197：本地预览统一用响应式 viewport；页面自带的 width=1280 等桌面 viewport 会覆盖注入，先移除。
         val prepared = Regex("<meta\\b[^>]*\\bname\\s*=\\s*[\"']?viewport[\"']?[^>]*>", RegexOption.IGNORE_CASE)
             .replace(prepared0, "")

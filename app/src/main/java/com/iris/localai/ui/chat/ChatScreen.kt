@@ -913,23 +913,18 @@ private fun ChatScreenContent(
                     )
                 }
                 // 3.5.4 第 2 包（RJ 22:37）：状态胶囊与上下文胶囊都放左边、上下叠；右边专门给附件耳朵。
-                // 加载时先只有状态（「加载中…」），加载完上下文胶囊出来，把状态胶囊顶到上面。
-                val showMeter = messages.isNotEmpty() && ui.context.limit > 0
+                // 3.7.208：上下文胶囊改为常驻——空对话、生成/流式输出、加载模型时都不再收起，
+                // 用户随时能看到当前上下文占用和是否接近上限。
                 val thermal by ThermalGovernor.status.collectAsStateWithLifecycle()
                 val act = if (ui.isGenerating) {
                     if (thermal.paused) Activity(label = I18n.s(R.string.b376_paused_overlay), since = activity?.since ?: System.currentTimeMillis()) else activity
                 } else warming
                 val trayStart: @Composable () -> Unit = {
-                    // RJ 23:50：两颗不叠——上下文胶囊出现在左边，把状态胶囊挤到它右边
-                    // 3.7.145：生成时临时收起上下文胶囊，把计划旁边的状态胶囊拉长显示当前工具/思考状态。
+                    // RJ 23:50：两颗不叠——上下文胶囊固定在左边，状态胶囊在它右边。
+                    // 3.7.208：不再在生成时收起上下文胶囊（3.7.145 的临时收起已取消），上下文进度常驻。
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = showMeter && ui.engine !is EngineState.Loading && ui.streamingId == null,
-                            enter = androidx.compose.animation.expandHorizontally() + androidx.compose.animation.fadeIn(),
-                            exit = androidx.compose.animation.shrinkHorizontally() + androidx.compose.animation.fadeOut(),
-                        ) {
-                            ContextMeter(ui.context, onClick = { showContext = true }, modifier = Modifier.clip(IrisRadius.pillShape).background(Iris.colors.surface).border(IrisDimens.hairline + 0.1.dp, Iris.colors.outline.copy(alpha = 0.55f), IrisRadius.pillShape).heightIn(min = TrayCapsule.HEIGHT_DP.dp))
-                        }
+                        // 3.7.208：无论是否加载模型/是否空对话，上下文胶囊始终显示。
+                        ContextMeter(ui.context, onClick = { showContext = true }, modifier = Modifier.clip(IrisRadius.pillShape).background(Iris.colors.surface).border(IrisDimens.hairline + 0.1.dp, Iris.colors.outline.copy(alpha = 0.55f), IrisRadius.pillShape).heightIn(min = TrayCapsule.HEIGHT_DP.dp))
                         // 3.7.142：计划胶囊放在「第 N 轮」状态胶囊旁边，点一下放大完整计划。
                         PlanChip(planNow, backdrop, expanded = planExpanded, onClick = { planExpanded = !planExpanded })
                         ActivityIndicator(ui.engine, act, backdrop, onCancelLoad = vm::cancelLoad, compact = true, modifier = Modifier.weight(1f))

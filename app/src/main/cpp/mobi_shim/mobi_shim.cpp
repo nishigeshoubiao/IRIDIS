@@ -123,6 +123,13 @@ Java_com_mobiinfer_demo_LlamaEngine_setSamplingTemperatureNative(JNIEnv *env, jo
 }
 
 extern "C" JNIEXPORT jint JNICALL
+Java_com_mobiinfer_demo_LlamaEngine_setResidualProjectionNative(JNIEnv *env, jobject thiz, jstring path, jfloat scale) {
+    using Fn = jint (*)(JNIEnv *, jobject, jstring, jfloat);
+    auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_setResidualProjectionNative"));
+    return fn ? fn(env, thiz, path, scale) : -1;
+}
+
+extern "C" JNIEXPORT jint JNICALL
 Java_com_mobiinfer_demo_LlamaEngine_prepare(JNIEnv *env, jobject thiz) {
     using Fn = jint (*)(JNIEnv *, jobject);
     auto fn = reinterpret_cast<Fn>(sym(env, "Java_com_mobiinfer_demo_LlamaEngine_prepare"));

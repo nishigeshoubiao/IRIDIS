@@ -2,8 +2,7 @@ package com.iris.localai.imagegen
 
 import com.iris.localai.I18n
 import com.iris.localai.R
-import com.iris.localai.videogen.H3VideoEngine
-import com.iris.localai.videogen.SdVideoEngine
+import com.iris.localai.videogen.H3PiVideoEngine
 import com.iris.localai.videogen.VideoCatalog
 import android.app.Service
 import android.content.ComponentName
@@ -125,8 +124,7 @@ class ImageGenService : Service() {
                 videoJob = scope.launch { runVideo(b, reply) }
             }
             ImageGenIpc.VIDEO_CANCEL -> {
-                SdVideoEngine.cancel()
-                H3VideoEngine.cancel()
+                H3PiVideoEngine.cancel()
             }
         }
     }
@@ -145,41 +143,22 @@ class ImageGenService : Service() {
         }
         val modelId = b.getString("model").orEmpty()
         val result: Result<File> = runCatching {
-            if (modelId == VideoCatalog.MINIMAX_H3_FAST.id) {
-                H3VideoEngine.generate(
-                    context = this@ImageGenService,
-                    modelId = modelId,
-                    prompt = b.getString("prompt").orEmpty(),
-                    negative = b.getString("negative").orEmpty(),
-                    width = b.getInt("width"),
-                    height = b.getInt("height"),
-                    frames = b.getInt("frames"),
-                    fps = b.getInt("fps"),
-                    seed = b.getLong("seed"),
-                    sampler = b.getString("sampler").orEmpty(),
-                    initImagePath = b.getString("init"),
-                    useCpu = b.getBoolean("useCpu", false),
-                    onProgress = replyProgress,
-                    onStatus = replyStatus,
-                )
-            } else {
-                SdVideoEngine.generate(
-                    context = this@ImageGenService,
-                    modelId = modelId,
-                    prompt = b.getString("prompt").orEmpty(),
-                    negative = b.getString("negative").orEmpty(),
-                    width = b.getInt("width"),
-                    height = b.getInt("height"),
-                    frames = b.getInt("frames"),
-                    fps = b.getInt("fps"),
-                    seed = b.getLong("seed"),
-                    sampler = b.getString("sampler").orEmpty(),
-                    initImagePath = b.getString("init"),
-                    useCpu = b.getBoolean("useCpu", false),
-                    onProgress = replyProgress,
-                    onStatus = replyStatus,
-                )
-            }
+            H3PiVideoEngine.generate(
+                context = this@ImageGenService,
+                modelId = modelId,
+                prompt = b.getString("prompt").orEmpty(),
+                negative = b.getString("negative").orEmpty(),
+                width = b.getInt("width"),
+                height = b.getInt("height"),
+                frames = b.getInt("frames"),
+                fps = b.getInt("fps"),
+                seed = b.getLong("seed"),
+                sampler = b.getString("sampler").orEmpty(),
+                initImagePath = b.getString("init"),
+                useCpu = b.getBoolean("useCpu", false),
+                onProgress = replyProgress,
+                onStatus = replyStatus,
+            )
         }
         val out = Message.obtain(null, ImageGenIpc.RESULT)
         out.data = Bundle().apply {
@@ -220,8 +199,7 @@ class ImageGenService : Service() {
     }
 
     override fun onDestroy() {
-        runCatching { SdVideoEngine.release() }
-        runCatching { H3VideoEngine.release() }
+        runCatching { H3PiVideoEngine.release() }
         runCatching { engines.release() }
         thread.quitSafely()
         super.onDestroy()

@@ -350,31 +350,3 @@ fun AgentPermissionPill(toolLabel: String, bottom: androidx.compose.ui.unit.Dp, 
         }
     }
 }
-
-/** 3.7.123: 工具生成的 MP4 预览（工作区相对路径 → 绝对路径，静音循环播放）。 */
-@Composable
-private fun GeneratedVideoThumb(path: String) {
-    val ctx = LocalContext.current
-    val abs = remember(path) {
-        val root = runCatching { (ctx.applicationContext as? IrisApp)?.container?.agent?.workspace?.value?.root }.getOrNull()
-        val f = if (root != null) ImageRefs.resolveLocal(path, root, emptyList()) else File(path).takeIf { it.isAbsolute }
-        f?.absolutePath ?: path
-    }
-    AndroidView(
-        factory = { ctx ->
-            VideoView(ctx).apply {
-                tag = abs
-                setVideoPath(abs)
-                setOnPreparedListener { mp -> mp.isLooping = true; mp.setVolume(0f, 0f); this@apply.start() }
-            }
-        },
-        update = { v ->
-            if (v.tag != abs) {
-                v.tag = abs
-                v.setVideoPath(abs)
-                v.setOnPreparedListener { mp -> mp.isLooping = true; mp.setVolume(0f, 0f); v.start() }
-            }
-        },
-        modifier = Modifier.width(200.dp).aspectRatio(16f / 9f).clip(IrisRadius.mediumShape).background(Color.Black),
-    )
-}

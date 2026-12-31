@@ -18,12 +18,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.iris.localai.data.Format
 import com.iris.localai.ui.theme.Iris
 import com.iris.localai.ui.theme.IrisRadius
 import com.iris.localai.ui.theme.IrisType
+import com.iris.localai.util.diagnostics.PerfProcessProbe
 import com.iris.localai.util.diagnostics.PerfSampler
 import com.iris.localai.util.diagnostics.RateWindow
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +42,13 @@ import java.util.Locale
 fun PerfOverlay(vm: ChatViewModel, generating: Boolean, modifier: Modifier = Modifier) {
     if (!generating) return
     val c = Iris.colors
-    val sampler = remember { PerfSampler() }
+    val appCtx = LocalContext.current.applicationContext
+    val sampler = remember {
+        PerfSampler(
+            mobiFootprint = { PerfProcessProbe.mobiProcessFootprintBytes(appCtx) },
+            availableMem = { PerfProcessProbe.availableMemBytes(appCtx) },
+        )
+    }
     val rate = remember { RateWindow(windowMs = 3_000) }
     var reading by remember { mutableStateOf<PerfSampler.Reading?>(null) }
     var speed by remember { mutableStateOf<Float?>(null) }
@@ -57,8 +65,14 @@ fun PerfOverlay(vm: ChatViewModel, generating: Boolean, modifier: Modifier = Mod
             speed = rate.perSecond()
             if (++tick % 4 == 0) reading = withContext(Dispatchers.IO) { sampler.sample() }.also { r ->
                 // 3.2.5 vc334：每 10 秒把内存分项写进 logcat（IrisResource），界面只显示合计
-                if (tick % 40 == 0) android.util.Log.i("IrisResource", "perf mem: total=${r.rssBytes?.let(Format::bytes)} " +
-                    "anon=${r.anonBytes?.let(Format::bytes)} file=${r.fileBytes?.let(Format::bytes)} swap=${r.swapBytes?.let(Format::bytes)}")
+                if (tick % 40 == 0) {
+                    val total = PerfSampler.combinedMemoryBytes(r.rssBytes, r.mobiRssBytes)
+                    val line = "perf mem: total=${total?.let(Format::bytes)} main=${r.rssBytes?.let(Format::bytes)} " +
+                        "anon=${r.anonBytes?.let(Format::bytes)} file=${r.fileBytes?.let(Format::bytes)} swap=${r.swapBytes?.let(Format::bytes)} " +
+                        "mobi=${r.mobiRssBytes?.let(Format::bytes)} avail=${r.availMemBytes?.let(Format::bytes)}"
+                    android.util.Log.i("IrisResource", line)
+                    com.iris.localai.util.diagnostics.PerfDiag.record(line + " | " + PerfProcessProbe.lastProbe)
+                }
             }
         }
     }
@@ -75,7 +89,20 @@ fun PerfOverlay(vm: ChatViewModel, generating: Boolean, modifier: Modifier = Mod
         val style = IrisType.monoSmall.copy(fontSize = IrisType.micro.fontSize, lineHeight = IrisType.micro.lineHeight)
         Text(I18n.s(R.string.chat_4485a1) + (speed?.let { String.format(Locale.US, I18n.s(R.string.chat_292451), it) } ?: "—"), style = style, color = c.text)
         Text("CPU " + (r?.cpuPercent?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—"), style = style, color = c.textSecondary)
-        Text(I18n.s(R.string.chat_bcf4c8) + (r?.rssBytes?.let { Format.bytes(it) } ?: "—"), style = style, color = c.textSecondary)
+        // 3.7.209：合计仍为主进程 + 所有次进程（含 swap）；模型放在 NPU/ION 共享缓冲里的部分
+        // 不会出现在进程 PSS 里，所以同时显示「系统可用」，内存吃紧时直接标黄/红。
+        val totalMemBytes = PerfSampler.combinedMemoryBytes(r?.rssBytes, r?.mobiRssBytes)
+        val availBytes = r?.availMemBytes
+        val memText = buildString {
+            append(I18n.s(R.string.chat_bcf4c8)).append(totalMemBytes?.let { Format.bytes(it) } ?: "—")
+            if (availBytes != null) append(" · 可用 ").append(Format.bytes(availBytes))
+        }
+        val memColor = when {
+            availBytes != null && availBytes < 1L shl 30 -> c.danger
+            availBytes != null && availBytes < 2L shl 30 -> c.warning
+            else -> c.textSecondary
+        }
+        Text(memText, style = style, color = memColor)
         // 电池温度（系统广播，约每次变化 0.1 °C 时更新）
         val temp = ThermalGovernor.tempC
         // 3.7.0：按「限速温度」标色（「过热暂停」已删）：差 2°C 内橙、到点红；没设限速时 42°C 起标红

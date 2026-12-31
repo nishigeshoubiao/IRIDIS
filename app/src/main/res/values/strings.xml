@@ -1802,8 +1802,8 @@
     <string name="mm245_copying">正在复制视觉投影文件…</string>
     <string name="mm245_attach_failed">挂载失败：%1$s</string>
     <string name="mm245_incomplete">%1$s 没有完整复制，请重试</string>
-    <string name="agent245_cut_saved">已写入前 %1$d 行（智能体单轮 8192 token 上限，剩余自动续写）</string>
-    <string name="agent245_cut_nothing">智能体单轮 8192 token 上限，这次内容不完整未写入（将自动续写）</string>
+    <string name="agent245_cut_saved">已写入前 %1$d 行（本轮达到输出长度上限，剩余自动续写）</string>
+    <string name="agent245_cut_nothing">本轮达到输出长度上限，这次内容不完整未写入（将自动续写）</string>
     <string name="ask245_pill">待确认：%1$s</string>
     <string name="ask245_reopen">展开确认</string>
     <string name="vg245_title">识图（mmproj）</string>
@@ -3071,4 +3071,11 @@
     <string name="v37187_kv_auto">自动</string>
     <string name="v37187_kv_sub">自动：短对话 F16、长上下文自动 Q8_0；Q8_0 省一半 KV 内存；TQ4_0（实验）约省 75%，仅适用于 head_dim 为 128 倍数的模型；切换后需重新加载模型生效</string>
     <string name="v3792_preview_released">预览已释放内存，点此重新加载</string>
+    <string name="v37208_ctx_near_full"> 快满</string>
+    <string name="v37208_ctx_full"> 已满</string>
+    <string name="v37207_memdiag_title">导出内存诊断</string>
+    <string name="v37207_memdiag_sub">包含主进程与 :mobiinfer 进程内存、/proc 探测详情和最近 40 分钟采样；不用连 adb</string>
+    <string name="v37207_logdiag_note">导出日志已内置资源诊断</string>
+    <string name="v37205_uncensored_title">MobiInfer 无限制模式</string>
+    <string name="v37205_uncensored_sub">仅 Hexagon NPU 的 Qwen4 / Qwen3.5 / MiniCPM5 / MiniCPM-V 4.7 生效；首次加载时自动下载约 0.45–1.3 MB 适配器并校验 SHA-256，默认关闭</string>
 </resources>

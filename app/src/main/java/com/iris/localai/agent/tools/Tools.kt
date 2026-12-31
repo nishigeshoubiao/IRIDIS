@@ -154,6 +154,10 @@ class ToolEnv(
     internal val readsSinceEdit: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
     /** 3.7.183：本次回复里每个文件已经读过的行区间；只拦截重复读取完全相同区间的死循环。 */
     internal val readRanges: MutableMap<String, MutableList<String>> = java.util.concurrent.ConcurrentHashMap()
+    /** 3.7.201：上次 read 时文件内容的指纹（大小+哈希）；文件未变时重复读同一区间不再返回整段内容。 */
+    internal val readStamps: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()
+    /** 3.7.201：同一文件同一个 old 文本 edit 失败次数；重复失败时禁止原样再试，强制改用行号模式。 */
+    internal val editOldFailures: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
 }
 
 /** one stand-alone model call (no chat history), used by process_file. */
@@ -307,7 +311,7 @@ object WriteFileTool : AgentTool {
             val appendMode = Args.bool(args, "append") == true
             val bytes = if (appendMode) ext + content.toByteArray(Charsets.UTF_8) else content.toByteArray(Charsets.UTF_8)
             if (env.external?.write(rel, bytes) != true) return ToolResult(false, "Error: no write access to $rel" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
-            env.readRanges.remove(rel); env.reads.remove(rel)
+            env.readRanges.remove(rel); env.readStamps.remove(rel); env.reads.remove(rel)
             return if (appendMode) ToolResult(true, "OK: appended to $rel ($n bytes)", "已追加 $rel · $n 字节")
             else ToolResult(true, "OK: overwrote $rel ($n bytes)", "已覆盖 $rel · $n 字节")
         }
@@ -319,13 +323,13 @@ object WriteFileTool : AgentTool {
             try { f.appendText(content, Charsets.UTF_8) } catch (e: java.io.IOException) {
                 return ToolResult(false, "Error: cannot write $rel: ${e.message}", "无写入权限")
             }
-            env.readRanges.remove(rel); env.reads.remove(rel)
+            env.readRanges.remove(rel); env.readStamps.remove(rel); env.reads.remove(rel)
             return ToolResult(true, "OK: appended $n bytes to $rel", "已追加 $rel · $n 字节")
         }
         try { f.writeText(content, Charsets.UTF_8) } catch (e: java.io.IOException) {
             return ToolResult(false, "Error: cannot write $rel: ${e.message}" + (env.accessHint?.let { " ($it)" } ?: ""), "无写入权限")
         }
-        env.readRanges.remove(rel); env.reads.remove(rel)
+        env.readRanges.remove(rel); env.readStamps.remove(rel); env.reads.remove(rel)
         return ToolResult(true, "OK: ${if (existed) "overwrote" else "created"} $rel ($n bytes)", "${if (existed) "已覆盖" else "已新建"} $rel · $n 字节")
     }
 }
@@ -393,7 +397,10 @@ object EditFileTool : AgentTool {
         return lines.joinToString(nl)
     }
 
-    override fun run(args: JsonObject, env: ToolEnv): ToolResult {
+    override fun run(args0: JsonObject, env: ToolEnv): ToolResult {
+        // 3.7.201：一次成稿网页任务里只有一个目标文件时，edit 漏写 path 也自动补齐，
+        // 不再直接失败一次把整段上下文重发（截图里「缺少参数 path（收到参数：new, old…）」的根因）。
+        val args = fillSingleShotEditPath(args0, env.webWriteTarget)
         val got = gotArgs(args)
         val path = editPath(args) ?: throw IllegalArgumentException(
             "缺少参数 path（收到参数：$got）。正确写法：edit(path=\"文件名\", old=\"要替换的原文\", new=\"替换后的新内容\")；只改一处，不要整页重写"
@@ -445,7 +452,19 @@ object EditFileTool : AgentTool {
         } else if (old.isNullOrEmpty()) {
             Triple(insert(text, new, line!!), "OK: inserted ${new.lines().size} line(s) before line $line of $rel", "已插入 $rel · 第 $line 行前")
         } else when (val r = EditPatch.apply(text, old, new, all)) {
-            is EditPatch.Result.Err -> return ToolResult(false, "Error: ${r.message}", r.message.substringBefore('；').take(40))
+            is EditPatch.Result.Err -> {
+                val notFound = r.message.startsWith("在文件中找不到 old")
+                var msg = r.message
+                if (notFound && !old.isNullOrBlank()) {
+                    // 3.7.201：同一个 old 已经失败过就明确禁止再原样重试，强制改用行号模式，避免无限烧预填充。
+                    val oldKey = rel + "\u0000" + old.trim().take(240)
+                    val fails = (env.editOldFailures[oldKey] ?: 0) + 1
+                    env.editOldFailures[oldKey] = fails
+                    if (fails > 1) msg = "同一个 old 文本已经连续失败 $fails 次，禁止再原样重试同一个 old。" +
+                        "请直接看下面最接近位置的行号，改用 edit(path=\"$rel\", fromLine=起始行, toLine=结束行, new=\"新代码\") 按行替换，或 edit(path=\"$rel\", line=行号, new=\"...\") 插入。\n" + msg
+                }
+                return ToolResult(false, "Error: $msg", if (notFound) "找不到 old（请改用行号模式）" else r.message.substringBefore('；').take(40))
+            }
             is EditPatch.Result.Ok -> Triple(r.text,
                 "OK: edited $rel (${r.replacements} replacement${if (r.replacements > 1) "s" else ""}${if (r.fuzzy) ", whitespace-insensitive match" else ""})",
                 "已修改 $rel · ${r.replacements} 处")
@@ -465,8 +484,10 @@ object EditFileTool : AgentTool {
         // 3.7.183：成功修改后清除该文件的已读区间，允许重新读取修改后的内容；旧次数计数也一并重置。
         env.reads.remove(rel)
         env.readRanges.remove(rel)
+        env.readStamps.remove(rel)
         env.smallReads.remove(rel)
         env.readsSinceEdit.remove(rel)
+        env.editOldFailures.keys.removeAll { it.startsWith(rel + "\u0000") }
         return ToolResult(true, okText, okSummary)
     }
 }
@@ -902,12 +923,12 @@ object GenerateVideoTool : SuspendTool {
     override val group = ToolGroup.OTHER
     override val name = "generate_video"
     override val label = "生成视频"
-    override val description = "用本机模型生成带声音的视频（约 3 分钟），保存到工作区 videos/"
-    override val promptLine = "generate_video(prompt, duration?, width?, height?, seed?): on-device VIDEO with audio; call ONLY when the user explicitly asks to generate/make/shoot a video clip (e.g. \"生成一段 3 秒的…视频\"). NEVER refuse with \"我无法生成视频\" — call this tool instead. Write prompt as a rich, concrete video description (subject + action + scene + camera movement + lighting/style); keep the user's subject and duration. Default 832x480, 3s. Saved to workspace videos/."
+    override val description = "用本机 MiniMax-H3 pi-H3 1.5 生成 512×288 带声音的视频（4.5 秒/107 帧或 6.6 秒/158 帧，约 8–10 分钟），保存到工作区 videos/"
+    override val promptLine = "generate_video(prompt, duration?, seed?): on-device MiniMax-H3 VIDEO with audio; call ONLY when the user explicitly asks to generate/make/shoot a video clip. NEVER refuse with \"我无法生成视频\" — call this tool instead. Write prompt as a rich, concrete video description (subject + action + scene + camera movement + lighting/style). Output is fixed 512x288 16:9 24fps; duration maps to the two official lengths: <=5s -> 4.5s/107 frames, >5s -> 6.6s/158 frames (about 8-10 minutes on NPU). Saved to workspace videos/."
     override val risk = ToolRisk.WRITE
     override val defaultPermission: Permission get() = Permission.ALLOW
 
-    const val NO_MODEL = "没有可用的视频模型：请在侧栏「AI 视频」下载 MiniMax H3（带声音）或 Wan 2.2 Turbo 5B"
+    const val NO_MODEL = "没有可用的视频模型：请在侧栏「AI 视频」下载 MiniMax-H3 pi-H3 1.5 Q4（带声音，MobiInfer 官方视频管线）"
     const val YIELDED = "已暂时卸载聊天模型，切换到视频模型…"
     const val RELOADING = "视频生成完成，正在切回聊天模型…"
 
@@ -936,27 +957,35 @@ object GenerateVideoTool : SuspendTool {
             ?: models.first())
             .let { m ->
                 if (m.needsImage && init == null) return ToolResult(false,
-                    "Error: ${m.name} 需要一张首帧图片；请让用户先发一张图，或在「AI 视频」下载 MiniMax H3（带声音）/ Wan 2.2 Turbo 5B 做文生视频",
+                    "Error: ${m.name} 当前只支持文生视频；请在「AI 视频」使用 MiniMax-H3 pi-H3 1.5 Q4（带声音）",
                     "需要首帧图片")
                 m
             }
         val negative = Args.str(args, "negative_prompt", "negative", "neg")?.trim().orEmpty()
-        val duration = (num(args, "duration", "seconds", "sec", "length")?.toFloat() ?: 3f).coerceIn(1f, 5f)
-        val width = num(args, "width", "w")?.toInt() ?: model.width
-        val height = num(args, "height", "h")?.toInt() ?: model.height
+        // 3.7.208：pi-H3 1.5 只支持官方 512×288 与 107/158 帧两档；用户说 3 秒映射到 4.5 秒档，不再报告假时长。
+        val rawDuration = num(args, "duration", "seconds", "sec", "length")?.toFloat() ?: 4.5f
+        val h3 = model.id == com.iris.localai.videogen.VideoCatalog.MINIMAX_H3_PI15.id
+        val duration = if (h3) (if (rawDuration <= 5.1f) 4.5f else 6.6f) else rawDuration.coerceIn(1f, 5f)
+        val frames = if (h3) (if (duration <= 5.1f) 107 else 158) else 0
+        val width = if (h3) 512 else (num(args, "width", "w")?.toInt() ?: model.width)
+        val height = if (h3) 288 else (num(args, "height", "h")?.toInt() ?: model.height)
         val seed = num(args, "seed")?.toLong()?.takeIf { it >= 0 } ?: -1L
         val restore = runCatching { backend.makeRoomAlways() }.getOrNull()
         if (restore != null) progress(YIELDED)
         runCatching { backend.releaseImageEngine() }
         progress("${model.name} 生成中…")
-        val result = try {
-            backend.generate(model, prompt, negative, width, height, duration, seed, init?.path,
+        val generated = try {
+            val r = backend.generate(model, prompt, negative, width, height, duration, seed, init?.path,
                 onProgress = { step, total ->
-                    if (total > 0) progress("${model.name} 生成中 $step/$total")
+                    if (total == 100) progress("${model.name} 生成中 $step%（约 8–10 分钟，原生无逐步回调，按耗时估算）")
+                    else if (total > 0) progress("${model.name} 生成中 $step/$total")
                     else progress("${model.name} ${if (step > 0) "加载/采样准备（$step）…" else "加载模型/解码…"}")
                 },
                 onStatus = { text -> if (text.isNotBlank()) progress(text) },
             )
+            // 3.7.209：先把 MP4 从 cacheDir/shared 复制进工作区 videos/，再切回聊天模型。
+            // 旧顺序在 restore() 之后才 save：模型切回或系统清理缓存时源文件可能失效，聊天里就只剩失效路径。
+            if (r.isSuccess) r.mapCatching { backend.save(it) } else r
         } catch (e: kotlinx.coroutines.CancellationException) {
             backend.cancel(); throw e
         } finally {
@@ -967,14 +996,15 @@ object GenerateVideoTool : SuspendTool {
                 runCatching { restore() }
             }
         }
-        val mp4 = result.getOrElse { e -> return ToolResult(false, "Error: video generation failed: ${e.message ?: e.javaClass.simpleName}", (e.message ?: "视频生成失败").take(40)) }
-        val file = backend.save(mp4)
+        val mp4 = generated.getOrElse { e -> return ToolResult(false, "Error: video generation failed: ${e.message ?: e.javaClass.simpleName}", (e.message ?: "视频生成失败").take(40)) }
+        val file = mp4
         val rel = if (env.sandbox.inside(file.canonicalFile)) env.sandbox.relative(file) else file.path
         return ToolResult(
             true,
             "saved: $rel (video, model ${model.name}, ${width}x${height}, ${duration}s" +
+                (if (h3) " / $frames frames" else "") +
                 (init?.let { ", first frame ${it.name}" } ?: "") + ", with audio)",
-            "已用 ${model.name} 生成 $rel",
+            "已用 ${model.name} 生成 $rel" + (if (h3) "（${duration} 秒 · $frames 帧）" else ""),
             videos = listOf(rel),
         )
     }

@@ -30,6 +30,8 @@ class LlamaEngine {
     external fun setMinicpmvVersionNative(version: Int)
     external fun setEnableThinkingNative(enable: Boolean)
     external fun setSamplingTemperatureNative(temp: Float)
+    /** 0.5.16.1 无限制模式：加载前/运行时设置 residual projection 适配器；0 = 成功，-1 = 参数错误。 */
+    external fun setResidualProjectionNative(path: String, scale: Float): Int
     external fun prepare(): Int
     external fun setToolSchemasNative(toolSchemasJson: String?)
     external fun restoreHistory(

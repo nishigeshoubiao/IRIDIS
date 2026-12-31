@@ -27,7 +27,7 @@ object MessageVersions {
         content = m.content, createdAt = m.createdAt, thinkingMs = m.thinkingMs, stats = m.stats,
         modelName = m.modelName, interrupted = m.interrupted, error = m.error,
         outputChars = m.outputChars, outputMs = m.outputMs, totalMs = m.totalMs,
-        agentSteps = m.agentSteps, attachments = m.attachments, edited = m.edited,
+        agentSteps = m.agentSteps, agentStop = m.agentStop, attachments = m.attachments, edited = m.edited,
         tail = if (m.role == Role.USER) tail else emptyList(),
     )
 
@@ -35,7 +35,7 @@ object MessageVersions {
         content = v.content, createdAt = v.createdAt, thinkingMs = v.thinkingMs, stats = v.stats,
         modelName = v.modelName, interrupted = v.interrupted, error = v.error,
         outputChars = v.outputChars, outputMs = v.outputMs, totalMs = v.totalMs,
-        agentSteps = v.agentSteps, attachments = v.attachments, edited = v.edited,
+        agentSteps = v.agentSteps, agentStop = v.agentStop, attachments = v.attachments, edited = v.edited,
     )
 
     /** Every version with the active slot filled in from the live message. */

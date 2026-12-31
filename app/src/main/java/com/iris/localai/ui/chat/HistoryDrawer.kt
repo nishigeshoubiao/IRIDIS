@@ -951,7 +951,10 @@ private fun MonitorCard(
         suspend fun read(): DrawerMonitor.Snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val r = runCatching { sampler.sample() }.getOrNull()
             val mi = runCatching { android.app.ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) } }.getOrNull()
-            DrawerMonitor.Snapshot(r?.cpuPercent, r?.rssBytes, mi?.availMem?.takeIf { it > 0 }, mi?.totalMem?.takeIf { it > 0 })
+            // 3.7.206：抽屉里的「应用内存」同样按主进程 + :mobiinfer 合计，和聊天浮窗保持一致。
+            val mobi = runCatching { com.iris.localai.util.diagnostics.PerfProcessProbe.mobiProcessFootprintBytes(appCtx) }.getOrNull()
+            val combined = com.iris.localai.util.diagnostics.PerfSampler.combinedMemoryBytes(r?.rssBytes, mobi)
+            DrawerMonitor.Snapshot(r?.cpuPercent, combined, mi?.availMem?.takeIf { it > 0 }, mi?.totalMem?.takeIf { it > 0 })
         }
         val first = read() // 内存立刻有；CPU 需要两次采样（沿用上次的 CPU 读数，不闪「—」）
         snap = first.copy(cpuPercent = first.cpuPercent ?: snap.cpuPercent)

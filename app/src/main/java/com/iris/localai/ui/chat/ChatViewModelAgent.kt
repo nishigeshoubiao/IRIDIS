@@ -225,7 +225,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         timer.finish()
         // 没有发请求，不产生提示词占用；只把这轮两条短消息的估算记进上下文条，避免残留上一轮的 10k。
         measured.update { it + (convIdFast to (TokenEstimator.estimate(userFastText) + TokenEstimator.estimate(fastGreeting))) }
-        agentTranscript = null
+        clearAgentTranscript(convIdFast)
         conversation.update { conv ->
             conv.copy(
                 messages = conv.messages.map {
@@ -262,6 +262,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     var fixStageNow = 0
     var outcome: AgentOutcome? = null
     var lastStats: GenerationStats? = null
+    /** 3.7.208：本轮因上下文达到停止线而提前终止时记录的提示词占用，结束后续写回上下文胶囊。 */
+    var contextFullAtTokens: Int? = null
     // 3.7.132：消息底部显示的 tok/s 覆盖整个智能体任务的所有生成回合，口径和 ReplyTimer 的
     // 字数/用时一致；lastStats 仍保留最后一次生成，用于 usage 记账。
     var runStats: GenerationStats? = null
@@ -307,6 +309,17 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         val stepTag = webStagePrefix.orEmpty()
         act(stepTag + I18n.s(R.string.chat_8a3813))
         val promptTokensNow = messages.sumOf { TokenEstimator.message(it.content) + it.images.size * 320 }
+        // 3.7.208：每轮调用模型前把实际提示词占用写进上下文胶囊，长任务进行中也能实时看到进度。
+        if (ctxTokens > 0) measured.update { it + (conversation.value.id to promptTokensNow) }
+        // 3.7.208：上下文达到 98% 视为已满——停止继续调用模型，直接把提示写进回复并更新进度条，不再硬挤/反复压缩。
+        if (AgentOutput.isContextFull(promptTokensNow, ctxTokens)) {
+            contextFullAtTokens = promptTokensNow
+            val pct = (promptTokensNow.toLong() * 100 / ctxTokens).coerceIn(0, 100).toInt()
+            val msg = "⚠️ 上下文已满：当前提示词约 ${promptTokensNow} tokens（$pct% / $ctxTokens），已停止继续调用模型，避免挤爆上下文或反复压缩。" +
+                "请点输入框上方的上下文胶囊，选择「压缩上下文」或「从这里开始新上下文」后再回复「继续」。"
+            android.util.Log.w(GEN_TAG, "context full stop: prompt=$promptTokensNow limit=$ctxTokens pct=$pct")
+            return ModelTurn(msg, error = "上下文已满（$pct%），已停止")
+        }
         // 3.7.188：按本轮真实提示词占用重新计算当前这一轮还能安全输出多少 token，
         // 避免沿用入口处固定额度导致后续工具轮次剩余上下文不足时再次被截断。
         val turnMaxNew = AgentOutput.maxNew(eff.maxNewTokens, ctxTokens, promptTokensNow)
@@ -535,6 +548,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     agentRunning = true
     SystemStatus.update { it.copy(agentRunning = true, tool = null, toolGroup = null, stepsDone = 0) }
     var plan: ContextPlan? = null
+    /** 3.7.202：从保存的对话重建下一轮智能体提示词时的大致 token 数（不含本轮运行中的 transcript）。 */
+    var freshPromptTokens = 0
     try {
         awaitingEngine = false
         freezeMemory(agentMode = true, ready = ready)
@@ -653,7 +668,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 3.7.123：用户明确要生成视频时，强提示模型直接调用 generate_video，而不是回答「我无法生成视频」或只给提示词。
         val videoDirectNote = if (videoRequestNow && tools.any { it.name == com.iris.localai.agent.tools.GenerateVideoTool.name })
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频（例如「生成一段 3 秒的…视频」），不是让你写提示词/关键词，也绝不能回答「我无法生成视频」。第一步必须直接调用 generate_video(prompt=\"完整的视频画面描述（主体+动作+场景+镜头+光线风格）\", duration=3) 真正生成 MP4；用户说几秒就填 duration=几秒（默认 3）。App 会自动短暂卸载聊天模型、用本机 AI 视频模型生成并保存到工作区 videos/，完成后切回聊天模型。\n</must_generate_video>" else if (videoRequestNow)
-            "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频，但当前没有可用的本机视频模型（或未启用 generate_video 工具）。请如实告诉用户：请先到侧栏「AI 视频」下载 MiniMax H3（带声音）或 Wan 2.2 Turbo 5B，下载完成后在聊天里直接说「生成…视频」即可生成；不要回答「我无法生成视频」，也不要只给关键词。\n</must_generate_video>" else ""
+            "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频，但当前没有可用的本机视频模型（或未启用 generate_video 工具）。请如实告诉用户：请先到侧栏「AI 视频」下载 MiniMax-H3 pi-H3 1.5 Q4（带声音，MobiInfer 官方视频管线），下载完成后在聊天里直接说「生成…视频」即可生成；不要回答「我无法生成视频」，也不要只给关键词。\n</must_generate_video>" else ""
         // 3.7.184：彻底移除默认自动分批/自动阶段计划。未选择「分批次开发」技能时，网页/3D 制作和修复都按普通智能体任务直接执行；
         // 只有明确选择「分批次开发」技能时才走 BatchPlanner，由模型按复杂度决定批数。
         val webToolNames = tools.map { it.name }.toSet()
@@ -794,6 +809,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             } }.getOrNull() else null
         // 3.7.1 第二包：完整清单放系统提示末尾（标明仅供参考），变化单独一段；不再挂在用户消息上
         val runBase = com.iris.localai.agent.core.WorkspaceNotes.apply(runBase0, wsNote)
+        freshPromptTokens = base.sumOf { com.iris.localai.util.TokenEstimator.message(it.content) } +
+            com.iris.localai.util.TokenEstimator.estimate(wsNote.orEmpty())
         android.util.Log.i("IrisAgent", "base: ${if (runBase0 === base) "rebuilt" else "continued"} msgs=${runBase.size} prompt~${runBase.sumOf { com.iris.localai.util.TokenEstimator.message(it.content) }}tok")
         fun buildLoop(goalModeOn: Boolean, fixTaskOn: Boolean, activeTools: List<AgentTool> = tools) = AgentLoop(
             model = model, tools = activeTools,
@@ -823,7 +840,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             readOnlyAudit = auditNow,
         )
         val loop = buildLoop(continuousMode && webBuild == null && !useBatchRunner && !directMediaTask, fixBuild != null)
-        agentTranscript = null
+        // 新的这一轮开始后，上一轮 transcript 的锚点已经变成旧消息；内存和磁盘副本一起清掉。
+        clearAgentTranscript(convId)
         val o: AgentOutcome
         if (progressOutcomeNow != null) {
             // 3.7.147：进度提问直接返回计划/上一轮汇报，不进入任何模型/工具循环。
@@ -1231,7 +1249,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             else normalizeAgentThinkingPrefix(it, prefix.isNotEmpty())
         }.let { com.iris.localai.agent.core.GoalIntent.stripDone(it) }.trim()
         // 3.7.169：防御性去掉仍停在流式预览阶段的临时写入卡；它不是真正执行过的步骤。
-        val finalSteps = steps.filterNot { it.id.startsWith("live-write-") }.map { st ->
+        // 3.7.204：优先保留 AgentLoop 返回的完整步骤列表（o.steps）。3.7.203 的「已保留 15 个步骤」
+        // 提示来自 AgentLoop，但最终消息若只保存界面变量 steps 的子集（例如只有 2 步），重启/导出/
+        // 下一轮步骤摘要都会丢掉前面做过的步骤，模型看起来就像忘了之前做过什么。
+        val finalSteps = (o?.steps?.takeIf { it.isNotEmpty() } ?: steps).filterNot { it.id.startsWith("live-write-") }.map { st ->
             if (st.status == StepStatus.RUNNING || st.status == StepStatus.ASKING)
                 st.copy(status = StepStatus.ERROR, result = if (cancelled) I18n.s(R.string.chat_829778) else I18n.s(R.string.chat_cf0a3e))
             else st
@@ -1247,6 +1268,7 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 else it.copy(
                     content = finalText,
                     agentSteps = finalSteps,
+                    agentStop = o?.stop?.name,
                     stats = runStats ?: lastStats,
                     outputChars = timer.chars,
                     outputMs = timer.outputMs(),
@@ -1268,11 +1290,34 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         persist()
         if (!cancelled && voiceOut == null && err == null && finalText.isNotBlank()) suggestMemory(convId, reply.id)
         plan?.let { pl ->
-            // the agent prompt (tool list + earlier tool results) is far bigger than the
-            // chat plan; measure what was really sent so the meter does not undercount.
-            val sent = o?.transcript?.sumOf { TokenEstimator.message(it.content) } ?: 0
-            recordUsage(convId, pl, lastStats, finalText, ready, agentPromptTokens = sent)
+            // 3.7.202：上下文胶囊显示的是「下一次会发给模型的上下文」，不是刚刚结束的这次
+            // 长任务内部 transcript / KV 大小。只有 transcript 还能被下一轮续聊复用时才按它
+            // 计；否则下一轮会从保存的对话重建提示词，改用 freshPromptTokens，避免长任务结束后
+            // 2 条消息的对话一直卡在 100% 和假性的「上下文已满」提醒。
+            val currentTranscript = agentTranscript
+            val transcriptTokens = currentTranscript?.messages?.sumOf { TokenEstimator.message(it.content) } ?: 0
+            val replyTokens = TokenEstimator.estimate(finalText)
+            val freshWithReply = if (freshPromptTokens > 0) freshPromptTokens + replyTokens
+                else pl.estimatedTokens + replyTokens
+            val next = AgentOutput.nextContext(
+                transcriptTokens = transcriptTokens,
+                freshPromptTokens = freshWithReply,
+                contextTokens = ctxTokens,
+                userMax = eff.maxNewTokens,
+            )
+            // 下一轮不会复用的旧 transcript 直接丢掉，避免它继续占内存/误导后续续聊。
+            if (currentTranscript != null && !next.continuesTranscript) {
+                agentTranscript = null
+                AgentTranscriptPersist.remove(getApplication(), convId)
+            } else if (currentTranscript != null) {
+                // 3.7.204：同时落盘，退出重进 App 后仍能恢复完整 transcript 与实测上下文用量。
+                AgentTranscriptPersist.save(getApplication(), currentTranscript, next.tokens, ctxTokens)
+            }
+            recordUsage(convId, pl, lastStats, finalText, ready,
+                agentPromptTokens = next.tokens, forcePrompt = true)
         }
+        // 3.7.208：上下文满停下后胶囊保持在停止线附近（而不是退回很小的估算值），用户能直接看到为什么停下。
+        contextFullAtTokens?.let { used -> measured.update { it + (convId to used) } }
     }
 }
 

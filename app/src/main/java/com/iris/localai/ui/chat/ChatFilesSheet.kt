@@ -46,6 +46,7 @@ import androidx.core.content.FileProvider
 import com.iris.localai.I18n
 import com.iris.localai.IrisApp
 import com.iris.localai.ui.browser.LocalHtmlPreview
+import com.iris.localai.ui.browser.OfflineHtmlExport
 import com.iris.localai.R
 import com.iris.localai.data.ChatFiles
 import com.iris.localai.data.Conversation
@@ -80,16 +81,23 @@ private fun mime(name: String): String =
 
 private fun uriOf(ctx: Context, f: File) = runCatching { FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f) }.getOrNull()
 
+private fun exportTarget(ctx: Context, f: Found): File? {
+    if (!LocalHtmlPreview.isHtml(f.ref.name)) return f.file
+    // 3.7.199：分享/外部打开已做好的 HTML 时给完全离线单文件（three 内联），原工作区文件保持可编辑。
+    LocalHtmlPreview.ensureStandalone(f.file)
+    return OfflineHtmlExport.ensureStandalone(ctx, f.file) ?: f.file
+}
+
 private fun share(ctx: Context, f: Found) {
-    if (LocalHtmlPreview.isHtml(f.ref.name)) LocalHtmlPreview.ensureStandalone(f.file)
-    val uri = uriOf(ctx, f.file) ?: return
+    val target = exportTarget(ctx, f) ?: return
+    val uri = uriOf(ctx, target) ?: return
     val i = Intent(Intent.ACTION_SEND).setType(mime(f.ref.name)).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     runCatching { ctx.startActivity(Intent.createChooser(i, f.ref.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
 private fun openExternal(ctx: Context, f: Found): Boolean {
-    if (LocalHtmlPreview.isHtml(f.ref.name)) LocalHtmlPreview.ensureStandalone(f.file)
-    val uri = uriOf(ctx, f.file) ?: return false
+    val target = exportTarget(ctx, f) ?: return false
+    val uri = uriOf(ctx, target) ?: return false
     val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime(f.ref.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     return runCatching { ctx.startActivity(i); true }.getOrDefault(false)
 }
