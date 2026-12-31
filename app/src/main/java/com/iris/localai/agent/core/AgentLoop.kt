@@ -1141,6 +1141,19 @@ class AgentLoop(
                             )
                         }
                     }
+                    // 3.7.210：每次 write/edit 成功后立刻做一次 HTML 结构检查并把未闭合括号的精确行号回给模型，
+                    // 不必等到 browser open 才发现；避免模型写完/改坏后继续盲读几千行找不到位置。
+                    if (result.ok && call.name in setOf("write", "write_file", "edit", "edit_file", "multi_edit")) {
+                        val editedPath = Args.str(call.args, "path", "file", "file_path", "filename", "name", "target")
+                        val ext = editedPath?.substringAfterLast('.', "")?.lowercase().orEmpty()
+                        if (editedPath != null && ext in setOf("html", "htm", "xhtml")) {
+                            val issue = htmlStructureIssue(editedPath)
+                            if (!issue.isNullOrBlank()) {
+                                result = result.copy(output = result.output +
+                                    "\n\n【结构检查·尚未通过】$issue。若还在分步补全可继续补齐；若准备结束，必须按上面行号 edit 修复并重新 browser open 验证，出现干净页面前禁止说已修好。")
+                            }
+                        }
+                    }
                     // 3.7.152：read 读取额度用尽的错误：记住该文件、追加明确指令，不计入连续失败/停用工具，
                     // 避免重试读取直接触发 STUCK；连续多次仍不改正再用收尾提示中止。
                     val readCapError = !result.ok && (call.name == "read" || call.name == "read_file") &&
@@ -1394,8 +1407,10 @@ class AgentLoop(
     private fun htmlStructureIssue(target: String): String? {
         val ext = target.substringAfterLast('.', "").lowercase()
         if (ext !in setOf("html", "htm", "xhtml")) return null
-        val f = java.io.File(env.sandbox.root, target.trimStart('/'))
-        if (!f.isFile) return null
+        val f = runCatching { env.sandbox.resolve(target) }.getOrNull()?.takeIf { it.isFile }
+            ?: java.io.File(env.sandbox.root, target.trimStart('/')).takeIf { it.isFile }
+            ?: java.io.File(env.sandbox.root, target.substringAfterLast('/')).takeIf { it.isFile }
+            ?: return null
         val html = runCatching { f.readText() }.getOrNull() ?: return null
         return com.iris.localai.ui.markdown.ThreeAssets.structureIssue(html)
     }
@@ -1498,6 +1513,24 @@ class AgentLoop(
         val said = if (r is ParsedReply.Final) r.text else text
         if (turn.error == null && said.isBlank()) text = closeThink(turn.text.takeIf { r is ParsedReply.Final }.orEmpty()) + fallbackAnswer(steps)
         if (carry.isNotBlank()) { text = AgentCarry.join(carry, text); carry = "" }
+        // 3.7.210：STUCK 收尾同样要如实标注。上一版最后一轮 0 次 edit 却在正文里说「本轮实际修掉了四处问题」，
+        // 且最终回复没有带 ⚠️ 未修复警告；这里统一补上真实状态（未修改 / 目标 HTML 仍有结构问题及精确行号）。
+        if (stop == AgentStop.STUCK) {
+            val editTools = setOf("write", "write_file", "edit", "edit_file", "multi_edit")
+            val didEdit = steps.any { it.status == StepStatus.OK && it.tool in editTools }
+            val htmlTargetRe = Regex("""(?:path|file|file_path|filename|name|target)=([^\s,，]+\.(?:html?|xhtml))""", RegexOption.IGNORE_CASE)
+            val target = steps.asReversed().firstOrNull { it.status == StepStatus.OK && it.tool in editTools && htmlTargetRe.containsMatchIn(it.args) }
+                ?.let { htmlTargetRe.find(it.args)?.groupValues?.get(1)?.trim('"', '\'') }
+            val issue = target?.let { htmlStructureIssue(it) }
+            val prefix = buildString {
+                if (!didEdit) append("⚠️ 本轮没有对任何文件做出成功修改。")
+                if (!issue.isNullOrBlank()) {
+                    if (isNotEmpty()) append("\n")
+                    append("⚠️ 目标 HTML 仍未通过结构检查：").append(issue)
+                }
+            }
+            if (prefix.isNotBlank() && !text.startsWith("⚠️")) text = prefix + "\n\n" + text
+        }
         return AgentOutcome(text, steps.toList(), stop, turn.error,
             transcript = msgs + PromptMessage(PromptMessage.ASSISTANT, answerOf(text).trim()))
     }

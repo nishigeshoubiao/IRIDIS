@@ -3068,4 +3068,9 @@
     <string name="v37187_kv_auto">Auto</string>
     <string name="v37187_kv_sub">Auto uses F16 for short chats and Q8_0 for long contexts; Q8_0 halves KV memory; TQ4_0 (experimental) saves about 75% on models whose head_dim is a multiple of 128. Reload the model to apply.</string>
     <string name="v3792_preview_released">Preview memory was released. Tap to reload.</string>
+    <string name="v37210_mobi_temp_sub">Same as the official MobiInfer app: only temperature is exposed (0.0–1.5, step 0.1, default 0.6). 0.0 is greedy; Top-K / Top-P / repeat penalty / seed are fixed by the official NPU runtime per temperature tier.</string>
+    <string name="v37210_mobi_tier_greedy">Greedy</string>
+    <string name="v37210_mobi_tier_focused">Focused</string>
+    <string name="v37210_mobi_tier_balanced">Balanced</string>
+    <string name="v37210_mobi_tier_creative">Creative</string>
 </resources>

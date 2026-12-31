@@ -237,24 +237,26 @@ object ThreeAssets {
         if (html.contains("<html", true) && !Regex("</body\\s*>", RegexOption.IGNORE_CASE).containsMatchIn(html)) {
             parts += "HTML 未闭合：缺少 </body></html>，文件末尾可能被输出上限截断"
         }
-        val moduleCode = MODULE_BLOCK.findAll(html).joinToString("\n") { it.groupValues[1] }
+        val moduleBlocks = MODULE_BLOCK.findAll(html).toList()
+        val moduleCode = moduleBlocks.joinToString("\n") { it.groupValues[1] }
         if (moduleCode.isNotBlank()) {
             Regex("\\b0x[0-9a-fA-F]*[G-Zg-z_][A-Za-z0-9_]*").find(moduleCode)?.let { bad ->
                 val at = html.indexOf(bad.value).coerceAtLeast(0)
                 parts += "第 ${lineOf(html, at)} 行有非法十六进制颜色/数字「${bad.value.take(24)}」（JS 语法错误，整个 module 不会执行）"
             }
-            val cleaned = stripJsForBalance(moduleCode)
-            var brace = 0; var paren = 0; var bracket = 0; var negative = false
-            for (ch in cleaned) {
-                when (ch) {
-                    '{' -> brace++; '}' -> { brace--; if (brace < 0) negative = true }
-                    '(' -> paren++; ')' -> { paren--; if (paren < 0) negative = true }
-                    '[' -> bracket++; ']' -> { bracket--; if (bracket < 0) negative = true }
+            // 3.7.210：括号不平衡时给出【未闭合括号的具体行号与源码行】。
+            // 旧版只报「{=3」，浏览器 SyntaxError 又落在 </script> 末尾，本地模型只能从文件头盲读到尾
+            // （上一版 38 步全部在读文件、0 次 edit）。逐块扫描 module 源码并用真实行号定位。
+            val htmlLines = html.lines()
+            moduleBlocks.forEachIndexed { bi, block ->
+                val content = block.groupValues[1]
+                val start = block.groups[1]?.range?.first ?: block.range.first
+                val baseLine = lineOf(html, start)
+                bracketBalanceIssue(stripJsForBalance(content), baseLine, htmlLines)?.let { issue ->
+                    parts += if (moduleBlocks.size > 1) "第 ${bi + 1} 个 module 脚本：$issue" else issue
                 }
             }
-            if (negative || brace != 0 || paren != 0 || bracket != 0) {
-                parts += "module 脚本括号/花括号不完整（{=$brace, (=$paren, [=$bracket），代码可能被截断"
-            }
+            val cleaned = stripJsForBalance(moduleCode)
             // 顶层直接出现的 updateX(dt);（不在任何函数/回调里）——即使语法修好也会在模块求值时 ReferenceError。
             var depth = 0
             for (rawLine in cleaned.lineSequence()) {
@@ -273,6 +275,51 @@ object ThreeAssets {
         return parts.distinct().takeIf { it.isNotEmpty() }?.joinToString("；")
     }
 
+    /**
+     * 3.7.210：扫描已去掉字符串/注释的 JS（保留换行），返回括号不平衡的精确定位。
+     * 未闭合的括号按「最内层 → 最外层」列出起始行号与源码行，模型可直接 read 该行附近补齐。
+     */
+    private fun bracketBalanceIssue(cleaned: String, baseLine: Int, sourceLines: List<String>): String? {
+        val stack = ArrayList<Pair<Char, Int>>()
+        var line = baseLine
+        var brace = 0
+        var paren = 0
+        var bracket = 0
+        var mismatch: String? = null
+        fun sourceAt(ln: Int): String = sourceLines.getOrNull(ln - 1)?.trim()?.take(76).orEmpty()
+        for (ch in cleaned) {
+            when (ch) {
+                '\n' -> line++
+                '{' -> { brace++; stack.add('{' to line) }
+                '(' -> { paren++; stack.add('(' to line) }
+                '[' -> { bracket++; stack.add('[' to line) }
+                '}', ')', ']' -> {
+                    val open = when (ch) { '}' -> '{'; ')' -> '('; else -> '[' }
+                    when (ch) { '}' -> brace--; ')' -> paren--; else -> bracket-- }
+                    val top = stack.removeLastOrNull()
+                    if (top == null) {
+                        if (mismatch == null) mismatch = "第 $line 行多出一个「$ch」（前面没有对应的「$open」）：${sourceAt(line)}"
+                    } else if (top.first != open) {
+                        if (mismatch == null) mismatch = "第 $line 行的「$ch」与第 ${top.second} 行未闭合的「${top.first}」不匹配（括号交叉或中间少写了右括号）：第 ${top.second} 行「${sourceAt(top.second)}」"
+                    }
+                }
+            }
+        }
+        if (mismatch != null) return "module 脚本括号不匹配：$mismatch"
+        if (stack.isEmpty() && brace == 0 && paren == 0 && bracket == 0) return null
+        val sb = StringBuilder("module 脚本括号不完整（{=$brace, (=$paren, [=$bracket），代码被截断或缺少右括号")
+        if (stack.isNotEmpty()) {
+            val innermost = stack.takeLast(4).reversed()
+            sb.append("；未闭合括号：")
+            sb.append(innermost.joinToString("、") { (ch, ln) -> "第 $ln 行「${ch}」（${sourceAt(ln)}）" })
+            val first = innermost.first().second
+            sb.append("。最内层未闭合处最可能被截断：优先 read 第 ${(first - 8).coerceAtLeast(1)}–${first + 12} 行附近补齐缺失语句与右括号，不要从文件头逐段读到尾")
+        } else {
+            sb.append("；缺少对应的右括号，请优先检查数量为负的那类括号附近")
+        }
+        return sb.toString()
+    }
+
     /** 去掉 JS 注释与字符串/模板字面量（保留换行），供括号平衡与顶层调用检查使用。 */
     private fun stripJsForBalance(src: String): String {
         val out = StringBuilder(src.length)
@@ -281,7 +328,7 @@ object ThreeAssets {
             val c = src[i]
             val n = if (i + 1 < src.length) src[i + 1] else '\u0000'
             when {
-                c == '/' && n == '/' -> { while (i < src.length && src[i] != '\n') i++; if (i < src.length) out.append('\n') }
+                c == '/' && n == '/' -> { while (i < src.length && src[i] != '\n') i++; if (i < src.length) { out.append('\n'); i++ } }
                 c == '/' && n == '*' -> { i += 2; while (i + 1 < src.length && !(src[i] == '*' && src[i + 1] == '/')) { if (src[i] == '\n') out.append('\n'); i++ }; i = (i + 2).coerceAtMost(src.length) }
                 c == '\'' || c == '"' || c == '`' -> {
                     val q = c; i++

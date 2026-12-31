@@ -81,6 +81,7 @@ import com.iris.localai.ui.theme.IrisDimens
 import com.iris.localai.ui.theme.IrisType
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * one model's backend and parameters. Every value starts out following the global default
@@ -349,6 +350,27 @@ fun ModelConfigSheet(model: LocalModel, onDismiss: () -> Unit) {
             SectionFold("model-adv-" + model.id, I18n.s(R.string.models_528fa3)) {
                 // ---- Sampling ----
                 SectionTitle(I18n.s(R.string.models_42ac9b))
+                if (model.format == ModelFormat.MOBI) {
+                    // 3.7.210：MobiInfer 官方 App 只开放一个采样温度（0.0–1.5，步长 0.1，默认 0.6；
+                    // 0=贪心，Top-K/Top-P/重复惩罚/种子由官方 NPU 运行时按温度档位固定）。
+                    // 旧版这里显示语义控制板和 Top-P/Top-K 等滑块：y 轴的重复惩罚被 MOBI 能力表标成不支持，
+                    // 写入被丢弃 → 松手后圆点 y 轴回正、滑块改了也不生效。这里直接改成和官方 MobiInfer 一致的单温度控制。
+                    val tenths = (eff.temperature * 10f).roundToInt().coerceIn(0, 15)
+                    val clean = if (tenths == 0) 0f else tenths / 10f
+                    val tier = when {
+                        tenths == 0 -> R.string.v37210_mobi_tier_greedy
+                        tenths <= 5 -> R.string.v37210_mobi_tier_focused
+                        tenths == 6 -> R.string.v37210_mobi_tier_balanced
+                        else -> R.string.v37210_mobi_tier_creative
+                    }
+                    val label = "%.1f · %s".format(java.util.Locale.US, clean, I18n.s(tier))
+                    SettingsGroup {
+                        OvSlider(I18n.s(R.string.settings_c9bf0b), clean, o.temperature == null, 0f..1.5f, label,
+                            subtitle = I18n.s(R.string.v37210_mobi_temp_sub), steps = 14,
+                            onChange = { v -> set { it.copy(temperature = ((v * 10f).roundToInt().coerceIn(0, 15)) / 10f) } },
+                            onReset = { set { it.copy(temperature = null) } })
+                    }
+                } else {
                 // 3.7.0 二维语义控制板：只写这个引擎支持的项（单模型覆盖）
                 val padMask = com.iris.localai.data.SemanticPad.Mask(
                     minP = features.minP, repeatPenalty = features.repeatPenalty,
@@ -398,6 +420,7 @@ fun ModelConfigSheet(model: LocalModel, onDismiss: () -> Unit) {
                             onClick = { editSeed = true },
                         )
                     }
+                }
                 }
 
                 // ---- Performance ----

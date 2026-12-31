@@ -162,17 +162,33 @@ object BrowserTool : AgentTool {
                 if (localTarget != null) {
                     val marks = listOf("[页面脚本错误]", "[脚本错误]", "Failed to resolve module specifier", "An import map is added after")
                     val errs = opened.lines.filter { l -> marks.any { l.contains(it, ignoreCase = true) } }.take(4)
-                    if (errs.isNotEmpty()) {
+                    // 3.7.210：浏览器只会在 </script> 报 SyntaxError: Unexpected end of input，本地模型不知道该修哪一行；
+                    // 这里直接对本地 HTML 做结构检查，把未闭合括号的起始行号和源码行附进工具结果。
+                    val structureIssue = readLocalHtmlForCheck(localTarget, env)?.let { html ->
+                        runCatching { com.iris.localai.ui.markdown.ThreeAssets.structureIssue(html) }.getOrNull()
+                    }
+                    if (errs.isNotEmpty() || !structureIssue.isNullOrBlank()) {
                         val shotErr = if (env.vision) runCatching { b.screenshot() }.getOrNull() else null
-                        val moduleErr = errs.any { it.contains("module specifier", true) || it.contains("import map", true) }
-                        val hint = if (moduleErr)
-                            "\n【修复提示】这是 importmap/模块解析错误：importmap 必须只有一个，并且放在所有 <script type=\"module\"> 之前的 <head> 里；删除文件末尾追加的测试 importmap、TEST 调试脚本或重复的 module 脚本，把缺失的 import 放回主脚本。"
-                        else "\n【修复提示】按报错行 read 附近 30 行后用 edit 最小修复，修完重新 browser open 验证；出现干净页面（无 [页面脚本错误]）前禁止说已修好/验证通过。"
+                        val moduleErr = errs.any { it.contains("module specifier", true) || it.contains("import map", true) || it.contains("Failed to resolve", true) }
+                        val syntaxEnd = errs.any { it.contains("Unexpected end of input", true) }
+                        val hint = buildString {
+                            if (moduleErr) {
+                                append("\n【修复提示】这是 importmap/模块解析错误：importmap 必须只有一个，并且放在所有 <script type=\"module\"> 之前的 <head> 里；删除文件末尾追加的测试 importmap、TEST 调试脚本或重复的 module 脚本，把缺失的 import 放回主脚本。")
+                            } else if (!structureIssue.isNullOrBlank()) {
+                                append("\n【修复提示·已定位】不要从文件头逐段读到尾，也不要读 vendor/three.module.js 等库文件；上面的结构检查已经指出未闭合括号所在行：先 read(path=\"$localTarget\", offset=定位行-10, limit=30) 看那一段，再用 edit 按行补齐缺失的循环体/语句和右括号（如果是整段被截断，用 edit 把缺失的小段补回），修完立刻重新 browser open 验证；出现干净页面（无 [页面脚本错误]）前禁止说已修好/验证通过。")
+                            } else if (syntaxEnd) {
+                                append("\n【修复提示】报错在脚本末尾的 Unexpected end of input 通常是前面有未闭合的 { / ( / [ 或模板字符串；先用 read 查看本次最后修改过的区间（不要从文件头逐段翻），找到缺少右括号的代码块补齐，修完重新 browser open 验证。")
+                            } else {
+                                append("\n【修复提示】按报错行 read 附近 30 行后用 edit 最小修复，修完重新 browser open 验证；出现干净页面（无 [页面脚本错误]）前禁止说已修好/验证通过。")
+                            }
+                        }
+                        val structPart = if (!structureIssue.isNullOrBlank()) "\n【静态结构检查·精确定位】$structureIssue" else ""
                         return ToolResult(
                             false,
-                            "Error: 本地页面 $localTarget 打开后仍有脚本错误，本次打开不算验证通过，禁止对用户/文档说已修好、渲染正常或无黑屏：\n" +
-                                errs.joinToString("\n") + "\n" + BrowserText.render(opened, page, env.outputTokens) + hint,
-                            "页面脚本错误：验证未通过",
+                            "Error: 本地页面 $localTarget 未通过验证，本次打开不算验证通过，禁止对用户/文档说已修好、渲染正常或无黑屏：\n" +
+                                (if (errs.isNotEmpty()) errs.joinToString("\n") + "\n" else "[结构检查] 页面脚本尚未通过结构检查\n") +
+                                structPart + BrowserText.render(opened, page, env.outputTokens) + hint,
+                            if (errs.isNotEmpty()) "页面脚本错误：验证未通过" else "结构检查未通过",
                             visionImages = listOfNotNull(shotErr),
                         )
                     }
@@ -311,6 +327,19 @@ private const val PREVIEW_MIRROR_MAX_FILES = 16
 private val PREVIEW_MIRROR_ASSETS = setOf(
     "html", "htm", "xhtml", "css", "js", "mjs", "json", "svg", "png", "jpg", "jpeg", "webp", "gif", "wasm", "glb", "gltf", "txt",
 )
+
+/** 3.7.210：读取本地 HTML 源码做结构诊断；SAF 外部文件经 external 读。 */
+private fun readLocalHtmlForCheck(localTarget: String, env: ToolEnv): String? {
+    val name = localTarget.substringBefore('?').substringBefore('#')
+    if (!name.endsWith(".html", true) && !name.endsWith(".htm", true) && !name.endsWith(".xhtml", true)) return null
+    val file = BrowserText.localFile(localTarget) ?: return null
+    if (file.isFile && file.canRead()) return runCatching { file.readText() }.getOrNull()
+    val rel = runCatching { env.sandbox.relative(file) }.getOrNull() ?: return null
+    if (rel == "." || rel.startsWith("/") || rel.split('/').any { it == ".." }) return null
+    return env.external?.let { ext ->
+        runCatching { ext.read(rel, PREVIEW_MIRROR_MAX_FILE)?.toString(Charsets.UTF_8) }.getOrNull()
+    }
+}
 
 private fun mirrorExternalPreview(localTarget: String, env: ToolEnv): String? {
     val external = env.external ?: return null

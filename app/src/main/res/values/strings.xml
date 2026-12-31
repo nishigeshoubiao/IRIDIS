@@ -3078,4 +3078,9 @@
     <string name="v37207_logdiag_note">导出日志已内置资源诊断</string>
     <string name="v37205_uncensored_title">MobiInfer 无限制模式</string>
     <string name="v37205_uncensored_sub">仅 Hexagon NPU 的 Qwen4 / Qwen3.5 / MiniCPM5 / MiniCPM-V 4.7 生效；首次加载时自动下载约 0.45–1.3 MB 适配器并校验 SHA-256，默认关闭</string>
+    <string name="v37210_mobi_temp_sub">和官方 MobiInfer 一致：只开放温度这一项采样参数（0.0–1.5，步长 0.1，默认 0.6）。0.0 为贪心；Top-K / Top-P / 重复惩罚 / 种子由官方 NPU 运行时按温度档位固定。</string>
+    <string name="v37210_mobi_tier_greedy">贪心</string>
+    <string name="v37210_mobi_tier_focused">稳健</string>
+    <string name="v37210_mobi_tier_balanced">均衡</string>
+    <string name="v37210_mobi_tier_creative">创意</string>
 </resources>
