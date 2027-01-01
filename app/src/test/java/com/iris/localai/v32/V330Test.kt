@@ -18,6 +18,9 @@ class V330Test {
         assertEquals("3.2.3", UpdateCheck.normalize("3.2.3-full"))
         assertEquals("3.2.3", UpdateCheck.normalize("3.2.3-compat"))
         assertEquals("3.2.3", UpdateCheck.normalize(" 3.2.3+5 "))
+        assertEquals("3.7.234", UpdateCheck.normalize("fork-3.7.234"))
+        assertEquals("3.7.234", UpdateCheck.normalize("FORK-v3.7.234"))
+        assertTrue(UpdateCheck.isVersion("fork-3.7.234"))
         assertTrue(UpdateCheck.isVersion("v3.3"))
         assertFalse(UpdateCheck.isVersion("latest"))
         assertFalse(UpdateCheck.isVersion(""))
@@ -47,6 +50,14 @@ class V330Test {
         assertNull(UpdateCheck.parse("""{"message":"Not Found"}"""))
         assertNull(UpdateCheck.parse("not json"))
         assertTrue(UpdateCheck.judge(null, "3.2.3") is UpdateCheck.Result.Failed)
+        // 二改版 fork Release：fork- 前缀标签与 full-slim 附件都要能识别
+        val forkBody = """{"tag_name":"fork-3.7.236","html_url":"https://github.com/nishigeshoubiao/IRIDIS/releases/tag/fork-3.7.236","draft":false,"prerelease":false,"assets":[{"name":"IRIDIS-3.7.236-full-slim.apk","size":139078441,"browser_download_url":"https://github.com/nishigeshoubiao/IRIDIS/releases/download/fork-3.7.236/IRIDIS-3.7.236-full-slim.apk"}]}"""
+        val f = UpdateCheck.parse(forkBody)!!
+        assertEquals("fork-3.7.236", f.tag); assertEquals("3.7.236", f.version)
+        assertEquals("IRIDIS-3.7.236-full-slim.apk", UpdateCheck.pickAsset(f.assets, false)!!.name)
+        assertTrue(UpdateCheck.judge(f, "3.7.235-full-debug") is UpdateCheck.Result.Newer)
+        assertTrue(UpdateCheck.API.contains("nishigeshoubiao/IRIDIS"))
+        assertTrue(UpdateCheck.RELEASES.contains("nishigeshoubiao/IRIDIS"))
     }
 
     @Test fun autoOncePerDayAndSkip() {

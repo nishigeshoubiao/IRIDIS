@@ -1,3 +1,13 @@
+## 3.7.236
+- 软件更新检查从原版 `WWRJ3321/IRIDIS` 改为二改版 fork `nishigeshoubiao/IRIDIS`，不再弹出原版更新提示：
+  - 更新 API 与发布页统一指向二改版 fork 仓库，支持 `fork-3.7.x` 形式的 Release 标签与 `IRIDIS-x.y.z-full-slim.apk` 附件。
+  - App 内下载安装校验改用二改版 full-slim APK 的签名证书（Android Debug 指纹），即可正常校验并安装后续二改版更新。
+
+## 3.7.235
+- 修复 MobiInfer 出现 `Decode preparation failed / llama_decode=-2`、`DSP session is already fatal (fail closed)` 时直接把原始 JSON 红字抛给用户、且后续请求继续失败的问题：
+  - 识别 Hexagon DSP 会话 fatal 错误后，自动回收并重启 `:mobiinfer` 推理进程、重新加载模型，不再在同一进程里尝试 legacy JNI 或继续使用已失效的 HTP 后端。
+  - 界面改为显示中文提示「NPU 推理后端异常（DSP 会话已失效），正在自动重新加载模型，请稍后重试本轮」，不再显示大段英文错误 JSON。
+
 ## 3.7.234
 - 修复只读审计模式与持续模式冲突，导致智能体反复纠结「没有编辑工具、怎么改文件」并长时间思考的问题：
   - 只读审计轮强制关闭持续模式的 `goalMode` 自动续轮逻辑，不再向模型追加「继续执行直到完成目标」的要求。

@@ -89,9 +89,9 @@ class V3070001Test {
         assertEquals("a".repeat(64), UpdateCheck.expectedSha(full, emptyMap()))
         assertNull(UpdateCheck.expectedSha(UpdateCheck.pickAsset(r.assets, true)!!, emptyMap()))
         assertNull(UpdateCheck.digestSha("md5:abc"))
-        // 证书：完整指纹 54219777…3ea4（keystore 取的值），带冒号 / 大写也认；别的证书、空、混了别的证书都不认
-        assertTrue(UpdateCheck.CERT_SHA256.startsWith("54219777") && UpdateCheck.CERT_SHA256.endsWith("3ea4") && UpdateCheck.CERT_SHA256.length == 64)
-        assertTrue(UpdateCheck.certOk(listOf("54:21:97:77:AC:78:83:FE:A4:EC:70:F2:B9:E3:8A:FD:70:F0:7C:71:B8:68:EB:90:CF:8A:CC:87:3E:8A:3E:A4")))
+        // 证书：二改版 full-slim 的 Android Debug 完整指纹 9eda3c96…7b61，带冒号 / 大写也认；别的证书、空、混了别的证书都不认
+        assertTrue(UpdateCheck.CERT_SHA256 == "9eda3c968dd491ce3867e52261dd3c8eb660f0dfca804fc4bcccf23969db7b61")
+        assertTrue(UpdateCheck.certOk(listOf("9E:DA:3C:96:8D:D4:91:CE:38:67:E5:22:61:DD:3C:8E:B6:60:F0:DF:CA:80:4F:C4:BC:CC:F2:39:69:DB:7B:61")))
         assertFalse(UpdateCheck.certOk(emptyList()))
         assertFalse(UpdateCheck.certOk(listOf("0".repeat(64))))
         assertFalse(UpdateCheck.certOk(listOf(UpdateCheck.CERT_SHA256, "1".repeat(64))))

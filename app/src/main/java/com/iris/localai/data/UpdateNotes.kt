@@ -21,6 +21,14 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.236：更新检查改为二改版 fork 仓库，避免原版更新提示。
+        Release("3.7.236", listOf(
+            b("修复软件更新提示仍检查原版 WWRJ3321/IRIDIS、弹出原版更新提示的问题：现在只检查二改版 fork（nishigeshoubiao/IRIDIS）的 Release，支持 fork-<版本> 标签和 full-slim 安装包，并使用二改版签名证书校验 App 内下载的更新。"),
+        )),
+        // 3.7.235：DSP 会话 fatal 后自动重启推理进程并恢复，不再把原始 500 JSON 抛给用户。
+        Release("3.7.235", listOf(
+            b("修复 MobiInfer 遇到 Hexagon DSP 会话失效（Decode preparation failed / llama_decode=-2 / DSP session is already fatal）时弹出大段英文 JSON 且后续一直失败的问题：现在会自动重启推理进程并重新加载模型，界面只提示 NPU 推理后端异常、正在自动恢复，稍后重试即可。"),
+        )),
         // 3.7.234：只读审计轮不再被持续模式的 goalMode 接管。
         Release("3.7.234", listOf(
             b("修复只读审计模式与持续模式冲突：说「检查一下」进入只读检查时，智能体不会再因为没有 edit/write 工具而反复纠结「怎么改文件」或空转，读到内容后直接汇报检查结果。"),

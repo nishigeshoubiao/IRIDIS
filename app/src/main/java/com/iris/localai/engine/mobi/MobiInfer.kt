@@ -528,6 +528,25 @@ internal object MobiVisionRecovery {
 }
 
 /**
+ * 3.7.235：Hexagon DSP 会话进入 fatal/fail-closed 后，同一个 :mobiinfer 进程里的 HTP 后端无法再恢复，
+ * 后续请求只会继续报同样的 500 / llama_decode=-2；必须杀进程重启并重新加载模型。
+ * 典型错误：`Decode preparation failed ... llama_decode=-2` +
+ * `ggml-hex: extended_unmap refused ... DSP session is already fatal (fail closed)`。
+ */
+internal object MobiBackendFatal {
+    fun isFatal(error: String?): Boolean {
+        val e = error?.lowercase().orEmpty()
+        if (e.isEmpty()) return false
+        if (e.contains("dsp session is already fatal")) return true
+        if (e.contains("ggml-hex") && (e.contains("fail closed") || e.contains("extended_unmap refused"))) return true
+        return e.contains("decode preparation failed") && e.contains("llama_decode=-2")
+    }
+
+    /** 复用 MobiProcessExit 前缀，让 EngineManager 自动触发重新加载；不要把原始 JSON 抛给用户。 */
+    val userMessage: String = MobiProcessExit.PREFIX + "：NPU 推理后端异常（DSP 会话已失效），正在自动重新加载模型，请稍后重试本轮。"
+}
+
+/**
  * Native MobiInfer runtime wrapper. Runs only on the `:mobiinfer` service worker thread (except
  * [cancel], which just raises the native atomic cancel flag).
  */
@@ -831,6 +850,11 @@ internal class MobiCore(private val context: Context) {
                 if (sf.reason == StopReason.CANCELLED || cancelled) {
                     hasTrackedState = false
                     return MobiGenOutcome(StopReason.CANCELLED, null, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
+                }
+                if (MobiBackendFatal.isFatal(sf.error)) {
+                    hasTrackedState = false
+                    Log.w("IrisMobiInfer", "server-first fatal DSP backend error: ${sf.error}")
+                    return MobiGenOutcome(StopReason.ERROR, sf.error, sf.promptTokens, sf.generatedTokens, sf.promptMs, sf.decodeMs)
                 }
                 if (!sf.beforeFirstPiece) {
                     hasTrackedState = false
@@ -1673,6 +1697,12 @@ class MobiEngine(private val context: Context) : InferenceEngine {
                 if (finished.get()) return
                 endPause()
                 if (done.error != null) {
+                    if (MobiBackendFatal.isFatal(done.error)) {
+                        Log.w("IrisMobiInfer", "fatal DSP backend error; recycle :mobiinfer and auto-reload: ${done.error}")
+                        launch(Dispatchers.IO) { runCatching { recycleAfterStall() } }
+                        finalDone(GenEvent.Done(StopReason.ERROR, null, MobiBackendFatal.userMessage))
+                        return
+                    }
                     // 3.7.177/3.7.189：主进程入口兜底解析官方内存保护；能恢复时先真正释放 IRIDIS 自己的内存，
                     // 再静默重试当前这一轮，而不是在服务进程里空等两次后直接把红字抛给用户。
                     val prefill = done.prefillMemory ?: MobiServerFirst.parsePrefillMemoryError(done.error)

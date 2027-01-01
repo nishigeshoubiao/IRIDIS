@@ -189,7 +189,7 @@ object AppUpdater {
         } finally { c.disconnect() }
     }
 
-    /** 安装包能不能装：包名是本 App、版本更新、签名证书全是 IRIDIS 正式证书。能装返回 null，否则返回原因。 */
+    /** 安装包能不能装：包名是本 App、版本更新、签名证书全是二改版证书。能装返回 null，否则返回原因。 */
     @Suppress("DEPRECATION")
     private fun checkApk(ctx: Context, apk: File): Fail? {
         val pm = ctx.packageManager

@@ -15,8 +15,10 @@ import java.net.URL
  * 解析与比较是纯函数（V330Test）；[fetch] 只做一次短超时的 HTTPS 请求，不带任何用户数据。
  */
 object UpdateCheck {
-    const val API = "https://api.github.com/repos/WWRJ3321/IRIDIS/releases/latest"
-    const val RELEASES = "https://github.com/WWRJ3321/IRIDIS/releases"
+    // 二改版更新检查只认 fork 仓库的 Release（nishigeshoubiao/IRIDIS，标签形如 fork-3.7.234），
+    // 不再检查原版 WWRJ3321/IRIDIS，避免弹出原版更新提示。
+    const val API = "https://api.github.com/repos/nishigeshoubiao/IRIDIS/releases/latest"
+    const val RELEASES = "https://github.com/nishigeshoubiao/IRIDIS/releases"
     const val TIMEOUT_MS = 8_000
     /** 自动检查最多每 24 小时一次。 */
     const val AUTO_INTERVAL_MS = 24L * 60 * 60 * 1000
@@ -40,9 +42,14 @@ object UpdateCheck {
 
     private val VERSION = Regex("""^\d+(\.\d+)*$""")
 
-    /** "v3.1.6" → "3.1.6"；"3.2.3-full" / "3.2.3-compat" / "3.2.3+5" → "3.2.3"。 */
-    fun normalize(v: String): String =
-        v.trim().removePrefix("v").removePrefix("V").substringBefore('-').substringBefore('+').substringBefore(' ').trim()
+    /** "v3.1.6" → "3.1.6"；二改版标签 "fork-3.7.234" → "3.7.234"；"3.2.3-full" / "3.2.3-compat" / "3.2.3+5" → "3.2.3"。 */
+    fun normalize(v: String): String {
+        var s = v.trim().removePrefix("v").removePrefix("V")
+        if (s.startsWith("fork-", ignoreCase = true)) {
+            s = s.substring(5).trim().removePrefix("v").removePrefix("V")
+        }
+        return s.substringBefore('-').substringBefore('+').substringBefore(' ').trim()
+    }
 
     /** 看起来是数字版本号（normalize 之后）。 */
     fun isVersion(v: String): Boolean = VERSION.matches(normalize(v))
@@ -86,8 +93,8 @@ object UpdateCheck {
 
     // ---------------- 3.7.0 App 内更新：纯函数（V3070001Test） ----------------
 
-    /** IRIDIS 正式签名证书的 SHA-256（发版 keystore「iris」别名；公钥证书指纹，不是机密）。下载的安装包证书必须等于它。 */
-    const val CERT_SHA256 = "54219777ac7883fea4ec70f2b9e38afd70f07c71b868eb90cf8acc873e8a3ea4"
+    /** 二改版 full-slim APK 的签名证书 SHA-256（Android Debug 证书；公钥证书指纹，不是机密）。下载的安装包证书必须等于它。 */
+    const val CERT_SHA256 = "9eda3c968dd491ce3867e52261dd3c8eb660f0dfca804fc4bcccf23969db7b61"
 
     /** 兼容版（老芯片，带 libiris_llama_compat.so）安装包文件名里的标记。 */
     private val COMPAT_MARK = Regex("""(?i)[-_.](compat|legacy)([-_.]|$)""")
