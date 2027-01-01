@@ -72,6 +72,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     /** 3.7.48: 最近一次点击在画面里的相对位置（0..1）——截给视觉模型看时画红圈；只对紧跟的下一张截图有效。 */
     @Volatile private var lastTap: Pair<Float, Float>? = null
     @Volatile private var shotSeq = 0
+    /** 3.7.233：最近一次截图的像素尺寸（缩放后 JPEG），写进 shot 返回的文字画面信息里。 */
+    @Volatile private var lastShotDims = ""
     /** 3.7.54: 上一次 clickText 是否因为点到「发弹幕的发送按钮」而被拦下（给浏览器工具报准确的原因）。 */
     @Volatile private var clickBlocked: String? = null
     /** 3.7.57: 最近一次提交评论（type submit=true / press Enter）的真实结果说明，只对当次工具调用有效。 */
@@ -700,11 +702,37 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
             // 只留最近几张，别把缓存越攒越大
             runCatching { dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() } }
             val f = File(dir, "shot_${System.currentTimeMillis()}_${shotSeq++}.jpg")
+            lastShotDims = "${scaled.width}x${scaled.height}"
             f.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 88, it) }
             if (scaled !== raw) scaled.recycle()
             raw.recycle()
             f.absolutePath
         }.getOrNull()
+    }
+
+    /** 3.7.233：给本地预览截图返回文字画面信息，避免模型只凭截图目测误判「场景只占一小块/渲染区缩小」。 */
+    override fun shotInfo(): String? {
+        if (lastShotDims.isBlank()) return null
+        if (!LocalPreviewServer.isLocalPreviewUrl(_status.value.url)) return null
+        val raw = runCatching {
+            jsString(js("(function(){try{var vw=Math.round(window.innerWidth||0),vh=Math.round(window.innerHeight||0);var cs=document.querySelectorAll('canvas'),a=[];for(var i=0;i<cs.length&&a.length<4;i++){var c=cs[i];if(c.id==='__iris_mirror')continue;var r=c.getBoundingClientRect?c.getBoundingClientRect():null;if(!r||r.width<1||r.height<1)continue;a.push(Math.round(r.width)+'x'+Math.round(r.height));}var fr=(typeof window.__irisFrames==='number')?Math.round(window.__irisFrames):-1;return vw+'|'+vh+'|'+a.join(',')+'|'+fr;}catch(e){return '';}})()", 8_000))
+        }.getOrNull()?.trim().orEmpty()
+        val parts = raw.split('|')
+        if (parts.size < 4) return null
+        val vw = parts[0].toIntOrNull() ?: return null
+        val vh = parts[1].toIntOrNull() ?: return null
+        val canvases = parts[2].split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val frames = parts[3].toIntOrNull() ?: -1
+        val full = canvases.any { it == "${vw}x${vh}" }
+        val sb = StringBuilder("【画面信息】截图 ${lastShotDims} 像素；视口 ${vw}x${vh}")
+        if (canvases.isEmpty()) sb.append("；页面未检测到可见画布")
+        else {
+            sb.append("，真实画布显示 ${canvases.joinToString(", ")}")
+            if (full) sb.append("（画布铺满视口 100%，整张截图都是渲染区）")
+        }
+        if (frames >= 0) sb.append("，已渲染 $frames 帧")
+        sb.append("。坐标刻度 0–1000 是相对值，不是图片像素宽度。")
+        return sb.toString()
     }
 
     /** 3.7.49: 淡青网格（25%/50%/75%）+ 250/500/750 刻度标签，视觉模型可据此报出更准的 x,y。 */

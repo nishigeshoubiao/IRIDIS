@@ -838,8 +838,9 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             "\n\n<audit_mode>\n用户要求你实际检查整个项目目前做到哪了，不是只复述计划进度。严格按下面做：\n" +
             "1. 先 list 工作区全部文件，找出主要 HTML/JS/CSS；\n" +
             "2. 对每个主要文件完整读取：用 read(path=\"文件名\", offset=1, limit=200)，之后 offset 依次 +200 继续读，直到读到文件末尾（本轮用户明确要求完整检查，读取上限已放宽，不会拦截）；禁止只读 30 行就猜；\n" +
-            "3. 不要调用 edit / write / tidy 或任何修改工具，本轮只读检查；\n" +
-            "4. 对照原任务和批次计划，在最终回答里明确列出：「已完成哪些内容」「还没做哪些内容」「还差大约百分之几」「每个工作区文件当前行数/状态」「建议下一批接着做什么」。不要只输出「计划 0/4 批已完成」。\n</audit_mode>" else ""
+            "3. 不要调用 edit / write / tidy 或任何修改工具，本轮只读检查；工具列表里没有编辑工具是正常的，不要找编辑工具，也不要因此停下或反复纠结；\n" +
+            "4. 对照原任务和批次计划，在最终回答里明确列出：「已完成哪些内容」「还没做哪些内容」「还差大约百分之几」「每个工作区文件当前行数/状态」「建议下一批接着做什么」。不要只输出「计划 0/4 批已完成」；\n" +
+            "5. 本轮不受持续模式/长期任务约束：检查并汇报完就直接结束，不要输出 [GOAL_DONE]，不要继续执行或修改文件。\n</audit_mode>" else ""
         val thinkLangNote = if (I18n.uiLang().startsWith("zh")) "\n\n【思考语言】<think> 推理必须用简体中文，不要用英文整段思考；代码、路径、工具名和英文报错可保留原文。" else ""
         val attachBlock = com.iris.localai.util.io.Attachments.agentBlock(
             userAttachments, com.iris.localai.agent.mcp.McpAttachHints.build(tools),
@@ -894,7 +895,9 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             fixTask = fixTaskOn,
             readOnlyAudit = auditNow,
         )
-        val loop = buildLoop(continuousMode && webBuild == null && !useBatchRunner && !directMediaTask, fixBuild != null)
+        // 3.7.234：只读审计/进度提问轮不能被持续模式的 goalMode 接管；否则工具已裁剪成只读，
+        // 模型却仍被要求「继续执行直到完成目标」，会纠结没有 edit/write 并长时间空转。
+        val loop = buildLoop(continuousMode && !auditNow && !progressQuestion && webBuild == null && !useBatchRunner && !directMediaTask, fixBuild != null)
         // 新的这一轮开始后，上一轮 transcript 的锚点已经变成旧消息；内存和磁盘副本一起清掉。
         clearAgentTranscript(convId)
         val o: AgentOutcome
