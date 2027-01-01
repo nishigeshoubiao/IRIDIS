@@ -924,7 +924,7 @@ object GenerateVideoTool : SuspendTool {
     override val name = "generate_video"
     override val label = "生成视频"
     override val description = "用本机 MiniMax-H3 pi-H3 1.5 生成 512×288 带声音的视频（4.5 秒/107 帧或 6.6 秒/158 帧，约 8–10 分钟），保存到工作区 videos/"
-    override val promptLine = "generate_video(prompt, duration?, seed?): on-device MiniMax-H3 VIDEO with audio; call ONLY when the user explicitly asks to generate/make/shoot a video clip. NEVER refuse with \"我无法生成视频\" — call this tool instead. Write prompt as a rich, concrete video description (subject + action + scene + camera movement + lighting/style). Output is fixed 512x288 16:9 24fps; duration maps to the two official lengths: <=5s -> 4.5s/107 frames, >5s -> 6.6s/158 frames (about 8-10 minutes on NPU). Saved to workspace videos/."
+    override val promptLine = "generate_video(prompt, duration?, seed?): on-device MiniMax-H3 VIDEO with audio; call when the user explicitly asks to generate/make/shoot a video clip, OR when the user's short follow-up clearly asks to revise/re-render the video just generated (e.g. 画质高点 / 动漫风格 / 换成黑猫 / 再长一点 / 再出一版). NEVER refuse with \"我无法生成视频\" — call this tool instead. Write prompt as a rich, concrete video description (subject + action + scene + camera movement + lighting/style). Output is fixed 512x288 16:9 24fps; duration maps to the two official lengths: <=5s -> 4.5s/107 frames, >5s -> 6.6s/158 frames (about 8-10 minutes on NPU). Saved to workspace videos/."
     override val risk = ToolRisk.WRITE
     override val defaultPermission: Permission get() = Permission.ALLOW
 

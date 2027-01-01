@@ -195,13 +195,21 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     // r5：对话模式里的手机指令只带 [only] 里的工具（phone），其余工具说明不进提示。
     // 3.7.100：用户这轮明确要生图时强制重查一次生图模型，避免刚启动/刚更新时 60 秒缓存里还是 false，generate_image 漏给模型。
     val lastUserForImage = conversation.value.messages.lastOrNull { it.role == Role.USER }
-    val imgRequestNow = com.iris.localai.agent.core.PromptIntent.isImageRequest(
-        lastUserForImage?.content.orEmpty().trim(),
+    val lastUserTextForMedia = lastUserForImage?.content.orEmpty().trim()
+    val explicitImageNow = com.iris.localai.agent.core.PromptIntent.isImageRequest(
+        lastUserTextForMedia,
         hasImage = lastUserForImage?.attachments.orEmpty().any { it.kind == AttachmentKind.IMAGE })
+    val explicitVideoNow = com.iris.localai.agent.core.PromptIntent.isVideoRequest(lastUserTextForMedia)
+    // 3.7.237：3.7.218 只按当前一句裁剪工具，会把「画质高点，动漫风格的」这类上一轮生成结果的续改短句
+    // 当成普通聊天（只留 web，generate_video 被裁掉）。这里读取上一轮成功的媒体生成记录，保留对应工具。
+    val priorMedia = TurnAgent.previousMediaTools(conversation.value.messages, lastUserForImage?.id)
+    val refineMedia = if (!explicitImageNow && !explicitVideoNow) TurnAgent.followUpMediaTools(lastUserTextForMedia, priorMedia) else emptySet()
+    val refineImageNow = TurnAgent.IMAGE in refineMedia
+    val refineVideoNow = TurnAgent.VIDEO in refineMedia
+    val imgRequestNow = explicitImageNow || refineImageNow
     val imageGenReady = if (imgRequestNow) c.agent.imageGenOnCached(fresh = true) else c.agent.imageGenOnCached()
     // 3.7.123：和生图一样——用户这轮明确要生成视频时强制重查一次视频模型，generate_video 不漏给模型。
-    val videoRequestNow = com.iris.localai.agent.core.PromptIntent.isVideoRequest(
-        conversation.value.messages.lastOrNull { it.role == Role.USER }?.content.orEmpty().trim())
+    val videoRequestNow = explicitVideoNow || refineVideoNow
     val videoGenReady = if (videoRequestNow) c.agent.videoGenOnCached(fresh = true) else c.agent.videoGenOnCached()
     var tools = TurnAgent.tools(AgentTools.enabled(ag, history != null, memoryOn, c.agent.knowledge.nonEmptyCached(), imageGenReady, videoGenReady), { it.name }, ag.agentMode, only)
     val ctxTokens = details?.contextLength?.takeIf { it > 0 } ?: eff.contextLength
@@ -712,7 +720,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 3.7.48: 带视觉的模型 + 内置浏览器——告诉它截图怎么看、坐标怎么点、别编造成功。3.7.49: 评论区（Shadow DOM）会出现在 read 里，截图放大+坐标网格。
         val visionBrowserBlock = if (browserVision) "\n\n<vision_browser>\n当前模型能直接看见图片；内置浏览器（browser 工具）在 open/click/type/scroll/back 后自动附上最新页面截图；read 只返回文字快照（省图片预填充，更快），需要看画面时再调用 browser(action=\"shot\")；执行 read 后没有新截图时不要误以为操作失败（红圈 = 你上一次点击的位置；淡青网格线标了 250/500/750 坐标刻度）。\n- 先看截图再下结论：截图 + 页面标题/URL 才是真实状态。说「已打开视频页 / 已点赞 / 已评论」之前，截图里必须真的有对应变化；截图没变就是刚才没点中。禁止编造成功，禁止说「模拟的操作结果」。\n- 点图片、视频封面、图标、卡片、任意位置：browser(action=click, x=…, y=…)，x,y 是 0-1000 相对坐标（可借网格线估位置；左上 (0,0)，右下 (1000,1000)，正中间 (500,500)）。\n- 点按钮/文字/输入框前先 browser(action=read)：快照会列出当前可点的元素编号（包括动态加载的评论框 input:rich；评论区没出现就先 scroll down 再 read）。快照里带「←评论框」标记的是评论框（placeholder 常是「天青色等烟雨，评论区在等你」）；带「←弹幕框，不是评论」的是视频顶部的弹幕输入框；按钮后面标「（发弹幕，不是评论）」的是发弹幕的「发送」，绝对不要点。点击用 click(id=…)，快照里没看到目标再用 click(text=文字)。\n- B站页面顶部右上角的粉色「投稿」按钮是上传视频，绝对不要点（点了会进 member.bilibili.com 创作中心投稿页）；出现 member.bilibili.com 不是登录页，不要让用户扫码，误进就立刻 browser(action=back) 或 open https://www.bilibili.com/ 回首页。搜索 UP 主/视频用顶部搜索框 input:search；不要点会员购/下载客户端/游戏中心/直播/创作中心。\n- 评论内容绝不能擅自改写：用户说「评论三个狗头」= 发一条评论，内容为 [doge][doge][doge]（三个狗头表情 = 三个 [doge] 连写；不要改成「哈哈/笑哭」，也不要分三条评论）；用户让评论什么就原样输入什么（保留原文和数量），发布后核对评论列表里的内容一致才算完成。\n- 写评论的固定顺序（B站新版评论区回车不提交，一定要点「发布」；页面窄的时候「发布」按钮可能要先往下滑评论区才出现）：① read 找带「←评论框」标记的 input:rich / textarea，记下纯数字编号（id 写 44，不要写 [44]）→ ② 一步调用 browser(action=type, id=评论框编号, text=评论内容, submit=true)：工具会自动在评论区找「发布」按钮并点击，找不到会自动往下滚一屏再找、再按 Ctrl+Enter/回车，结果末尾的 [提交结果] 会写明是否点到、输入框是否已清空 → ③ 看返回的最新截图和 [提交结果]：如果输入框里文字还在、评论列表里没有你的评论，就是还没发出去——B站评论框回车不提交，不要只按回车；最稳是 browser(action=scroll, direction=down) 后 read，找标着「←发布按钮」的 button 用 click(id=编号) 点它（或 click(text=发布)，或按截图找蓝色「发布」按钮 click(x=…, y=…)）；再不行先 click 评论框再 type 一次（会自动聚焦并点发布）；多试几次直到输入框清空且评论出现在列表里 → ④ 只有截图/快照里真的看到你的评论才能说「已评论」；没看到就如实说卡在哪一步，绝不能编造成功。严禁点击页面顶部弹幕栏的「发送」按钮——那是发弹幕，不是评论。" else ""
         // 3.7.100：明确要生图且本轮有 generate_image 工具时，再给模型一条强提示，避免只把英文提示词当正文输出。
-        val imageDirectNote = if (imgRequestNow && tools.any { it.name == GenerateImageTool.name })
+        val imageDirectNote = if (refineImageNow && tools.any { it.name == GenerateImageTool.name })
+            "\n\n<must_generate_image>\n用户这句话是在接着上一轮生成的图片提修改/重做要求（例如换风格、改细节、重新生成）。第一步必须调用 generate_image 重新出图，结合上一轮的图片内容和这次改动写完整 prompt；如果上一轮结果里有 images/… 路径且这次是改图/重绘，把它作为 image 传入；不要只给提示词，也不要说工具不可用。\n</must_generate_image>" else if (imgRequestNow && tools.any { it.name == GenerateImageTool.name })
             "\n\n<must_generate_image>\n用户这条消息明确要求直接生成图片，不是让你写提示词。第一步必须调用 generate_image(prompt=\"...\"" +
                 (if (userAttachments.any { it.kind == com.iris.localai.data.AttachmentKind.IMAGE }) ", image=\"@attachment_path:1\"" else "") +
                 ") 生图，不要只输出英文提示词或 JSON 数组。" +
@@ -720,7 +729,8 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 "\n如果本轮带参考图/附件图（image=\"@attachment_path:1\"），提示词里必须明确保持参考图原有画风：参考图是二次元动漫/插画就写「严格保持二次元动漫画风、2D平涂赛璐璐、线条清楚，不要真人化、不要写实、不要3D渲染」，绝不能让本地生图模型把二次元洗成真人/3D。" +
                 "\n更重要的是必须保持参考图里同一个角色的身份与造型：发色、发型、瞳色、发饰、服装、配饰（眼罩/耳机/吉他/领结等）全部照参考图写，绝不能换成另一个角色，也不要自己改成泛化的黑长直校服少女；只按用户要求改构图、背景、光线和文字。不要调用 image_search/识图出处。\n</must_generate_image>" else ""
         // 3.7.123：用户明确要生成视频时，强提示模型直接调用 generate_video，而不是回答「我无法生成视频」或只给提示词。
-        val videoDirectNote = if (videoRequestNow && tools.any { it.name == com.iris.localai.agent.tools.GenerateVideoTool.name })
+        val videoDirectNote = if (refineVideoNow && tools.any { it.name == com.iris.localai.agent.tools.GenerateVideoTool.name })
+            "\n\n<must_generate_video>\n用户这句话是在接着上一轮生成的视频提修改/重做要求（例如「画质高点，动漫风格的」「换成黑猫」「再长一点」）。第一步必须调用 generate_video 重新生成修改后的 MP4：以上一轮视频的主体、场景和提示词为基础，完整落实用户这次说的风格/画质/主体/时长等改动，写成新的完整视频描述 prompt；用户明确说了秒数就填对应 duration（两档：≤5 秒约 4.5 秒、>5 秒约 6.6 秒），没说明就沿用上一轮时长。绝不能说工具不可用、不能只给提示词或建议用户重新挂工具。\n</must_generate_video>" else if (videoRequestNow && tools.any { it.name == com.iris.localai.agent.tools.GenerateVideoTool.name })
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频（例如「生成一段 3 秒的…视频」），不是让你写提示词/关键词，也绝不能回答「我无法生成视频」。第一步必须直接调用 generate_video(prompt=\"完整的视频画面描述（主体+动作+场景+镜头+光线风格）\", duration=3) 真正生成 MP4；用户说几秒就填 duration=几秒（默认 3）。App 会自动短暂卸载聊天模型、用本机 AI 视频模型生成并保存到工作区 videos/，完成后切回聊天模型。\n</must_generate_video>" else if (videoRequestNow)
             "\n\n<must_generate_video>\n用户这条消息明确要求直接生成视频，但当前没有可用的本机视频模型（或未启用 generate_video 工具）。请如实告诉用户：请先到侧栏「AI 视频」下载 MiniMax-H3 pi-H3 1.5 Q4（带声音，MobiInfer 官方视频管线），下载完成后在聊天里直接说「生成…视频」即可生成；不要回答「我无法生成视频」，也不要只给关键词。\n</must_generate_video>" else ""
         // 3.7.184：彻底移除默认自动分批/自动阶段计划。未选择「分批次开发」技能时，网页/3D 制作和修复都按普通智能体任务直接执行；

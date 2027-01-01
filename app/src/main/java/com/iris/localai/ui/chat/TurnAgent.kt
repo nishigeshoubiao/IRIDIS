@@ -1,5 +1,10 @@
 package com.iris.localai.ui.chat
 
+import com.iris.localai.agent.core.AgentStep
+import com.iris.localai.data.ChatMessage
+import com.iris.localai.data.Role
+import com.iris.localai.agent.core.StepStatus
+
 /**
  * 3.0.0 Beta3 r5：手机指令（手电筒 / 亮度 / 音量 / 静音）只在这一轮带 phone 工具走智能体，
  * 不再像 r4 那样把智能体模式永久打开（之后每句普通对话都带上全部工具说明，预填充变长）。纯逻辑，单测 V300B3R5Test。
@@ -34,6 +39,71 @@ object TurnAgent {
     /** 这一轮交给模型的工具：智能体模式 = 全部已启用的；临时 = 只有那几个。 */
     fun <T> tools(all: List<T>, name: (T) -> String, agentOn: Boolean, oneShot: Set<String>?): List<T> =
         if (agentOn || oneShot.isNullOrEmpty()) all else all.filter { name(it) in oneShot }
+
+    // ------------------------------------------------------------------ 3.7.237：接着上一轮媒体结果续改
+    // 3.7.218 的工具精简只看当前这一句：上一轮刚生成视频，用户接着说「画质高点，动漫风格的」
+    // 不含「视频/生成/拍/动画」，会被当成普通聊天只留 web，generate_video 被裁掉，模型只能回答
+    // 「工具不可用」。这里根据紧邻的上一轮成功生成记录，把短句续改/重做意图保留对应的媒体工具。
+
+    private val VIDEO_PATH_RE = Regex("""(?i)\bvideos/VID_[^\s`）)]+\.mp4\b""")
+    private val IMAGE_PATH_RE = Regex("""(?i)\bimages/IMG_[^\s`）)]+\.(png|jpe?g|webp)\b""")
+
+    /** 本轮用户明确要求、带风格/画质/主体等修改或重出含义的短句（动漫风格、换黑猫、再长一点…）。 */
+    private val MEDIA_REFINE_CUE = Regex(
+        """(?i)(画质|质量|清晰|高清|超清|画风|风格|动漫|二次元|写实|卡通|赛博|治愈|精细|细节|质感|光影|色调|颜色|配色|氛围|构图|分辨率|帧率|时长|更长|更短|长一点|短一点|慢一点|快一点|\d+(?:\.\d+)?\s*秒|声音|配音|音效|配乐|字幕|比例|横版|竖版|横屏|竖屏|镜头|运镜|动作|表情|姿势|背景|前景|主体|换成|改成|改为|换个|换一|变成|不要|去掉|加上|加个|加点|再来|再生成|再出|重新|重做|重画|重绘|再跑|再拍|出一版|再来一张|继续改|继续优化|优化|调整|改一下|改下|修一下|微调|稍微|一点|高点|大点|小点|多点|少点|亮一点|暗一点|更亮|更暗|更可爱|更帅|好看点|更好看)"""
+    )
+
+    private val MEDIA_REFINE_EXCLUDE = Regex(
+        """(?i)(https?://|www\.|\.html?\b|<!doctype|\bhtml\b|\bcss\b|javascript|\bpython\b|代码|脚本|网页|网站|文件|文件夹|工作区|目录|apk|安装包|重命名|整理文件|搜索文件|读取文件|写入文件)"""
+    )
+
+    private fun isMediaStep(st: AgentStep): Boolean =
+        st.status == StepStatus.OK && (st.tool == VIDEO || st.tool == IMAGE || st.videos.isNotEmpty() || st.images.isNotEmpty())
+
+    /** 一条助手回复里成功生成的媒体工具集合（generate_video / generate_image）。 */
+    fun generatedMediaTools(msg: ChatMessage): Set<String> {
+        val out = LinkedHashSet<String>()
+        for (st in msg.agentSteps) {
+            if (!isMediaStep(st)) continue
+            if (st.tool == VIDEO || st.videos.isNotEmpty()) out += VIDEO
+            if (st.tool == IMAGE || st.images.isNotEmpty()) out += IMAGE
+        }
+        if (out.isEmpty()) {
+            // 老对话/被压缩后的回复可能没有 step，只保留路径/成品文案兜底。
+            if (VIDEO_PATH_RE.containsMatchIn(msg.content)) out += VIDEO
+            if (IMAGE_PATH_RE.containsMatchIn(msg.content)) out += IMAGE
+        }
+        return out
+    }
+
+    /**
+     * 当前用户消息之前紧邻的那条助手回复里生成的媒体工具。
+     * 只看紧邻上一轮：如果中间已经聊过其它内容（那条助手回复没有生成媒体），就不再把更早的媒体当成“刚生成”。
+     * [currentUserId] 为当前用户消息 id（消息列表已包含它）；null 表示列表末尾还没有当前消息。
+     */
+    fun previousMediaTools(messages: List<ChatMessage>, currentUserId: String? = null): Set<String> {
+        if (messages.isEmpty()) return emptySet()
+        val end = if (currentUserId != null) {
+            val idx = messages.indexOfLast { it.id == currentUserId }
+            if (idx > 0) idx else messages.size
+        } else messages.size
+        val prior = messages.subList(0, end)
+        val lastReply = prior.lastOrNull { it.role == Role.ASSISTANT } ?: return emptySet()
+        return generatedMediaTools(lastReply)
+    }
+
+    /**
+     * 这句话是否在接着上一轮生成的图片/视频提修改或重出要求；是则返回应保留的媒体工具集合。
+     * 明确的新任务（网页/代码/文件/网址）不保留；空话或过长内容不保留。
+     */
+    fun followUpMediaTools(text: String, previous: Set<String>): Set<String> {
+        if (previous.isEmpty()) return emptySet()
+        val t = text.trim()
+        if (t.isEmpty() || t.length > 300) return emptySet()
+        if (MEDIA_REFINE_EXCLUDE.containsMatchIn(t)) return emptySet()
+        if (!MEDIA_REFINE_CUE.containsMatchIn(t)) return emptySet()
+        return previous
+    }
 
     /** 升级到 r5 时一次性关掉 r4 自动打开的智能体模式（返回要写入的新值；null = 不动）。 */
     fun migrateAgentMode(agentOn: Boolean, migrated: Boolean): Boolean? = if (!migrated && agentOn) false else null

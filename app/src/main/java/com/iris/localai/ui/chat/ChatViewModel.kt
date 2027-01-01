@@ -901,12 +901,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         run {
             val ag = c.agent.settings.current
             val phoneCmd = com.iris.localai.agent.tools.PhoneQuick.parse(trimmed) != null
-            val imageCmd = com.iris.localai.agent.core.PromptIntent.isImageRequest(
+            val explicitImage = com.iris.localai.agent.core.PromptIntent.isImageRequest(
                 trimmed, hasImage = attachments.any { it.kind == AttachmentKind.IMAGE })
+            val explicitVideo = com.iris.localai.agent.core.PromptIntent.isVideoRequest(trimmed)
+            // 3.7.237：上一轮刚生成图片/视频，这一句是「画质高点，动漫风格的」这类续改短句时，
+            // 同样临时带上对应媒体工具，避免被 TurnAgent 的意图精简裁成只剩 web。
+            val priorMedia = TurnAgent.previousMediaTools(conversation.value.messages)
+            val refineMedia = if (!explicitImage && !explicitVideo) TurnAgent.followUpMediaTools(trimmed, priorMedia) else emptySet()
+            val imageCmd = explicitImage || TurnAgent.IMAGE in refineMedia
+            val videoCmd = explicitVideo || TurnAgent.VIDEO in refineMedia
             val imageOn = imageCmd && ag.isEnabled(com.iris.localai.agent.tools.GenerateImageTool) && c.agent.imageGenOnCached(fresh = imageCmd)
             if (imageCmd && !imageOn && notice.value == null) notice.value = com.iris.localai.agent.tools.GenerateImageTool.NO_MODEL
             // 3.7.123：和生图一样——对话模式里直接说「生成一段 3 秒的…视频」时，这一轮临时带上 generate_video。
-            val videoCmd = com.iris.localai.agent.core.PromptIntent.isVideoRequest(trimmed)
             val videoOn = videoCmd && ag.isEnabled(com.iris.localai.agent.tools.GenerateVideoTool) && c.agent.videoGenOnCached(fresh = videoCmd)
             if (videoCmd && !videoOn && notice.value == null) notice.value = com.iris.localai.agent.tools.GenerateVideoTool.NO_MODEL
             turnTools = TurnAgent.oneShotTools(ag.agentMode, phoneCmd,

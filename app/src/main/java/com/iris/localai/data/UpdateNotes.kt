@@ -21,6 +21,10 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.237：生成视频/图片后的短句续改保留对应媒体工具。
+        Release("3.7.237", listOf(
+            b("修复生成视频或图片后接着说「画质高点，动漫风格的」「换成黑猫」「再长一点」等修改要求时，工具列表被裁成只剩 web、模型误报 generate_video / generate_image 不可用的问题：现在会结合上一轮成功的媒体生成记录识别续改意图，保留对应生视频/生图工具并继续重新生成。"),
+        )),
         // 3.7.236：更新检查改为二改版 fork 仓库，避免原版更新提示。
         Release("3.7.236", listOf(
             b("修复软件更新提示仍检查原版 WWRJ3321/IRIDIS、弹出原版更新提示的问题：现在只检查二改版 fork（nishigeshoubiao/IRIDIS）的 Release，支持 fork-<版本> 标签和 full-slim 安装包，并使用二改版签名证书校验 App 内下载的更新。"),
