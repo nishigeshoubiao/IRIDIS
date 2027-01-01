@@ -901,7 +901,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         run {
             val ag = c.agent.settings.current
             val phoneCmd = com.iris.localai.agent.tools.PhoneQuick.parse(trimmed) != null
-            val imageCmd = com.iris.localai.agent.core.PromptIntent.isImageRequest(trimmed)
+            val imageCmd = com.iris.localai.agent.core.PromptIntent.isImageRequest(
+                trimmed, hasImage = attachments.any { it.kind == AttachmentKind.IMAGE })
             val imageOn = imageCmd && ag.isEnabled(com.iris.localai.agent.tools.GenerateImageTool) && c.agent.imageGenOnCached(fresh = imageCmd)
             if (imageCmd && !imageOn && notice.value == null) notice.value = com.iris.localai.agent.tools.GenerateImageTool.NO_MODEL
             // 3.7.123：和生图一样——对话模式里直接说「生成一段 3 秒的…视频」时，这一轮临时带上 generate_video。

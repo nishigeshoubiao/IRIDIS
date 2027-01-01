@@ -194,8 +194,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
     val memoryOn = c.agent.memorySettings.current.enabled
     // r5：对话模式里的手机指令只带 [only] 里的工具（phone），其余工具说明不进提示。
     // 3.7.100：用户这轮明确要生图时强制重查一次生图模型，避免刚启动/刚更新时 60 秒缓存里还是 false，generate_image 漏给模型。
+    val lastUserForImage = conversation.value.messages.lastOrNull { it.role == Role.USER }
     val imgRequestNow = com.iris.localai.agent.core.PromptIntent.isImageRequest(
-        conversation.value.messages.lastOrNull { it.role == Role.USER }?.content.orEmpty().trim())
+        lastUserForImage?.content.orEmpty().trim(),
+        hasImage = lastUserForImage?.attachments.orEmpty().any { it.kind == AttachmentKind.IMAGE })
     val imageGenReady = if (imgRequestNow) c.agent.imageGenOnCached(fresh = true) else c.agent.imageGenOnCached()
     // 3.7.123：和生图一样——用户这轮明确要生成视频时强制重查一次视频模型，generate_video 不漏给模型。
     val videoRequestNow = com.iris.localai.agent.core.PromptIntent.isVideoRequest(
