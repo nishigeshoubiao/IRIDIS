@@ -3,6 +3,7 @@ package com.iris.localai.util.diagnostics
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Process
+import android.os.SystemClock
 import java.io.File
 import java.util.Locale
 
@@ -21,6 +22,48 @@ object PerfProcessProbe {
     @Volatile
     var lastProbe: String = "(尚未探测)"
         private set
+
+    // 3.7.216：MobiInfer 的模型权重/NPU 共享缓冲不记在 :mobiinfer 进程 PSS 里（实测加载后系统可用内存
+    // 掉约 6 GB，而进程 PSS 只有 ~200 MB）。这里在加载前记下系统可用内存，加载结束时用最大降幅作为
+    // 「模型占用（估算）」显示在性能浮窗里；卸载时清空。只在加载窗口内采样，平时零开销。
+    private var modelBaselineAvail: Long? = null
+    private var modelOccupiedBytes: Long? = null
+    private var lastModelSampleAt: Long = 0L
+
+    @Synchronized
+    fun beginModelLoad(ctx: Context) {
+        modelBaselineAvail = availableMemBytes(ctx)
+        modelOccupiedBytes = null
+        lastModelSampleAt = 0L
+    }
+
+    @Synchronized
+    fun sampleModelLoad(ctx: Context, force: Boolean = false) {
+        val base = modelBaselineAvail ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastModelSampleAt < 400L) return
+        lastModelSampleAt = now
+        val avail = availableMemBytes(ctx) ?: return
+        if (avail > base) { modelBaselineAvail = avail; return }
+        val drop = base - avail
+        if (drop > (modelOccupiedBytes ?: 0L)) modelOccupiedBytes = drop
+    }
+
+    @Synchronized
+    fun finishModelLoad(ctx: Context) {
+        sampleModelLoad(ctx, force = true)
+        modelBaselineAvail = null
+    }
+
+    @Synchronized
+    fun clearModelFootprint() {
+        modelBaselineAvail = null
+        modelOccupiedBytes = null
+        lastModelSampleAt = 0L
+    }
+
+    @Synchronized
+    fun modelOccupiedBytes(): Long? = modelOccupiedBytes
 
     fun availableMemBytes(ctx: Context): Long? = runCatching {
         val am = ctx.getSystemService(ActivityManager::class.java) ?: return@runCatching null

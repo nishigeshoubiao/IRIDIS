@@ -44,6 +44,8 @@ object StorageUsage {
         const val MODEL_LEFTOVER_SHARED = "model:leftover-shared"
         /** downloaded image-generation models (models/imagegen), never a leftover. */
         const val IMAGEGEN = "model:imagegen"
+        /** downloaded video-generation models (models/videogen), never a leftover. */
+        const val VIDEOGEN = "model:videogen"
         /** 已隐藏的生图模型（sd15-mnn，MNN CPU）残留，仅可删除。 */
         const val IMAGEGEN_HIDDEN = "model:imagegen-hidden"
         const val CACHE_PREFIX = "cache:"
@@ -116,6 +118,8 @@ object StorageUsage {
 
     /** image-generation models folder inside the models dirs (= last part of ImageGenFiles.MODELS_SUB). */
     const val IMAGEGEN_DIR = "imagegen"
+    /** video-generation models folder inside the models dirs (= last part of VideoStorage.MODELS_SUB). */
+    const val VIDEOGEN_DIR = "videogen"
     /** 已下架的生图模型目录（SD15_MNN_ID；2.6.10 加 ANIMA_OLD_ID；3.4.6 加 ANYTHING_V5_ID）。 */
     val HIDDEN_IMAGE_DIRS = setOf(ImageCatalog.SD15_MNN_ID, ImageCatalog.ANIMA_OLD_ID, ImageCatalog.ANYTHING_V5_ID)
 
@@ -162,7 +166,7 @@ object StorageUsage {
         val owned = pairedIn(dir, models).values.flatten().map { canon(it) }.toSet()
         return dir.listFiles().orEmpty()
             .filter { f -> canon(f) !in owned && models.none { isUnder(it.path, f) || isUnder(f, it.path) } && f.name != ".nomedia" &&
-                !(f.name == IMAGEGEN_DIR && f.isDirectory) }  // 生图模型 have their own entry
+                !((f.name == IMAGEGEN_DIR || f.name == VIDEOGEN_DIR) && f.isDirectory) }  // 生图/视频模型 have their own entries
             .map { f ->
                 val kind = when {
                     isPartialName(f.name) -> LeftoverKind.PARTIAL
@@ -327,10 +331,16 @@ object StorageUsage {
             val hidden = hiddenDirs.fold(Usage.ZERO) { a, f -> a + usage(f) }
             val img = imgDirs.fold(Usage.ZERO) { a, f -> a + usage(f) }.let { Usage(it.bytes - hidden.bytes, it.files - hidden.files) }
             val imgCount = imgDirs.sumOf { d -> d.listFiles().orEmpty().count { it.isDirectory && it.name !in HIDDEN_IMAGE_DIRS } }
+            // 3.7.217：视频生成模型（models/videogen）和生图模型一样是正式模型，不能算进「未完成的导入」。
+            val videoDirs = listOfNotNull(File(p.modelsDir, VIDEOGEN_DIR), sharedDir?.let { File(it, VIDEOGEN_DIR) }).filter { it.isDirectory }
+            val video = videoDirs.fold(Usage.ZERO) { a, f -> a + usage(f) }
+            val videoCount = videoDirs.sumOf { d -> d.listFiles().orEmpty().count { it.isDirectory } }
             val leftover = own.sumOf { it.bytes }
             val sharedLeftover = shr.sumOf { it.bytes }
             groups += Group(Category.MODELS, list.sortedByDescending { it.bytes } +
                 listOfNotNull(
+                    Entry(Ids.VIDEOGEN, I18n.s(R.string.v37217_videogen_models), video.bytes, video.files, count = videoCount,
+                        external = videoDirs.isNotEmpty() && videoDirs.all { outside(it) }).takeIf { video.files > 0 },
                     Entry(Ids.IMAGEGEN, I18n.s(R.string.v259_imagegen_models), img.bytes, img.files, count = imgCount,
                         external = imgDirs.isNotEmpty() && imgDirs.all { outside(it) }).takeIf { img.files > 0 },
                     Entry(Ids.IMAGEGEN_HIDDEN, I18n.s(R.string.b346_img_retired), hidden.bytes, hidden.files,

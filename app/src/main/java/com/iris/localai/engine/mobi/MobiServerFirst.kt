@@ -23,7 +23,8 @@ import java.util.Locale
 internal object MobiServerFirst {
     private const val PATH_CHAT = "/v1/chat/completions"
     private const val CONNECT_TIMEOUT_MS = 3_000
-    private const val READ_TIMEOUT_MS = 300_000
+    // 3.7.212：大上下文 prefill 可能超过 5 分钟，这里给到 30 分钟；真正的卡死由 EngineManager 的预填充看门狗负责。
+    private const val READ_TIMEOUT_MS = 1_800_000
 
     data class Msg(val role: String, val content: String, val imageDataUris: List<String> = emptyList())
 

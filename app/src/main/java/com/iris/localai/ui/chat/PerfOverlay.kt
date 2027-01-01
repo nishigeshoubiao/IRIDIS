@@ -47,6 +47,7 @@ fun PerfOverlay(vm: ChatViewModel, generating: Boolean, modifier: Modifier = Mod
         PerfSampler(
             mobiFootprint = { PerfProcessProbe.mobiProcessFootprintBytes(appCtx) },
             availableMem = { PerfProcessProbe.availableMemBytes(appCtx) },
+            modelMemory = { PerfProcessProbe.modelOccupiedBytes() },
         )
     }
     val rate = remember { RateWindow(windowMs = 3_000) }
@@ -69,7 +70,7 @@ fun PerfOverlay(vm: ChatViewModel, generating: Boolean, modifier: Modifier = Mod
                     val total = PerfSampler.combinedMemoryBytes(r.rssBytes, r.mobiRssBytes)
                     val line = "perf mem: total=${total?.let(Format::bytes)} main=${r.rssBytes?.let(Format::bytes)} " +
                         "anon=${r.anonBytes?.let(Format::bytes)} file=${r.fileBytes?.let(Format::bytes)} swap=${r.swapBytes?.let(Format::bytes)} " +
-                        "mobi=${r.mobiRssBytes?.let(Format::bytes)} avail=${r.availMemBytes?.let(Format::bytes)}"
+                        "mobi=${r.mobiRssBytes?.let(Format::bytes)} model=${r.modelBytes?.let(Format::bytes)} avail=${r.availMemBytes?.let(Format::bytes)}"
                     android.util.Log.i("IrisResource", line)
                     com.iris.localai.util.diagnostics.PerfDiag.record(line + " | " + PerfProcessProbe.lastProbe)
                 }
@@ -91,18 +92,26 @@ fun PerfOverlay(vm: ChatViewModel, generating: Boolean, modifier: Modifier = Mod
         Text("CPU " + (r?.cpuPercent?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—"), style = style, color = c.textSecondary)
         // 3.7.209：合计仍为主进程 + 所有次进程（含 swap）；模型放在 NPU/ION 共享缓冲里的部分
         // 不会出现在进程 PSS 里，所以同时显示「系统可用」，内存吃紧时直接标黄/红。
-        val totalMemBytes = PerfSampler.combinedMemoryBytes(r?.rssBytes, r?.mobiRssBytes)
+        // 3.7.217：模型占用（系统可用内存降幅估算）直接并入这一行，不再单独占一行；
+        // 主进程 RSS 与模型估算不重叠，次进程 PSS 不再重复相加（模型估算已覆盖 :mobiinfer/NPU 权重）。
+        val processBytes = PerfSampler.combinedMemoryBytes(r?.rssBytes, r?.mobiRssBytes)
+        val modelBytes = r?.modelBytes?.takeIf { it > 0 }
+        val totalMemBytes = when {
+            modelBytes != null && r?.rssBytes != null -> r.rssBytes + modelBytes
+            else -> processBytes
+        }
         val availBytes = r?.availMemBytes
-        val memText = buildString {
-            append(I18n.s(R.string.chat_bcf4c8)).append(totalMemBytes?.let { Format.bytes(it) } ?: "—")
-            if (availBytes != null) append(" · 可用 ").append(Format.bytes(availBytes))
+        // 3.7.211：可用内存不再和「内存」挤在同一行，单独放到「内存」下面一行。
+        val memLabel = if (modelBytes != null) "内存≈ " else I18n.s(R.string.chat_bcf4c8)
+        Text(memLabel + (totalMemBytes?.let { Format.bytes(it) } ?: "—"), style = style, color = c.textSecondary)
+        if (availBytes != null) {
+            val availColor = when {
+                availBytes < 1L shl 30 -> c.danger
+                availBytes < 2L shl 30 -> c.warning
+                else -> c.textSecondary
+            }
+            Text("可用内存 " + Format.bytes(availBytes), style = style, color = availColor)
         }
-        val memColor = when {
-            availBytes != null && availBytes < 1L shl 30 -> c.danger
-            availBytes != null && availBytes < 2L shl 30 -> c.warning
-            else -> c.textSecondary
-        }
-        Text(memText, style = style, color = memColor)
         // 电池温度（系统广播，约每次变化 0.1 °C 时更新）
         val temp = ThermalGovernor.tempC
         // 3.7.0：按「限速温度」标色（「过热暂停」已删）：差 2°C 内橙、到点红；没设限速时 42°C 起标红

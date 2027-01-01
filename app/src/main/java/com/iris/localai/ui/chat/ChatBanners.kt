@@ -108,6 +108,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -203,6 +204,8 @@ internal fun ActivityIndicator(
     engine: EngineState, activity: Activity?, backdrop: GlassBackdrop, onCancelLoad: () -> Unit, modifier: Modifier = Modifier,
     /** 3.5.4 第 2 包：放在输入框右上的小胶囊——加载时只写「加载中…」，不放闲言碎语。 */
     compact: Boolean = false,
+    /** 3.7.214：加载模型时把胶囊宽高强制与左侧上下文胶囊完全一致（实时测量传入）。 */
+    matchWidth: Dp? = null,
 ) {
     val c = Iris.colors
     val loading = engine as? EngineState.Loading
@@ -223,40 +226,61 @@ internal fun ActivityIndicator(
     var last by remember { mutableStateOf(shown) }
     if (shown != null) last = shown
     val tnum = IrisType.caption.copy(fontFeatureSettings = "tnum")
+    val loadingCompact = compact && loading != null
+    val fixedWidth = if (loadingCompact) matchWidth else null
+    // 3.7.215：MobiInfer 进入 prepare() 后阻塞且不再回调进度（卡在 0.55 -> 57%）。从该阶段开始按等待时间平滑估算到 99%，
+    // 真正加载完成时仍以引擎回调的 1f 为准，避免进度长时间停在同一数字。
+    val rawProgress = loading?.progress ?: 0f
+    var holdStartedAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(since, loading != null, rawProgress >= 0.54f) {
+        holdStartedAt = if (loading != null && rawProgress >= 0.54f && rawProgress < 1f) {
+            if (holdStartedAt == 0L) System.currentTimeMillis() else holdStartedAt
+        } else 0L
+    }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         AnimatedVisibility(visible = shown != null, enter = fadeIn(IrisMotion.enter()), exit = fadeOut(IrisMotion.standard())) {
             Row(
                 Modifier
-                    // 3.7.145：计划旁的状态胶囊占满剩余宽度，拉长后能显示当前正在使用的工具名/动作。
-                    .then(if (compact) Modifier.fillMaxWidth() else Modifier)
+                    // 3.7.212：加载模型时恢复原版 IRIDIS 的小胶囊（只包住「加载中… XX% 取消」，不再占满整行）；
+                    // 只有运行工具/思考时的状态胶囊才继续拉长显示工具名。
+                    .then(if (compact && loading == null) Modifier.fillMaxWidth() else Modifier)
+                    // 3.7.214：加载模型时宽高都与左侧上下文胶囊一致，不再比上下文胶囊宽出一截。
+                    .then(if (fixedWidth != null) Modifier.width(fixedWidth).height(TrayCapsule.HEIGHT_DP.dp) else Modifier)
                     // RJ 23:24：叠在输入框左上时用实底+细边（不透出后面的聊天文字），和上下文胶囊同高
                     .then(
                         if (compact) Modifier.clip(IrisRadius.pillShape).background(c.surface).border(IrisDimens.hairline + 0.1.dp, c.outline.copy(alpha = 0.55f), IrisRadius.pillShape)
                         else Modifier.glass(backdrop, IrisRadius.pillShape, GlassStyle(tint = Iris.colors.glassTintOpaque)),
                     )
-                    .padding(start = IrisSpace.S, end = if (loading != null && loading.applyingTier == null) IrisSpace.XS else IrisSpace.S)
-                    .heightIn(min = if (compact) TrayCapsule.HEIGHT_DP.dp else 22.dp),
+                    .padding(start = if (loadingCompact) IrisSpace.XS + 2.dp else IrisSpace.S, end = if (loadingCompact || (loading != null && loading.applyingTier == null)) IrisSpace.XS else IrisSpace.S)
+                    .then(if (fixedWidth == null) Modifier.heightIn(min = if (compact) TrayCapsule.HEIGHT_DP.dp else 22.dp) else Modifier),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(6.dp).pulse(true, min = 0.35f, periodMs = 1200).clip(CircleShape).background(c.accent))
-                Spacer(Modifier.size(8.dp))
+                Spacer(Modifier.size(if (loadingCompact) 5.dp else 8.dp))
                 androidx.compose.animation.AnimatedContent(
                     targetState = last.orEmpty(),
-                    modifier = Modifier.weight(1f),
+                    modifier = if (loadingCompact) Modifier.weight(1f, fill = false) else Modifier.weight(1f),
                     transitionSpec = { fadeIn(IrisMotion.enter()) togetherWith fadeOut(IrisMotion.standard()) using androidx.compose.animation.SizeTransform(clip = false) },
                     label = "activityLabel",
                 ) { l -> Text(l, style = tnum, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                val pct = loading?.progress?.takeIf { it > 0.01f && it < 1f }?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+                // 真实加载进度：来自 loading.progress；prepare() 长等待期间按时间渐近估算，不存在写死的数字。
+                val shownProgress = if (loading != null && holdStartedAt > 0L && rawProgress >= 0.54f && rawProgress < 1f) {
+                    val waitedSec = ((now - holdStartedAt).coerceAtLeast(0L)) / 1000f
+                    val eased = waitedSec / (waitedSec + 60f)
+                    (rawProgress + (0.99f - rawProgress) * eased).coerceIn(rawProgress, 0.99f)
+                } else rawProgress
+                val pct = shownProgress.takeIf { it > 0.01f && it < 1f }?.let { " ${(it * 100).toInt()}%" }.orEmpty()
                 val secs = ((now - shownSince) / 1000).coerceAtLeast(0)
-                val tail = pct + if (secs >= 2) I18n.s(R.string.chat_8f0d77, secs) else ""
+                // 3.7.214：固定为上下文胶囊大小后，加载中只保留真实百分比与「取消」，不再塞耗时把胶囊撑宽。
+                val tail = pct + if (secs >= 2 && !loadingCompact) I18n.s(R.string.chat_8f0d77, secs) else ""
                 if (tail.isNotEmpty()) RollingText(tail, style = tnum, color = c.textTertiary)
                 if (loading != null && loading.applyingTier == null) {
-                    Spacer(Modifier.size(4.dp))
-                    // Fits the 22 dp capsule (a 36 dp IrisButton overflowed the fixed-height row).
+                    Spacer(Modifier.size(if (loadingCompact) 2.dp else 4.dp))
+                    // Fits the fixed 28 dp capsule (a 36 dp IrisButton overflowed the fixed-height row).
                     Text(
                         I18n.s(R.string.chat_625fb2), style = IrisType.caption, color = c.accent,
                         modifier = Modifier.clip(IrisRadius.pillShape).clickable(onClickLabel = I18n.s(R.string.chat_6e60d2), onClick = onCancelLoad)
-                            .padding(horizontal = IrisSpace.S, vertical = IrisSpace.XS),
+                            .padding(horizontal = if (loadingCompact) IrisSpace.XS else IrisSpace.S, vertical = IrisSpace.XS),
                     )
                 }
             }

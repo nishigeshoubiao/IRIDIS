@@ -1859,6 +1859,7 @@
     <string name="v2510_mtp_gpu">。GPU では実験的：遅くなったり自動でオフになる場合があります</string>
     <string name="v2510_litert_no_mtp">このモデルファイルには MTP がありません。新しい版を再ダウンロードしてください</string>
     <string name="v259_imagegen_models">画像生成モデル</string>
+    <string name="v37217_videogen_models">動画生成モデル</string>
     <string name="v259_live_title_thinking">思考中</string>
     <string name="v259_live_title_generating">生成中</string>
     <string name="v259_live_chars">%1$d 字</string>

@@ -431,6 +431,13 @@ fun StoragePage(
                             subtitleMaxLines = 2,
                             onClick = onImageModels, trailing = { if (onImageModels != null) Chevron() },
                         )
+                    } else if (e.id == Ids.VIDEOGEN) {
+                        // 3.7.217：视频生成模型（models/videogen）只展示占用，不在这里逐个删除。
+                        SettingsRow(
+                            e.label,
+                            subtitle = Format.bytes(e.bytes),
+                            subtitleMaxLines = 2,
+                        )
                     } else if (e.id == Ids.IMAGEGEN_HIDDEN) {
                         // sd15-mnn 已不再提供，只留删除
                         ActionRow(e, I18n.s(R.string.chat_2f4aad), destructive = true, detail = I18n.s(R.string.v251_sd15_mnn_hidden)) { pending = StoragePending.HiddenImage }

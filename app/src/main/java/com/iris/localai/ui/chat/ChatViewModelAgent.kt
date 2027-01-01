@@ -249,6 +249,42 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         persist()
         return
     }
+    // 3.7.218：「你能干嘛 / 有什么功能」直接用真实启用的能力本地生成文字介绍，不再把近 1 万 token 的
+    // 智能体提示交给模型思考 9 秒多；也不会让上下文条因为这轮一下跳到 11k。
+    val capabilityReplyNow = if (voiceOut == null && only == null && !ag.continuousMode && lastUserFast != null &&
+        lastUserFast.attachments.isEmpty() && lastUserFast.refs.isEmpty() && conversation.value.characterId == null &&
+        com.iris.localai.agent.core.PromptIntent.isCapabilityQuestion(lastUserFast.content))
+        capabilityReply(tools, details?.supportsVision == true) else null
+    if (capabilityReplyNow != null) {
+        val convIdCap = conversation.value.id
+        val userCapText = lastUserFast!!.content.trim()
+        timer.onText(capabilityReplyNow)
+        timer.finish()
+        measured.update { it + (convIdCap to (TokenEstimator.estimate(userCapText) + TokenEstimator.estimate(capabilityReplyNow))) }
+        clearAgentTranscript(convIdCap)
+        conversation.update { conv ->
+            conv.copy(
+                messages = conv.messages.map {
+                    if (it.id == reply.id) it.copy(
+                        content = capabilityReplyNow,
+                        agentSteps = emptyList(),
+                        stats = null,
+                        outputChars = timer.chars,
+                        outputMs = 0L,
+                        totalMs = 0L,
+                        interrupted = false,
+                        error = null,
+                    ) else it
+                },
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+        _stream.value = null
+        if (streamingId.value == reply.id) streamingId.value = null
+        _replyFinished.tryEmit(true)
+        persist()
+        return
+    }
     var steps: List<AgentStep> = emptyList()
     /** 3.7.139：分批执行时前面批次已经展示过的步骤；回调里用 stepBase + steps 累计显示，避免新批次把旧卡片整块抽掉导致聊天列表上下猛跳。 */
     var stepBase: List<AgentStep> = emptyList()
@@ -495,13 +531,10 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                 if (_stream.value != null) _stream.value = null
                 return
             }
-            // 3.7.178：智能体运行中只把「思考」流式放进思考块；</think> 之后、真正发工具调用前的
-            // 过程性正文（看起来像思考的分析段落）不能当最终正文露出来，等 outcome 一次性落成。
-            if (disableThinking) {
-                if (_stream.value != null) _stream.value = null
-                return
-            }
-            val preview = agentThinkingStreamText(text)
+            // 3.7.219：智能体/持续模式也流式显示最终正文（不只是思考块）。AgentLoop 传来的 text 已经过
+            // ToolCallParser.visibleText 过滤：思考块保留，工具调用 JSON 会被隐藏；若模型先说了过程性正文
+            // 又发工具调用，工具步骤开始时 onSteps 会清掉预览，不会把调用内容留在正文里。
+            val preview = agentStreamPreview(text, thinkingEnabled = !disableThinking)
             if (preview != null) {
                 _stream.value = StreamingText(reply.id, agentTextPrefix + preview)
             } else if (_stream.value != null) {
@@ -587,9 +620,29 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
             val hasWeb = tools.any { it.name == "web" }
             if (hasBrowser || hasWeb) tools = tools.filterNot { it.name == "web_search" || (hasBrowser && it.name == "web") }
         }
+        val selectedSkillNames = lastUserMsg?.refs.orEmpty().filter { it.kind == TurnRefKind.SKILL }.map { it.name }
+        val visionModel = ready?.details?.supportsVision == true
+        // 3.7.218：按本轮意图只保留真正可能用到的工具。agentSystemFor/AgentPrompt.build 完全按 tools 生成：
+        // 去掉生图/生视频/文件/浏览器/MCP 等无关工具的长规则和参数说明，普通对话和识图不必先预填充 ~10k token。
+        // 持续模式、只读审计、@ 指定工具/技能、带文件附件都保留完整工具，避免影响长任务。
+        if (only == null && !continuousMode && !auditNow && tools.isNotEmpty()) {
+            val refTools = lastUserMsg?.refs.orEmpty().filter { it.kind == TurnRefKind.TOOL }.map { it.name }.toSet()
+            val keep = TurnAgent.relevantNames(
+                all = tools.map { it.name },
+                userText = userTextNow,
+                hasImage = userAttachments.any { it.kind == AttachmentKind.IMAGE },
+                hasFileAttachment = userAttachments.any { it.kind != AttachmentKind.IMAGE },
+                hasAttachment = userAttachments.isNotEmpty(),
+                explicitSkill = selectedSkillNames.isNotEmpty(),
+                forced = refTools + if (directUrl != null) setOf("browser") else emptySet(),
+                vision = visionModel,
+                imageRequest = imgRequestNow,
+                videoRequest = videoRequestNow,
+            )
+            tools = tools.filter { it.name in keep }
+        }
         val directUrlNote = if (directUrl != null) "\n\n<direct_url>\n用户已经给了网址：$directUrl\n涉及这个链接时不要把它当搜索关键词，不要调用 web_search 或搜索引擎；第一步直接 browser(action=\"open\", url=\"$directUrl\") 打开它（没有 browser 再用 web(url=\"$directUrl\")）。打开后先 browser(action=\"read\") 看真实页面；要下载 APK 就继续点 Releases / 最新版本 / .apk 链接再用 browser(action=\"download\", url=…)；如果打开的是搜索结果页，第一条明显是目标链接就立刻 browser(action=\"click\", id=编号) 点进去，绝不能只看搜索摘要就回答。\n</direct_url>" else ""
         // 3.7.6: 用户发了图片并在问出处/什么动漫/谁画的 → 第一步强制先走 image_search（不让 MCP/联网搜索抢跑）
-        val visionModel = ready?.details?.supportsVision == true
         val capabilityNote = if (capabilityQuestion) capabilityBlock(toolsForCapability, visionModel) else ""
         // 3.7.48: 浏览器截图只给真正能看图的模型——本地视觉模型（挂了 mmproj）直接可以；
         // 外部模型要支持图片（或之前成功带图请求过），否则文字模型会被服务端 400（NO_VISION）。
@@ -608,7 +661,6 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         } else {
             "\n\n<must_ocr_direct>\n用户发图只是让你识别/提取/翻译图片上的文字，不是查图片出处。当前是纯文本模型，不能直接看见图片：App 已用内置「图片理解」把图片内容转写在本轮消息的 <image_understanding> 里。请直接依据其中的图中文字完成识别/提取/翻译；若转写不完整，可调用 read_image(prompt=\"提取并完整转写图中文字\") 重新识别。禁止调用 image_search、firecrawl_scrape、firecrawl_search、web_search 或任何搜索/抓取工具。\n</must_ocr_direct>"
         }
-        val selectedSkillNames = lastUserMsg?.refs.orEmpty().filter { it.kind == TurnRefKind.SKILL }.map { it.name }
         // 3.7.144：续做/问进度时用户往往只发「继续吧」。先找回上一轮真正的用户任务和最近一次进度说明，
         // 否则拆批规划器只能看到「继续吧」，会输出「明确目标/梳理结构/核心内容/最终验证」这类通用模板。
         val priorMessagesNow = conversation.value.messages.let { list ->
@@ -1382,7 +1434,7 @@ private fun lookupNudge(userText: String, tools: List<AgentTool>): String {
 
 
 /** 3.7.59: 回答「你能干嘛」时列出的真实能力（按本轮实际启用的工具生成）。 */
-private fun capabilityBlock(tools: List<AgentTool>, vision: Boolean): String {
+private fun capabilityLines(tools: List<AgentTool>, vision: Boolean): List<String> {
     val names = tools.map { it.name }.toSet()
     val lines = ArrayList<String>()
     lines += "- 本地离线聊天、问答、写作、翻译、总结"
@@ -1396,8 +1448,18 @@ private fun capabilityBlock(tools: List<AgentTool>, vision: Boolean): String {
     if ("memory" in names) lines += "- 记住你的偏好和长期信息"
     if ("skill" in names) lines += "- 使用已安装的技能"
     if (names.any { it.startsWith("mcp_") }) lines += "- 调用你接入的 MCP 工具"
-    return "\n\n<capability_question>\n用户是在问你能做什么/有什么功能：直接用自然的中文口头回答（可以用简短列表），只提下面真实可用的能力，不要逐个念内部工具名，不要调用任何工具，不要要求用户上传图片。\n" +
-        lines.joinToString("\n") + "\n</capability_question>"
+    return lines
+}
+
+private fun capabilityBlock(tools: List<AgentTool>, vision: Boolean): String =
+    "\n\n<capability_question>\n用户是在问你能做什么/有什么功能：直接用自然的中文口头回答（可以用简短列表），只提下面真实可用的能力，不要逐个念内部工具名，不要调用任何工具，不要要求用户上传图片。\n" +
+        capabilityLines(tools, vision).joinToString("\n") + "\n</capability_question>"
+
+/** 3.7.218：本地直接回答「你能干嘛」，不调用模型、不加载智能体提示。 */
+private fun capabilityReply(tools: List<AgentTool>, vision: Boolean): String = buildString {
+    append("我可以帮你做这些事：\n")
+    for (line in capabilityLines(tools, vision)) append("\n• ").append(line.removePrefix("- "))
+    append("\n\n想试哪个？直接说需求就行。")
 }
 
 
@@ -1531,9 +1593,39 @@ internal fun normalizeAgentThinkingPrefix(raw: String, thinkingPrefilled: Boolea
 }
 
 /**
- * 3.7.178：智能体/持续模式运行中的流式预览只保留思考部分。
- * 输入可能是 `<think>…`、`推理…</think>正文`、无开标签的长推理，或 `</think>` 后的过程正文；
- * 输出统一包成思考块，仅含思考文本，绝不把工具调用前的正文/计划文字当最终回复流式显示。
+ * 3.7.219：智能体/持续模式运行中的流式预览——思考阶段只显示思考块，思考结束后把正文也一起拼进去，
+ * 让 AnswerBody 逐字流式显示最终回复（不用等整轮结束才一次性出现）。
+ * 输入已由 AgentLoop 的 ToolCallParser.visibleText 隐藏工具调用块；这里只负责按思考/正文拆分并重建
+ * 带 `<think>` 标签的预览串。关闭思考时直接返回正文。
+ */
+internal fun agentStreamPreview(raw: String, thinkingEnabled: Boolean): String? {
+    if (raw.isBlank()) return null
+    if (!thinkingEnabled) {
+        val parts = ThinkParser.parse(raw, expectThinking = false)
+        val answer = parts.answer.trim()
+        // 前面补一个闭合的 </think>：即使界面这轮仍按「支持思考」解析预览，也会把这段当正文而不是思考。
+        return answer.takeIf { it.isNotEmpty() }?.let { "</think>\n\n$it" }
+    }
+    // 有标签（<think> / </think>）按标签拆；没有标签时沿用原逻辑：思考开启且模板没输出标签的短文本先当思考，
+    // 直到出现 </think> 再把后面的正文流式显示出来。
+    val tagged = if (raw.contains("<think>", ignoreCase = true) || raw.contains("</think>", ignoreCase = true)) raw
+        else "<think>\n$raw"
+    val parts = ThinkParser.parse(tagged, expectThinking = true)
+    val thinking = parts.thinking.trim('\n')
+    val answer = parts.answer.trim()
+    if (thinking.isBlank() && answer.isEmpty() && !parts.thinkingOpen) return null
+    return buildString {
+        append("<think>\n")
+        append(thinking)
+        if (!parts.thinkingOpen) {
+            append("\n</think>\n\n")
+            append(answer)
+        }
+    }
+}
+
+/**
+ * 3.7.178：旧版智能体/持续模式运行中的流式预览只保留思考部分（保留给旧调用/单测兼容）。
  */
 internal fun agentThinkingStreamText(raw: String): String? {
     if (raw.isBlank()) return null

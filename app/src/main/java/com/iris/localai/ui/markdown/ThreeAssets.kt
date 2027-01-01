@@ -252,7 +252,12 @@ object ThreeAssets {
                 val content = block.groupValues[1]
                 val start = block.groups[1]?.range?.first ?: block.range.first
                 val baseLine = lineOf(html, start)
-                bracketBalanceIssue(stripJsForBalance(content), baseLine, htmlLines)?.let { issue ->
+                val cleanedBlock = stripJsForBalance(content)
+                bracketBalanceIssue(cleanedBlock, baseLine, htmlLines)?.let { issue ->
+                    parts += if (moduleBlocks.size > 1) "第 ${bi + 1} 个 module 脚本：$issue" else issue
+                }
+                // 3.7.217：浏览器报 Identifier 'x' has already been declared 时，直接给出重复声明的两处行号。
+                duplicateTopLevelIssue(cleanedBlock, baseLine, htmlLines)?.let { issue ->
                     parts += if (moduleBlocks.size > 1) "第 ${bi + 1} 个 module 脚本：$issue" else issue
                 }
             }
@@ -318,6 +323,38 @@ object ThreeAssets {
             sb.append("；缺少对应的右括号，请优先检查数量为负的那类括号附近")
         }
         return sb.toString()
+    }
+
+    /**
+     * 3.7.217：扫描顶层 const/let/class/function 重名声明（浏览器 module 严格执行，重名会让整页脚本不运行）。
+     * 只在同一个 <script type="module"> 内比较；嵌套块内的同名变量、var 重复声明不算。
+     */
+    private fun duplicateTopLevelIssue(cleaned: String, baseLine: Int, sourceLines: List<String>): String? {
+        val seen = HashMap<String, Int>()
+        val dups = ArrayList<String>()
+        var depth = 0
+        var line = baseLine
+        fun sourceAt(ln: Int): String = sourceLines.getOrNull(ln - 1)?.trim()?.take(70).orEmpty()
+        val decl = Regex("""^(?:export\s+)?(?:(?:async\s+)?function|class|const|let)\s+([A-Za-z_$][\w$]*)""")
+        for (raw in cleaned.lineSequence()) {
+            val t = raw.trim()
+            if (depth == 0) {
+                decl.find(t)?.let { m ->
+                    val name = m.groupValues[1]
+                    val prev = seen[name]
+                    if (prev == null) seen[name] = line
+                    else if (dups.size < 3) dups += "「$name」第 $line 行与第 $prev 行重复（第 $line 行：${sourceAt(line)}）"
+                }
+            }
+            for (ch in raw) when (ch) {
+                '{' -> depth++
+                '}' -> if (depth > 0) depth--
+            }
+            line++
+        }
+        if (dups.isEmpty()) return null
+        return "顶层声明重复：" + dups.joinToString("；") +
+            "。浏览器会报 Identifier has already been declared，整段 module 不会执行；请用 edit 删除或重命名重复的那一处（保留一份完整实现）"
     }
 
     /** 去掉 JS 注释与字符串/模板字面量（保留换行），供括号平衡与顶层调用检查使用。 */

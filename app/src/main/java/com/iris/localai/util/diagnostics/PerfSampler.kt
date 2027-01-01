@@ -24,6 +24,8 @@ class PerfSampler(
     private val mobiFootprint: () -> Long? = { null },
     /** 3.7.204：系统当前可用内存（ActivityManager.MemoryInfo.availMem）。 */
     private val availableMem: () -> Long? = { null },
+    /** 3.7.216：模型加载前后系统可用内存的最大降幅（估算的模型/NPU 占用）。 */
+    private val modelMemory: () -> Long? = { null },
 ) {
     data class Reading(
         val cpuPercent: Float?,
@@ -37,6 +39,8 @@ class PerfSampler(
         val mobiRssBytes: Long? = null,
         /** 3.7.204：系统可用内存。 */
         val availMemBytes: Long? = null,
+        /** 3.7.216：模型加载造成的内存占用估算（系统可用内存降幅）。 */
+        val modelBytes: Long? = null,
     )
 
     private var lastCpu = -1L
@@ -55,6 +59,7 @@ class PerfSampler(
             swapBytes = st?.let { parseStatusBytes(it, "VmSwap:") },
             mobiRssBytes = runCatching { mobiFootprint() }.getOrNull(),
             availMemBytes = runCatching { availableMem() }.getOrNull(),
+            modelBytes = runCatching { modelMemory() }.getOrNull(),
         )
     }
 

@@ -13,6 +13,7 @@ import com.iris.localai.engine.llama.MmprojPairing
 import com.iris.localai.util.AppRestart
 import com.iris.localai.util.HintLog
 import com.iris.localai.util.diagnostics.CrashReporter
+import com.iris.localai.util.diagnostics.PerfProcessProbe
 import com.iris.localai.util.thinking.ReplyAccounting
 import com.iris.localai.engine.load.*
 import com.iris.localai.engine.resources.*
@@ -53,6 +54,14 @@ object IdleUnloadRule {
 
 /** 3.7.118: MobiInfer can hang with an open HTTP stream and never send another event; abort + recycle after this idle time. */
 private const val MOBI_STALL_IDLE_MS = 180_000L
+/**
+ * 3.7.212：预填充阶段（尚未产出首 token）没有流式事件，15k 上下文的 prefill 就可能超过 180 秒，
+ * 旧看门狗把正常预填充误杀成「超过 180 秒没有新输出」。首 token 前单独按上下文规模给预算。
+ */
+private const val MOBI_PREFILL_BASE_MS = 120_000L
+private const val MOBI_PREFILL_MS_PER_CHAR = 20L
+private const val MOBI_PREFILL_MIN_MS = 300_000L
+private const val MOBI_PREFILL_MAX_MS = 1_800_000L
 /** Grace period after the user presses stop, so a stuck native stream cannot keep the UI waiting forever. */
 private const val STOP_GRACE_MS = 8_000L
 
@@ -536,6 +545,8 @@ class EngineManager(
             crashMemory.clearResidentMoe()
             loadedPlan = null
             loadedPreferred = null
+            // 3.7.216：加载前记录系统可用内存，加载完成时换算模型占用（估算）。
+            runCatching { PerfProcessProbe.beginModelLoad(appContext) }
             val since = System.currentTimeMillis()
             abandonedLoad = 0L
             fun abandoned() = abandonedLoad == since
@@ -664,6 +675,7 @@ class EngineManager(
                             ),
                         ) { p ->
                             // Native loaders report progress very often; only publish visible changes.
+                            runCatching { PerfProcessProbe.sampleModelLoad(appContext) }
                             val cur = _state.value
                             if (!abandoned() && (cur !is EngineState.Loading || p - cur.progress >= 0.01f || p >= 1f)) {
                                 _state.value = EngineState.Loading(model, p, since, applyingTier, backend)
@@ -730,6 +742,7 @@ class EngineManager(
                 loadedSignature = sigAtLoad
                 lastAppliedTier = plan.tier
                 if (applyingTier == null) _tierApply.value = null   // a fresh model: no stale status
+                runCatching { PerfProcessProbe.finishModelLoad(appContext) }
                 _state.value = EngineState.Ready(model, d.copy(fallbackNote = listOfNotNull(note, d.fallbackNote).joinToString(I18n.s(R.string.settings_c4530d)).ifEmpty { null }))
                 settings.update { it.copy(lastModelFile = model.fileName) }
                 startupGuard.noteLoadSucceeded()
@@ -737,6 +750,7 @@ class EngineManager(
                 true
             } catch (t: Throwable) {
                 Log.w(TAG, "load failed", t)
+                runCatching { PerfProcessProbe.clearModelFootprint() }
                 withContext(NonCancellable) { runCatching { e?.unload() } }
                 crashMemory.clearResidentMoe()
                 if (t is CancellationException) {
@@ -851,6 +865,7 @@ class EngineManager(
             engine?.unload()
             engine = null
             crashMemory.clearResidentMoe()
+            runCatching { PerfProcessProbe.clearModelFootprint() }
             loadedPlan = null
             loadedPreferred = null
             idleJob?.cancel()
@@ -1209,9 +1224,15 @@ class EngineManager(
                 // no Done event — previously the loop waited forever). Also bound the wait after
                 // a user stop, because a frozen native stream may ignore CANCEL.
                 val stallMs = if (readyModel?.format == ModelFormat.MOBI) MOBI_STALL_IDLE_MS else 0L
+                val promptChars = history.sumOf { it.content.length.toLong() }
+                val prefillStallMs = if (readyModel?.format == ModelFormat.MOBI) {
+                    (MOBI_PREFILL_BASE_MS + promptChars * MOBI_PREFILL_MS_PER_CHAR)
+                        .coerceIn(MOBI_PREFILL_MIN_MS, MOBI_PREFILL_MAX_MS)
+                } else 0L
                 var lastEventAt = android.os.SystemClock.elapsedRealtime()
                 var stopWaitSince = 0L
                 var stalled = false
+                var stalledPrefill = false
                 try {
                     while (true) {
                         val now = android.os.SystemClock.elapsedRealtime()
@@ -1229,9 +1250,12 @@ class EngineManager(
                             }
                             // Thermal pause deliberately freezes :mobiinfer (SIGSTOP); don't count that as a stall.
                             if (ThermalGovernor.paused) { lastEventAt = now2; continue }
-                            if (stallMs > 0L && now2 - lastEventAt >= stallMs) {
-                                Log.w(GEN_TAG, "generation stalled: no event for ${now2 - lastEventAt}ms → cancel + recycle MobiInfer")
+                            val isPrefill = pieces == 0
+                            val limitMs = if (isPrefill) prefillStallMs else stallMs
+                            if (limitMs > 0L && now2 - lastEventAt >= limitMs) {
+                                Log.w(GEN_TAG, "generation stalled: ${if (isPrefill) "prefill" else "decode"} no event for ${now2 - lastEventAt}ms (limit=${limitMs}ms promptChars=$promptChars) → cancel + recycle MobiInfer")
                                 stalled = true
+                                stalledPrefill = isPrefill
                                 break
                             }
                             continue
@@ -1246,8 +1270,11 @@ class EngineManager(
                 if (stalled) {
                     runCatching { e.cancel() }
                     val wasStopped = run.stopRequested
-                    val msg = if (wasStopped) "已停止生成（推理进程无响应，已自动重启 MobiInfer）"
-                    else "MobiInfer 超过 ${stallMs / 1000} 秒没有新输出，已自动中止并重启推理进程，请重试。"
+                    val msg = when {
+                        wasStopped -> "已停止生成（推理进程无响应，已自动重启 MobiInfer）"
+                        stalledPrefill -> "MobiInfer 预填充超过 ${prefillStallMs / 1000} 秒仍没有输出（上下文较大时预填充本身可能需要数分钟），已自动中止并重启推理进程，请重试。"
+                        else -> "MobiInfer 超过 ${stallMs / 1000} 秒没有新输出，已自动中止并重启推理进程，请重试。"
+                    }
                     Log.w(GEN_TAG, msg)
                     _notices.tryEmit(if (wasStopped) "推理进程无响应，已自动重启 MobiInfer" else msg)
                     runCatching { e.recycleAfterStall() }

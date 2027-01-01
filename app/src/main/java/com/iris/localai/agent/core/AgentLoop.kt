@@ -96,6 +96,8 @@ object AgentPrompt {
     ): String = buildString {
         // fixed tool order whatever the caller passes (byte-identical prefix for the KV cache).
         val tools = tools.distinct().sortedBy { t -> TOOL_ORDER.indexOf(t.name).let { if (it < 0) Int.MAX_VALUE else it } }
+        // 3.7.218：有联网工具时下面 webOn 段已经讲了「不懂就搜」，这里不再重复一遍（省一条长规则）。
+        val webOn = tools.any { it.name == WebTool.name || it.name == "web_search" }
         append("You are a local AI assistant running in the IRIS app on the user's Android phone.\n\n")
 
         append("# Rules\n")
@@ -105,7 +107,8 @@ object AgentPrompt {
         // with what you did"): small models ended a news search with "已搜索" or nothing at all.
         if (askFirst) append(com.iris.localai.prompts.Prompts.get(com.iris.localai.prompts.PromptKey.AGENT_ASK_FIRST)).append('\n')
         // 3.7.58: 删掉「懂梗助手」技能——不懂就自己搜，禁止反问用户或先征求同意。
-        append("- 遇到不懂的东西（网络梗/黑话/新词/缩写/人名/主播/事件，如「康神开播了」「路边」「五连跳」）：不要反问用户「你是指什么」「想让我帮你做什么」，也不要问「要不要我帮你查 / 要不要联网搜」；有联网工具就直接搜「原句 + 什么梗/什么意思/是谁」，查清楚后用 1~2 句解释并直接回答或接话（角色扮演也直接搜完按角色口吻说）；没有联网工具就按已有知识给出最可能的解释，不要停下来问。先问清楚只用于缺少关键信息的创作、生成、修改、删除、登录/付款任务。\n")
+        // 3.7.218：有 web 工具时由下方 webOn 规则统一说明，这里只在没有联网工具时保留。
+        if (!webOn) append("- 遇到不懂的东西（网络梗/黑话/新词/缩写/人名/主播/事件）：不要反问用户，也不要问「要不要联网搜」；没有联网工具就按已有知识给出最可能的解释（1~2 句），再回答或接话。先问清楚只用于缺少关键信息的创作、生成、修改、删除、登录/付款任务。\n")
         append('\n')
 
         append("# Tool calls\n")
@@ -143,7 +146,6 @@ object AgentPrompt {
                 append("## ").append(ToolGroup.OTHER.title).append('\n')
                 plain.sortedBy { it.group.ordinal }.forEach { append(it.promptLine).append('\n') }
             }
-            val webOn = tools.any { it.name == WebTool.name || it.name == "web_search" }
             if (webOn) {
                 append("- 问「最新/今天/发布/价格/版本」：搜索词必须带当前年月（如 2026年12月）；先看每条结果的发布日期，若没提到最新版本或日期很旧，必须换更具体的关键词（具体版本号/官网 release notes + 当前年月）再搜，严禁拿旧页面当「最新」。\n")
             }
@@ -558,6 +560,8 @@ class AgentLoop(
         var noProgressNudges = 0
         /** 3.7.200：只读空转时给的目标性救援次数（先催 edit/写文件/补交付物，再考虑停）。 */
         var noProgressRescues = 0
+        /** 3.7.217：连续只读达到阈值后，暂时拦下 read/list/browser，强制模型真正调用 edit/write。 */
+        var editGateBlocks = 0
         val noProgressTarget = env.webWriteTarget?.trim()?.takeIf { it.isNotEmpty() }
         // 3.7.52: browser 因为停在明确登录/扫码页面而暂停（不是失败），等用户扫码后下一轮继续。
         val loginBlocked = HashSet<String>()
@@ -1096,6 +1100,19 @@ class AgentLoop(
                             "缺少参数 ${missing.joinToString("、")}",
                         )
                         status = StepStatus.ERROR
+                    } else if (!readOnlyAudit && noProgressTarget != null && noProgressSteps >= 6 &&
+                        call.name in setOf("read", "read_file", "list", "list_files", "browser")) {
+                        // 3.7.217：连续 6 步只读空转后，不再继续执行 read/list/browser，直接把当前明确错误
+                        // 回给模型并逼它 edit。上一版（3.7.214）模型 25 分钟只读不写，最终 0 edit 超时。
+                        val issue = htmlStructureIssue(noProgressTarget) ?: lastBrowserVerificationIssue(steps, noProgressTarget)
+                        editGateBlocks++
+                        val msg = buildString {
+                            append("Error: 已连续 $noProgressSteps 步没有修改目标文件 $noProgressTarget，暂时禁止继续调用 ${call.name}。")
+                            if (!issue.isNullOrBlank()) append("\n当前明确问题：$issue。")
+                            append("\n下一步必须直接调用 edit 修改 $noProgressTarget：已知行号用 edit(path=\"$noProgressTarget\", line=行号, new=\"替换内容\") 或 fromLine/toLine 删除重复段；不允许再 read/list/browser，改完再用 browser(action=\"open\") 验证。")
+                        }
+                        result = ToolResult(false, msg, "必须先修改文件")
+                        status = StepStatus.ERROR
                     } else {
                         val perm = tool.permissionFor(call.args, permissionOf(tool), env)
                         var decision: UserDecision? = null
@@ -1267,6 +1284,10 @@ class AgentLoop(
                         return AgentOutcome(text, steps.toList(), AgentStop.STUCK, "edit 连续失败 $editStuckCount 次，任务未完成，已暂停",
                             transcript = msgs + PromptMessage(PromptMessage.ASSISTANT, text))
                     }
+                    if (editGateBlocks >= 3) {
+                        injectNote(msgs, "【进度保护】连续 3 次只读/浏览器调用被拦截后仍未调用 edit 修改 $noProgressTarget，停止空转，如实汇报。")
+                        return finishAfterPrompt(msgs, fixed, AgentStop.STUCK)
+                    }
                     // the model's own text (cut at the end of its call), not a rewritten
                     // canonical block: it matches what the engine decoded, so the KV cache is kept.
                     msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, call))
@@ -1290,6 +1311,7 @@ class AgentLoop(
                             noProgressSteps++
                             val browserSeen = hasBrowserVerification(steps)
                             val unfinished = targetUnfinishedIssue(noProgressTarget)
+                                ?: lastBrowserVerificationIssue(steps, noProgressTarget)
                             val goalMissing = if (goalMode) missingGoalDeliverables(deliverableStartedAt, deliverableBaseline) else emptyList()
                             if (noProgressSteps == 6 && noProgressNudges == 0) {
                                 noProgressNudges++
@@ -1299,7 +1321,7 @@ class AgentLoop(
                                     if (goalMissing.isNotEmpty()) append("还缺交付文件：${goalMissing.joinToString("、")}。")
                                     if (!browserSeen) append("本轮还没有用 browser 打开核实过页面。")
                                 }
-                                injectNote(msgs, "【进度保护】已经连续 $noProgressSteps 步没有修改目标文件 $noProgressTarget。$state 不要再重复整文件 read/list；下一步必须二选一：① 用 edit 直接替换占位符/补写功能（缺少 README/task.md/作品名 HTML 就用 write 创建）；② 修改完立刻调用 browser(action=\"open\", url=\"$noProgressTarget\") 打开并看真实截图/报错。禁止继续只读空转，禁止编造验证通过。")
+                                injectNote(msgs, "【进度保护】已经连续 $noProgressSteps 步没有修改目标文件 $noProgressTarget。$state 不要重复整文件 read/list；下一步必须立刻用 edit 按上面的行号修复（缺文件才用 write），未修改前 read/list/browser 都会被拦下；改完立刻调用 browser(action=\"open\", url=\"$noProgressTarget\") 看真实截图/报错。禁止继续只读空转，禁止编造验证通过。")
                             } else if (noProgressSteps >= 12) {
                                 // 3.7.200：/goal 还缺交付物、或目标 HTML 仍有占位符/从未打开验证时，不直接硬停；
                                 // 先给 2 次明确救援，要求 edit/write 落盘并 browser 打开核实。
@@ -1454,7 +1476,10 @@ class AgentLoop(
         val html = runCatching { f.readText() }.getOrNull() ?: return null
         val marks = Regex("//\\s*__FILL_[A-Za-z0-9_]*__|__FILL_[A-Za-z0-9_]*__")
             .findAll(html).map { it.value.trim() }.distinct().take(5).toList()
-        return marks.takeIf { it.isNotEmpty() }?.joinToString("、")
+        val structural = runCatching { com.iris.localai.ui.markdown.ThreeAssets.structureIssue(html) }.getOrNull()
+        if (structural.isNullOrBlank()) return marks.takeIf { it.isNotEmpty() }?.joinToString("、")
+        return (marks.joinToString("、") + "；" + structural).trim('；')
+
     }
 
     /** 3.7.194：取最近一次 browser 工具结果里仍然存在的页面脚本错误；没有则返回 null。 */
@@ -1519,14 +1544,22 @@ class AgentLoop(
             val editTools = setOf("write", "write_file", "edit", "edit_file", "multi_edit")
             val didEdit = steps.any { it.status == StepStatus.OK && it.tool in editTools }
             val htmlTargetRe = Regex("""(?:path|file|file_path|filename|name|target)=([^\s,，]+\.(?:html?|xhtml))""", RegexOption.IGNORE_CASE)
-            val target = steps.asReversed().firstOrNull { it.status == StepStatus.OK && it.tool in editTools && htmlTargetRe.containsMatchIn(it.args) }
+            val editedTarget = steps.asReversed().firstOrNull { it.status == StepStatus.OK && it.tool in editTools && htmlTargetRe.containsMatchIn(it.args) }
                 ?.let { htmlTargetRe.find(it.args)?.groupValues?.get(1)?.trim('"', '\'') }
+            val target = editedTarget ?: steps.asReversed().firstNotNullOfOrNull { st ->
+                htmlTargetRe.find(st.args)?.groupValues?.get(1)?.trim('"', '\'')
+            }
             val issue = target?.let { htmlStructureIssue(it) }
+            val browserIssue = target?.let { lastBrowserVerificationIssue(steps, it) }
             val prefix = buildString {
                 if (!didEdit) append("⚠️ 本轮没有对任何文件做出成功修改。")
                 if (!issue.isNullOrBlank()) {
                     if (isNotEmpty()) append("\n")
                     append("⚠️ 目标 HTML 仍未通过结构检查：").append(issue)
+                }
+                if (!browserIssue.isNullOrBlank()) {
+                    if (isNotEmpty()) append("\n")
+                    append("⚠️ 最近一次浏览器验证仍失败：").append(browserIssue)
                 }
             }
             if (prefix.isNotBlank() && !text.startsWith("⚠️")) text = prefix + "\n\n" + text

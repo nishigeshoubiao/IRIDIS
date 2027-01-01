@@ -1859,6 +1859,7 @@
     <string name="v2510_mtp_gpu">. Experimental en GPU: puede ser más lento o desactivarse solo</string>
     <string name="v2510_litert_no_mtp">Este archivo de modelo no incluye MTP; vuelve a descargar la versión nueva</string>
     <string name="v259_imagegen_models">Modelos de imagen</string>
+    <string name="v37217_videogen_models">Modelos de vídeo</string>
     <string name="v259_live_title_thinking">Pensando</string>
     <string name="v259_live_title_generating">Generando</string>
     <string name="v259_live_chars">%1$d caracteres</string>

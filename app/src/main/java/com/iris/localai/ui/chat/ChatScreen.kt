@@ -919,15 +919,21 @@ private fun ChatScreenContent(
                 val act = if (ui.isGenerating) {
                     if (thermal.paused) Activity(label = I18n.s(R.string.b376_paused_overlay), since = activity?.since ?: System.currentTimeMillis()) else activity
                 } else warming
+                var ctxPillWidthPx by remember { mutableIntStateOf(0) }
                 val trayStart: @Composable () -> Unit = {
                     // RJ 23:50：两颗不叠——上下文胶囊固定在左边，状态胶囊在它右边。
                     // 3.7.208：不再在生成时收起上下文胶囊（3.7.145 的临时收起已取消），上下文进度常驻。
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         // 3.7.208：无论是否加载模型/是否空对话，上下文胶囊始终显示。
-                        ContextMeter(ui.context, onClick = { showContext = true }, modifier = Modifier.clip(IrisRadius.pillShape).background(Iris.colors.surface).border(IrisDimens.hairline + 0.1.dp, Iris.colors.outline.copy(alpha = 0.55f), IrisRadius.pillShape).heightIn(min = TrayCapsule.HEIGHT_DP.dp))
+                        ContextMeter(ui.context, onClick = { showContext = true }, modifier = Modifier.onSizeChanged { ctxPillWidthPx = it.width }.clip(IrisRadius.pillShape).background(Iris.colors.surface).border(IrisDimens.hairline + 0.1.dp, Iris.colors.outline.copy(alpha = 0.55f), IrisRadius.pillShape).heightIn(min = TrayCapsule.HEIGHT_DP.dp))
                         // 3.7.142：计划胶囊放在「第 N 轮」状态胶囊旁边，点一下放大完整计划。
                         PlanChip(planNow, backdrop, expanded = planExpanded, onClick = { planExpanded = !planExpanded })
-                        ActivityIndicator(ui.engine, act, backdrop, onCancelLoad = vm::cancelLoad, compact = true, modifier = Modifier.weight(1f))
+                        // 3.7.214：加载模型时胶囊与左侧上下文胶囊等宽等高（直接测量其宽度）；运行工具时才占满剩余宽度。
+                        val loadingModel = ui.engine is EngineState.Loading
+                        val ctxWidthDp = if (ctxPillWidthPx > 0) with(density) { ctxPillWidthPx.toDp() } else null
+                        ActivityIndicator(ui.engine, act, backdrop, onCancelLoad = vm::cancelLoad, compact = true,
+                            matchWidth = if (loadingModel) ctxWidthDp else null,
+                            modifier = if (loadingModel) Modifier else Modifier.weight(1f))
                     }
                 }
                 // 3.5.4（RJ 12-13 00:20「碍眼，去掉」）：输入框上方的剪贴板提示条不再显示。
