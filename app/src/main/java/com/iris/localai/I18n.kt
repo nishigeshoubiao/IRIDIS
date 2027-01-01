@@ -172,7 +172,7 @@ object I18nPure {
     }
 
     /** 默认用中文、简短地思考（推理模型的 <think> 常写英文长推理，既慢又浪费 token）。 */
-    const val THINK_ZH = "思考过程（<think> 里的推理）一律使用中文，简短扼要，几句话内得出结论，不要用英文长篇推理；想清楚后直接用中文回答用户。"
+    const val THINK_ZH = "【强制思考语言】<think> 里的推理必须全程使用简体中文，从第一个字起就用中文，不要用英文整段思考；代码、路径、工具名和英文报错可保留原文。想清楚后直接用中文回答用户。"
 
     fun withReplyLine(system: String, uiLang: String): String {
         val base = system.trimEnd()

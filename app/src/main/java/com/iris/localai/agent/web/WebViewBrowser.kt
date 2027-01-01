@@ -55,6 +55,10 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     private val ctx = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var view: WebView? = null
+    /** 3.7.222：优先用 Activity Context 创建 WebView（application Context 在部分机型上 WebGL 不合成画面）。 */
+    @Volatile private var hostContext: Context? = null
+    /** 3.7.222：本地预览页若是在离屏（未挂窗口）时加载的，挂回内置浏览器时需要重载，让 WebGL 在真实窗口里重建。 */
+    @Volatile private var loadedWhileDetached = false
     @Volatile private var loading = false
     @Volatile private var navigated = 0L
     /** 3.7.40: 供百度识图页面的 input[type=file] 取图（onShowFileChooser 回调）。 */
@@ -100,7 +104,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     fun webView(): WebView {
         check(Looper.myLooper() == Looper.getMainLooper())
         view?.let { return it }
-        val w = WebView(ctx)
+        val w = WebView(hostContext ?: ctx)
+        runCatching { w.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
         w.settings.javaScriptEnabled = true
         w.settings.domStorageEnabled = true
         w.settings.databaseEnabled = true
@@ -214,9 +219,34 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
             restoreUrl = null
             mainFrameError = null
             loading = true
+            loadedWhileDetached = LocalPreviewServer.isLocalPreviewUrl(u)
             runCatching { w.loadUrl(u) }
         }
         return w
+    }
+
+    /** 3.7.222：由内置浏览器页面（全屏或小窗）在挂载 WebView 时调用。 */
+    fun attachHost(activity: android.app.Activity) {
+        hostContext = activity
+    }
+
+    /**
+     * 3.7.222：内置浏览器全屏/小窗挂上 WebView 时调用。离屏加载的本地预览页在挂回真实窗口后重载一次，
+     * 避免 WebGL 上下文是在没有窗口/未硬件加速时创建的，挂回来仍是纯背景色；普通网页不重载，保留状态。
+     */
+    fun onBrowserShown(w: WebView) {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post { onBrowserShown(w) }; return }
+        runCatching { w.onResume() }
+        w.postDelayed({
+            runCatching {
+                if (w.isAttachedToWindow && loadedWhileDetached && LocalPreviewServer.isLocalPreviewUrl(_status.value.url)) {
+                    loadedWhileDetached = false
+                    w.reload()
+                }
+                w.requestLayout()
+                w.invalidate()
+            }
+        }, 350)
     }
 
     /** Gives a detached WebView a phone-sized layout so pages render and JS sees a viewport. */
@@ -271,7 +301,13 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val end = System.currentTimeMillis() + maxMs
         pause(400)
         while (System.currentTimeMillis() < end) {
-            if (!loading && (navigated < since || System.currentTimeMillis() - since > 900)) break
+            val now = System.currentTimeMillis()
+            if (!loading) {
+                // 3.7.221：上一次页面的 onPageFinished 可能在新 loadUrl 后、新 onPageStarted 前到达并把 loading 置回 false，
+                // 直接 break 会抓到旧的 about:blank/空页。没有观察到新导航时多等 1.5s 给 onPageStarted 留出时间。
+                if (navigated >= since) break
+                if (now - since > 1500) break
+            }
             pause(150)
         }
         pause(500) // let scripts render
@@ -312,7 +348,9 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val t = System.currentTimeMillis()
         mainFrameError = null
         loading = true
-        onMain<Unit> { w, done -> w.loadUrl(target); done(Unit) }
+        val wasAttached = AtomicReference(false)
+        onMain<Unit> { w, done -> wasAttached.set(w.isAttachedToWindow); w.loadUrl(target); done(Unit) }
+        loadedWhileDetached = !wasAttached.get() && LocalPreviewServer.isLocalPreviewUrl(target)
         settle(t - 1)
     }
 
@@ -321,7 +359,56 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     override fun open(url: String): PageSnapshot = exclusive {
         lastTap = null
         navigate(url)
-        readSnapshot()
+        var snap = readSnapshot()
+        // 3.7.221：刚 loadUrl 完偶尔抓到旧 about:blank（标题空/empty page），稍等重读，避免模型误判成打不开。
+        val retryEnd = System.currentTimeMillis() + 15000
+        while (System.currentTimeMillis() < retryEnd && snap.title.isBlank() &&
+            (snap.lines.isEmpty() || snap.lines.any { it.contains("(empty page)") || it.contains("(page did not answer)") })) {
+            pause(220)
+            snap = readSnapshot()
+        }
+        // 3.7.221：本地 Three.js 预览先等首帧真的画出来（离屏 rAF 暂停由 RAF_FALLBACK_HOOK 兜底），再返回快照/截图。
+        val u = snap.url.ifBlank { status.value.url }
+        if (LocalPreviewServer.isLocalPreviewUrl(u) && snap.lines.any { it.contains("[画布]") }) {
+            waitPreviewFrames(7000)
+            val fresh = readSnapshot()
+            if (fresh.title.isNotBlank() || fresh.lines.isNotEmpty()) snap = fresh
+        }
+        snap
+    }
+
+    /** 3.7.221：截图前确认本地页已加载完且 canvas 至少画出一帧，避免在 reload 途中拍到空白背景。 */
+    private fun waitPreviewReady(maxMs: Long) {
+        val end = System.currentTimeMillis() + maxMs
+        while (System.currentTimeMillis() < end) {
+            val raw = js(
+                "(function(){try{var a=document.querySelectorAll('canvas'),c=[];for(var i=0;i<a.length;i++){if(a[i].id!=='__iris_mirror')c.push(a[i]);}" +
+                    "if(!c.length)return document.readyState==='complete'?'no-canvas':'loading';" +
+                    "if(!window.__irisRafUsed)return 'no-raf';" +
+                    "var f=(typeof window.__irisFrames==='number')?window.__irisFrames:-1;" +
+                    "return f<=0?'zero':('frames:'+f);}catch(e){return 'err';}})()",
+                3000,
+            )
+            val st = jsString(raw).trim()
+            if (st == "loading" || st == "zero") { pause(160); continue }
+            break
+        }
+    }
+
+    /** 3.7.221：等待本地预览页的 rAF 至少执行一帧（RAF_FALLBACK_HOOK 会把帧数记在 window.__irisFrames）。 */
+    private fun waitPreviewFrames(maxMs: Long) {
+        val end = System.currentTimeMillis() + maxMs
+        while (System.currentTimeMillis() < end) {
+            val raw = js(
+                "(function(){try{if(!window.__irisRafUsed)return 'none';" +
+                    "return 'n'+(window.__irisFrames||0);}catch(e){return 'none';}})()",
+                2000,
+            )
+            val st = jsString(raw).trim()
+            if (st == "none") break
+            if ((st.removePrefix("n").toIntOrNull() ?: 0) > 0) break
+            pause(150)
+        }
     }
 
     /** Reads title/url/text of the page. Caller holds [gate]. */
@@ -587,19 +674,20 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
     override fun screenshot(): String? = exclusive {
         val marker = lastTap
         lastTap = null // 红圈只标在紧跟这次操作的那张图上
+        if (LocalPreviewServer.isLocalPreviewUrl(status.value.url)) waitPreviewReady(10_000)
         var bmp = captureBitmap()
         // 3.7.193：WebView 用 View.draw(Canvas) 抓不到 WebGL 帧缓冲（截图只剩黑底/网格），
         // 本地预览注入的 __irisCanvasShots 会把 canvas 的真实像素导出成 JPEG，这里贴回截图对应位置。
-        var glDrawn = bmp?.let { overlayWebGLCanvases(it) } == true
+        bmp?.let { overlayWebGLCanvases(it) }
         // 3.7.183：Three.js 页面首次着色器编译/首帧出现前 WebView 可能暂时全白或全黑；
-        // 从只重试一次(350ms)改为最多等 25 秒、每 700ms 重试一次，出现非纯色画面就继续，始终无画面则返回 null。
+        // 3.7.221：即使 canvas 截图函数返回了数据，如果贴回来仍是纯黑/纯色（首帧未渲染），也要继续等到真实画面。
         val blankDeadline = System.currentTimeMillis() + 25_000
         var blankRetries = 0
-        while (bmp != null && !glDrawn && looksBlank(bmp) && System.currentTimeMillis() < blankDeadline) {
+        while (bmp != null && looksBlank(bmp) && System.currentTimeMillis() < blankDeadline) {
             runCatching { bmp.recycle() }
             pause(if (blankRetries++ < 2) 500 else 700)
             bmp = captureBitmap()
-            glDrawn = bmp?.let { overlayWebGLCanvases(it) } == true
+            bmp?.let { overlayWebGLCanvases(it) }
         }
         val raw = bmp ?: return@exclusive null
         runCatching {
@@ -1139,7 +1227,7 @@ function walk(node){for(var c=node.firstChild;c;c=c.nextSibling){
  if(b)flush();}}
 if(document.body)walk(document.body);flush();
 var __e=(window.__irisJsErrors||[]);for(var __i=0;__i<__e.length&&__i<6;__i++){var __s='[页面脚本错误] '+String(__e[__i]).slice(0,900);if(out.indexOf(__s)<0)out.push(__s);}
-var __c=document.querySelectorAll('canvas');if(__c.length){var __cs=[];for(var __j=0;__j<__c.length&&__j<4;__j++)__cs.push((__c[__j].width||0)+'x'+(__c[__j].height||0));out.push('[画布] '+__c.length+' 个 canvas（'+__cs.join(', ')+'），页面可能靠脚本绘制');}
+var __all=document.querySelectorAll('canvas'),__c=[];for(var __k=0;__k<__all.length;__k++){if(__all[__k].id!=='__iris_mirror')__c.push(__all[__k]);}if(__c.length){var __cs=[];for(var __j=0;__j<__c.length&&__j<4;__j++){var __b=__c[__j],__r=__b.getBoundingClientRect?__b.getBoundingClientRect():null;__cs.push(__r?(Math.round(__r.width)+'x'+Math.round(__r.height)):((__b.width||0)+'x'+(__b.height||0)));}var __fr=window.__irisFrames;var __fn=(typeof __fr==='number')?('，已渲染 '+__fr+' 帧'+(__fr<1?'（首帧尚未渲染）':'')):'';out.push('[画布] '+__c.length+' 个 canvas（显示 '+__cs.join(', ')+' / 视口 '+innerWidth+'x'+innerHeight+__fn+'；显示=视口为正常，不是重复画布）');}
 var __v=document.querySelectorAll('svg');if(__v.length){out.push('[矢量图] '+__v.length+' 个 svg（页面用矢量图形绘制，文字快照为空不代表空页）');}
 return JSON.stringify({title:document.title||'',url:location.href,lines:out.slice(0,1500)});
 })()

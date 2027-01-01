@@ -92,7 +92,7 @@ fun BrowserPage(onBack: () -> Unit) {
             browser.layoutOffscreen(web)
         }
     }
-    SubpageScaffold(I18n.s(R.string.agent_912302), onBack, scrollUnder = false, actions = {
+    SubpageScaffold(I18n.s(R.string.agent_912302), onBack, scrollUnder = false, withHaze = false, actions = {
         PressableIcon(Icons.AutoMirrored.Outlined.ArrowBack, I18n.s(R.string.agent_5094c1), enabled = web.canGoBack()) { web.goBack() }
         PressableIcon(Icons.Outlined.Refresh, I18n.s(R.string.models_694fc5)) { web.reload() }
     }) {
@@ -111,10 +111,11 @@ fun BrowserPage(onBack: () -> Unit) {
                 )
             }
             if (st.loading) IrisProgressBar(progress = null, height = IrisDimens.space2, track = c.outline.copy(alpha = 0.4f))
-            Box(Modifier.weight(1f).fillMaxWidth().clip(IrisRadius.mediumShape).background(c.surface)) {
+            Box(Modifier.weight(1f).fillMaxWidth().background(c.surface)) {
                 AndroidView(factory = {
                     (web.parent as? android.view.ViewGroup)?.removeView(web)
                     browser.refitWebView(web)
+                    browser.onBrowserShown(web)
                     web
                 }, modifier = Modifier.fillMaxSize().onSizeChanged { browser.refitWebView(web) })
             }

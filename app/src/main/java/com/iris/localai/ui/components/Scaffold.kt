@@ -92,6 +92,7 @@ fun SubpageScaffold(
     title: String,
     onBack: () -> Unit,
     scrollUnder: Boolean = true,
+    withHaze: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable () -> Unit,
 ) {
@@ -109,7 +110,7 @@ fun SubpageScaffold(
             CompositionLocalProvider(LocalLargeTitle provides state, LocalTopBarInset provides if (scrollUnder) inset else 0.dp) {
                 Box(
                     Modifier.fillMaxSize()
-                        .glassBackdrop(haze)
+                        .then(if (withHaze) Modifier.glassBackdrop(haze) else Modifier)
                         .irisPageBackground()
                         .padding(top = if (scrollUnder) 0.dp else inset),
                 ) { content() }

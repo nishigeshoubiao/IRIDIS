@@ -107,14 +107,13 @@ fun MiniBrowserWindow(modifier: Modifier = Modifier) {
         }
     }
     var off by remember { mutableStateOf(Offset.Zero) }
-    val shape = RoundedCornerShape(18.dp)
     Column(
         modifier
             .padding(top = 96.dp, end = 10.dp)
             .offset { IntOffset(off.x.roundToInt(), off.y.roundToInt()) }
             .width(210.dp)
             .height(320.dp)
-            .glassSurface(shape),
+            .background(c.surface),
     ) {
         // 拖动条 / 顶栏：只有这里拖动小窗，画面区域仍可点击滚动。
         Row(
@@ -142,6 +141,7 @@ fun MiniBrowserWindow(modifier: Modifier = Modifier) {
             factory = {
                 (web.parent as? ViewGroup)?.removeView(web)
                 browser.refitWebView(web)
+                browser.onBrowserShown(web)
                 web
             },
             modifier = Modifier.fillMaxWidth().weight(1f).onSizeChanged { browser.refitWebView(web) },

@@ -28,7 +28,7 @@ object LocalPreviewServer {
     }
 
     /** 3.7.197：本地预览/小窗共用的响应式 viewport；页面按实际窗口宽度排版，挂到小窗时 resize 才会真正改变 innerWidth。 */
-    internal const val RESPONSIVE_VIEWPORT = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1\">"
+    internal const val RESPONSIVE_VIEWPORT = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no\">"
     private class Serving(val root: File, val socket: ServerSocket, val port: Int)
     private val lock = Any()
     private var current: Serving? = null
@@ -285,47 +285,185 @@ console.error=function(){
      * 3D 页面把 canvas 放大到 2560×5634 级别，既吃内存又更容易在设备上黑屏。
      * 3.7.197：本地预览已改为响应式视口，页面宽度跟随窗口（小窗 210dp、整屏约 360-430dp），
      * devicePixelRatio 封顶到 2 既能让小窗画面清晰，又远小于旧桌面视口 2560×5634 的像素量；
-     * 同时强制 preserveDrawingBuffer=true，供浏览器截图时通过 canvas.toDataURL 读取真实画面。
+     * 截图通过 canvas.toDataURL 读取真实画面（优先读 RAF 钩子缓存下来的每帧 2D 画面）。
      */
     private val WEBGL_CAPTURE_HOOK = """<script>(function(){
 if(window.__irisGlHook)return;window.__irisGlHook=true;
 try{Object.defineProperty(window,'devicePixelRatio',{get:function(){return 2;},configurable:true});}catch(e){}
-try{
-  var get=HTMLCanvasElement.prototype.getContext;
-  HTMLCanvasElement.prototype.getContext=function(type,attrs){
-    try{
-      var t=String(type||'').toLowerCase();
-      if(t==='webgl'||t==='webgl2'||t==='experimental-webgl'){
-        var o={};if(attrs)for(var k in attrs)o[k]=attrs[k];
-        o.preserveDrawingBuffer=true;
-        return get.call(this,type,o);
-      }
-    }catch(e){}
-    return attrs===undefined?get.call(this,type):get.call(this,type,attrs);
-  };
-}catch(e){}
+// 3.7.222：不再改写 canvas.getContext 的 preserveDrawingBuffer（部分 Android WebView 上改上下文属性会黑屏）；
+// 截图改用 RAF_FALLBACK_HOOK 在每帧 render 后抄下来的 2D 缓存，不需要保留 drawingBuffer。
 window.__irisCanvasShots=function(maxSide,quality){
   try{
     var out=[],cvs=document.querySelectorAll('canvas');
     var vw=window.innerWidth||1,vh=window.innerHeight||1;
     for(var i=0;i<cvs.length&&out.length<4;i++){
-      var c=cvs[i];if(!c||c.width<=0||c.height<=0)continue;
+      var c=cvs[i];if(!c||c.id==='__iris_mirror'||c.width<=0||c.height<=0)continue;
       var r=c.getBoundingClientRect();
       if(r.width<8||r.height<8)continue;
       var st=getComputedStyle(c);
-      if(st.display==='none'||st.visibility==='hidden'||parseFloat(st.opacity||'1')<0.05)continue;
+      if(st.display==='none'||st.visibility==='hidden'||(parseFloat(st.opacity||'1')<0.05&&!c.__irisMirrored))continue;
       var sc=Math.min(1,(maxSide||1024)/Math.max(c.width,c.height));
       var w=Math.max(1,Math.round(c.width*sc)),h=Math.max(1,Math.round(c.height*sc));
       var t=document.createElement('canvas');t.width=w;t.height=h;
       var x=t.getContext('2d');if(!x)continue;
-      x.fillStyle='#000';x.fillRect(0,0,w,h);x.drawImage(c,0,0,w,h);
+      var src=c,cc=(window.__irisShotCache&&window.__irisShotCache[i]);
+      if(c.__irisMirrored){var mir=document.getElementById('__iris_mirror');if(mir&&mir.width>0)src=mir;}
+      else if(cc&&cc.__irisStamp&&(Date.now()-cc.__irisStamp)<5000)src=cc;
+      x.fillStyle='#000';x.fillRect(0,0,w,h);x.drawImage(src,0,0,w,h);
       var data=t.toDataURL('image/jpeg',quality||0.84);
       var b=data.indexOf(',');if(b<0)continue;
-      out.push({x:r.left/vw,y:r.top/vh,w:r.width/vw,h:r.height/vh,data:data.slice(b+1)});
+      var rx=r.left/vw,ry=r.top/vh,rw=r.width/vw,rh=r.height/vh;
+      // 3.7.231：单张画布几乎铺满视口时直接按整屏贴回，避免坐标取整/窗口缩放导致画面只出现在左上角一小块。
+      if(rw>0.92&&rh>0.92){rx=0;ry=0;rw=1;rh=1;}
+      out.push({x:rx,y:ry,w:rw,h:rh,data:data.slice(b+1)});
     }
     return JSON.stringify(out);
   }catch(e){return '[]';}
 };
+})();</script>"""
+
+    /**
+     * 3.7.221：离屏 / 后台 WebView 会暂停原生 requestAnimationFrame，Three.js 页面的 animate() 连首帧都不执行，
+     * 截图和 canvas.toDataURL 永远是黑的（模型因此误判「页面打不开/黑屏」）。这里给本地预览页的 rAF 加定时器兜底：
+     * 原生 rAF 正常时用原生（60fps）；被 WebView 暂停时约 0.65 秒内由定时器接管绘制（隐藏时低频省电，挂回窗口后立刻恢复原生 60fps），保证首帧和截图画面始终存在。
+     */
+    private val RAF_FALLBACK_HOOK = """<script>(function(){
+if(window.__irisRafHook)return;window.__irisRafHook=true;
+var raf=window.requestAnimationFrame?window.requestAnimationFrame.bind(window):null;
+var caf=window.cancelAnimationFrame?window.cancelAnimationFrame.bind(window):null;
+var seq=1,ent={},shotCache=[],lastSnap=0;window.__irisFrames=0;window.__irisRafUsed=0;window.__irisShotCache=shotCache;
+// 3.7.221：每帧绘制完成后把 WebGL canvas 抄到 2D 缓存（400ms 一次），
+// 这样即使 WebView 不保留 drawingBuffer、toDataURL 读到黑帧，截图也能拿到真实画面。
+var mirror=null,mctx=null,mStyle='',lastMirrorC=null,mRect=null,mLastW=0,mLastH=0,rectDirty=true,mScale=1,touchPts=0,touchUntil=0,touchCss=false;
+addEventListener('resize',function(){rectDirty=true;});
+addEventListener('scroll',function(){rectDirty=true;},true);
+function touchDown(e){if(e.pointerType==='touch'){touchPts++;touchUntil=Date.now()+300;}}
+function touchUp(e){if(e.pointerType==='touch'){touchPts=Math.max(0,touchPts-1);touchUntil=Date.now()+300;}}
+window.addEventListener('pointerdown',touchDown,true);
+window.addEventListener('pointerup',touchUp,true);
+window.addEventListener('pointercancel',touchUp,true);
+function isGlCanvas(c){
+  if(c.__irisGl!==undefined)return c.__irisGl;
+  try{c.__irisGl=!!(c.getContext('webgl2')||c.getContext('webgl')||c.getContext('experimental-webgl'));}catch(e){c.__irisGl=false;}
+  return c.__irisGl;
+}
+function findGlCanvas(){
+  try{
+    if(lastMirrorC&&lastMirrorC.parentNode)return lastMirrorC;
+    var cvs=document.querySelectorAll('canvas');
+    for(var i=0;i<cvs.length;i++){var q=cvs[i];if(q.id!=='__iris_mirror'&&q.width>0&&q.height>0&&isGlCanvas(q))return q;}
+  }catch(e){}
+  return null;
+}
+function paintMirror(){
+  // 3.7.227：每帧只做一次 drawImage（不再每 400ms 额外抄一份截图缓存，避免周期性卡顿）；
+  // 画布位置每 600ms 或 resize 时刷新一次，避免每帧 getBoundingClientRect 引起布局抖动。
+  try{
+    var c=findGlCanvas();if(!c)return;
+    if(rectDirty||!mRect||mLastW!==c.width||mLastH!==c.height){
+      var r=c.getBoundingClientRect();if(r.width<8||r.height<8)return;
+      mRect={l:r.left,t:r.top,w:r.width,h:r.height};mLastW=c.width;mLastH=c.height;rectDirty=false;
+    }
+    if(!mirror){
+      mirror=document.createElement('canvas');mirror.id='__iris_mirror';
+      mctx=mirror.getContext('2d',{alpha:false,desynchronized:true});if(!mctx)return;
+    }
+    // 3.7.228：触摸拖动/缩放期间先用 0.75 倍分辨率镜像（拷贝像素少 44%，更跟手），松手 300ms 后恢复全分辨率。
+    var scale=(touchPts>0||Date.now()<touchUntil)?0.75:1;
+    var mw=Math.max(1,Math.round(c.width*scale)),mh=Math.max(1,Math.round(c.height*scale));
+    if(mirror.width!==mw||mirror.height!==mh){mirror.width=mw;mirror.height=mh;}
+    mctx.drawImage(c,0,0,mw,mh);
+    if(!touchCss){touchCss=true;try{document.documentElement.style.touchAction='none';if(document.body)document.body.style.touchAction='none';}catch(e){}}
+    var css='position:fixed;left:'+mRect.l+'px;top:'+mRect.t+'px;width:'+mRect.w+'px;height:'+mRect.h+'px;pointer-events:none;display:block;opacity:1';
+    if(css!==mStyle){mirror.style.cssText=css;mStyle=css;}
+    var par=c.parentNode||document.body||document.documentElement;
+    if(mirror.parentNode!==par||mirror.nextSibling!==c)par.insertBefore(mirror,c);
+    if(lastMirrorC!==c){lastMirrorC=c;c.__irisMirrored=true;c.style.position='relative';}
+  }catch(e){}
+}
+// 3.7.226：触摸兜底桥——如果 pointerdown 落到了 body/html/镜像层（没打到原始 WebGL canvas），
+// 复制一份 PointerEvent 派发给 canvas，保证 OrbitControls 的拖动旋转/双指缩放仍能收到。
+function forwardPointer(e){
+  try{
+    var c=findGlCanvas();if(!c)return;
+    if(e.target===c)return;
+    var t=e.target;
+    if(!(t===document.body||t===document.documentElement||t===mirror))return;
+    if(e.pointerType==='mouse'&&e.type==='pointerdown'&&e.button!==0)return;
+    if(!c.__irisCapPatched){
+      c.__irisCapPatched=true;
+      try{c.setPointerCapture=function(){};c.releasePointerCapture=function(){};c.hasPointerCapture=function(){return false;};}catch(x){}
+    }
+    var ev=new PointerEvent(e.type,{pointerId:e.pointerId,pointerType:e.pointerType||'mouse',isPrimary:e.isPrimary===undefined?true:e.isPrimary,button:e.button,buttons:e.buttons,clientX:e.clientX,clientY:e.clientY,screenX:e.screenX,screenY:e.screenY,bubbles:true,cancelable:true,view:window});
+    c.dispatchEvent(ev);
+    if(e.pointerType!=='mouse'&&e.cancelable)e.preventDefault();
+  }catch(x){}
+}
+window.addEventListener('pointerdown',forwardPointer,true);
+window.addEventListener('pointermove',forwardPointer,true);
+window.addEventListener('pointerup',forwardPointer,true);
+window.addEventListener('pointercancel',forwardPointer,true);
+function fire(id,e,t){
+  if(!e||e.done)return; e.done=true;
+  if(e.timer){clearTimeout(e.timer);e.timer=null;}
+  if(e.nativeId&&caf){try{caf(e.nativeId);}catch(x){}}
+  if(ent[id]===e)delete ent[id];
+  window.__irisFrames=(window.__irisFrames||0)+1;
+  try{e.cb(t);}catch(err){setTimeout(function(){throw err;},0);}
+  paintMirror();
+}
+window.requestAnimationFrame=function(cb){
+  if(typeof cb!=='function')return raf?raf(cb):0;
+  window.__irisRafUsed=1;
+  var id=seq++;
+  var e={cb:cb,done:false,timer:null,nativeId:0};ent[id]=e;
+  e.timer=setTimeout(function(){fire(id,e,performance.now());},650);
+  if(raf){try{e.nativeId=raf(function(t){fire(id,e,t);});}catch(x){}}
+  return id;
+};
+window.cancelAnimationFrame=function(id){
+  var e=ent[id];if(e){e.done=true;if(e.timer){clearTimeout(e.timer);e.timer=null;}if(e.nativeId&&caf){try{caf(e.nativeId);}catch(x){}}delete ent[id];return;}
+  if(caf){try{caf(id);}catch(x){}}
+};
+})();</script>"""
+
+
+    /** 3.7.223：临时自检浮层——在内置浏览器页顶部显示 WebView WebGL/GPU/帧数/缓存画面状态，定位黑屏根因。 */
+    private val DIAG_HOOK = """<script>(function(){
+if(window.__irisDiagHook)return;window.__irisDiagHook=true;
+function pxInfo(){
+  var out=[];
+  try{
+    var c=document.querySelector('canvas');
+    var ua=String(navigator.userAgent||'');
+    var m=ua.match(/Chrome\/[0-9.]+/); var wv=ua.indexOf('; wv')>=0?'wv':'';
+    out.push('UA '+(m?m[0]:'?')+' '+wv+' dpr='+(window.devicePixelRatio||1)+' '+innerWidth+'x'+innerHeight);
+    var tc=document.createElement('canvas');var reason='';
+    tc.addEventListener('webglcontextcreationerror',function(e){reason=e.statusMessage||'err';});
+    var g2=tc.getContext('webgl2');var gl=g2||tc.getContext('webgl');
+    var gi='null';
+    if(gl){try{var ex=gl.getExtension('WEBGL_debug_renderer_info');gi='ok '+(ex?gl.getParameter(ex.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER));}catch(e){gi='ok ?';}}
+    else if(reason)gi='null('+reason+')';
+    out.push('WebGL '+gi);
+    out.push('canvas '+(c?c.width+'x'+c.height+' css '+Math.round(c.getBoundingClientRect().width)+'x'+Math.round(c.getBoundingClientRect().height)+' '+getComputedStyle(c).display+' op'+getComputedStyle(c).opacity:'none'));
+    out.push('frames '+(window.__irisFrames||0)+' rafUsed '+(window.__irisRafUsed||0)+' rAF '+(typeof requestAnimationFrame));
+    var nb='no-cache';
+    try{var cc=window.__irisShotCache&&window.__irisShotCache[0];if(cc){var d=cc.getContext('2d').getImageData(0,0,cc.width,cc.height).data;var n=0,t=0;for(var y=0;y<cc.height;y+=Math.max(1,Math.floor(cc.height/36))){for(var x=0;x<cc.width;x+=Math.max(1,Math.floor(cc.width/24))){var i=(y*cc.width+x)*4;var r=d[i],g=d[i+1],b=d[i+2];if(Math.abs(r-11)+Math.abs(g-22)+Math.abs(b-38)>45)n++;t++;}}nb=n+'/'+t+' '+cc.width+'x'+cc.height;}}catch(e){nb='err '+e.message;}
+    out.push('cache '+nb);
+    var er=(window.__irisJsErrors||[]).slice(0,2).join(' | ');
+    out.push('err '+(er?er.slice(0,150):'none'));
+  }catch(e){out.push('diag err '+e.message);}
+  return out.join('\n');
+}
+function draw(){
+  try{
+    var el=document.getElementById('__iris_diag');
+    if(!el){el=document.createElement('div');el.id='__iris_diag';el.style.cssText='position:fixed;left:0;top:0;right:0;z-index:2147483646;background:rgba(0,0,0,.78);color:#9f9;font:11px/1.32 monospace;padding:4px 6px;white-space:pre-wrap;word-break:break-all;pointer-events:none;max-height:46%;overflow:hidden;text-align:left';}
+    if(!el.parentNode){(document.body||document.documentElement).appendChild(el);}
+    el.textContent=pxInfo();
+  }catch(e){}
+}
+setInterval(draw,800);setTimeout(draw,300);setTimeout(draw,2000);
 })();</script>"""
 
     private fun isHtml(name: String): Boolean =
@@ -337,7 +475,11 @@ window.__irisCanvasShots=function(maxSide,quality){
      * `import ... from 'three'` / `three/addons/...` 能正确解析；同时保留 3.7.116 的错误浮层。
      */
     internal fun hookHtml(bytes: ByteArray): ByteArray {
-        val raw = String(bytes, Charsets.UTF_8)
+        val raw0 = String(bytes, Charsets.UTF_8)
+        // 3.7.228：内置预览里 OrbitControls 默认灵敏度偏低、双指缩放偏慢，统一把旋转/缩放速度调高一点（只影响内置预览）。
+        val raw = raw0.replace(Regex("controls\\.enableDamping\\s*=\\s*true\\s*;")) {
+            it.value + "\ncontrols.rotateSpeed = (controls.rotateSpeed || 1) * 1.8; controls.zoomSpeed = (controls.zoomSpeed || 1) * 1.25;"
+        }
         // 3.7.200：优先转成完全离线单文件（three/addons 用 data: URL 内联），和外部浏览器打开的是同一套运行方式；
         // 这样即使 WebView 无法访问外部 CDN、或自定义/私有工作区发生端口重映射，内置预览也能直接出画面。
         val offline = assetReader?.let { reader ->
@@ -353,8 +495,10 @@ window.__irisCanvasShots=function(maxSide,quality){
         // import map 也会对该文档的所有 module 脚本生效。
         val mapTag = mergedMap ?: if (ThreeAssets.hasImportMap(prepared)) null else ThreeAssets.importMapTag()
         val glHook = if ("__irisGlHook" in prepared) "" else WEBGL_CAPTURE_HOOK
+        val rafHook = if ("__irisRafHook" in prepared) "" else RAF_FALLBACK_HOOK
         val hook = if ("__irisErrHook" in prepared) "" else ERROR_HOOK
-        val inject = RESPONSIVE_VIEWPORT + (mapTag ?: "") + glHook + hook
+        // 3.7.225：自检完成，不再注入左上角自检浮层。
+        val inject = RESPONSIVE_VIEWPORT + (mapTag ?: "") + rafHook + glHook + hook
         val head = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE).find(prepared)
         val html = Regex("<html\\b[^>]*>", RegexOption.IGNORE_CASE).find(prepared)
         val out = when {

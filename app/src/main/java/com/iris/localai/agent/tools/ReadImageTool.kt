@@ -33,7 +33,7 @@ object ReadImageTool : SuspendTool {
             source = explicit
             label = File(explicit).name.ifBlank { explicit.take(40) }
         } else {
-            if (imgs.isEmpty()) return ToolResult(false, "Error: 本轮消息没有图片附件；请用户先上传图片，或用 path/url 指定图片。", "没有图片")
+            if (imgs.isEmpty()) return ToolResult(false, "Error: 本轮消息没有图片附件；请用户先上传图片，或用 path/url 指定图片。如果只是想看当前浏览器/本地预览画面，不要调图片理解，直接调用 browser(action=\"shot\")。", "没有图片")
             val idx = (Args.int(args, "index", "id", "n") ?: 1).coerceIn(1, imgs.size)
             source = imgs[idx - 1].path
             label = "图片 #$idx ${imgs[idx - 1].name}"

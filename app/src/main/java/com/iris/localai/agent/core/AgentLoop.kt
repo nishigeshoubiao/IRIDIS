@@ -98,7 +98,8 @@ object AgentPrompt {
         val tools = tools.distinct().sortedBy { t -> TOOL_ORDER.indexOf(t.name).let { if (it < 0) Int.MAX_VALUE else it } }
         // 3.7.218：有联网工具时下面 webOn 段已经讲了「不懂就搜」，这里不再重复一遍（省一条长规则）。
         val webOn = tools.any { it.name == WebTool.name || it.name == "web_search" }
-        append("You are a local AI assistant running in the IRIS app on the user's Android phone.\n\n")
+        append("You are a local AI assistant running in the IRIS app on the user's Android phone.\n")
+        append("【思考语言】<think> 推理必须全程用简体中文，禁止英文长篇思考；代码、路径、工具名可保留原文。\n\n")
 
         append("# Rules\n")
         // 3.0：规则三行可在 设置 › 提示词 改写（默认逐字不变）
@@ -277,7 +278,7 @@ object AgentPrompt {
 
 
     fun toolResponse(name: String, r: ToolResult): String =
-        "<tool_response>\n{\"tool\": \"$name\", \"ok\": ${r.ok}}\n${r.output}\n</tool_response>"
+        "<tool_response>\n{\"tool\": \"$name\", \"ok\": ${r.ok}}\n${r.output}\n</tool_response>\n\n（继续用简体中文思考，代码、路径、工具名可保留原文。）"
 
 fun retryHint(error: String): String =
         "<tool_response>\nError: your tool call could not be read ($error). Reply again with exactly one tool call " +

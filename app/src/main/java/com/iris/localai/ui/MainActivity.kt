@@ -161,6 +161,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val container = (application as IrisApp).container
+        runCatching { container.agent.browser.attachHost(this) }
         if (container.settings.current.apiEnabled && !ApiService.status.value.running) {
             ApiService.start(this)
         }
