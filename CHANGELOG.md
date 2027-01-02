@@ -1,3 +1,17 @@
+## 3.7.242
+- 修复本地预览 `browser open` 偶尔返回 `(no title) / (empty page) / 页面未检测到可见画布`、但截图画面信息却显示「真实画布显示 … 已渲染 N 帧」的自相矛盾问题：
+  - 根因：打开本地 HTML 后只检查 `readyState` 和旧页面有无 canvas；导航尚未提交时旧 about:blank 已经满足「加载完成 + 无画布」，于是立刻返回空快照，随后截图又等到新页面渲染完成，模型因此误判黑屏并反复加调试脚本、反复重开。
+  - 现在本地预览 `open/read/shot` 统一按 WebView 真实文档状态等待：目标 URL 已提交 → `readyState=complete` → 有可见画布且 rAF 已渲染出帧（或页面已有可见文字/错误提示）才返回；连续两次状态一致才结束等待，避开 reload 瞬间。
+  - `browser open` 若仍只拿到加载中的空白快照（且没有脚本错误），会明确说明「这是加载快照，不代表黑屏或代码写错，不要改代码/加调试脚本，先 read 或 shot 再看一次」，不再让模型把它当报错。
+  - 本地预览验证（修复进度、网页制作收尾）允许以截图画面信息中的「真实画布显示 + 已渲染帧数 > 0」作为已渲染证据，不再因空白文字快照误判失败。
+- 明确 Three.js 内置 addon 只有 OrbitControls / GLTFLoader / BufferGeometryUtils 三个：提示模型不要 import OutlineEffect、EffectComposer、RenderPass、UnrealBloomPass、OutputPass 等未内置 addon（会退回外网 CDN，慢网/断网会加载失败），描边/发光用背面外扩 Mesh 或自发光材质实现。
+
+## 3.7.241
+- 3D 网页（Three.js / OrbitControls）不再让模型自行反复调整相机视角与构图：
+  - 系统提示新增规则：截图里主体偏大/偏小/偏近/偏远/偏俯视只是当前默认视角，用户可拖拽旋转缩放，不算缺陷；只有用户明确要求改初始视角或画面黑屏/主体完全不可见/相机 NaN 时才改相机参数。
+  - 移除浏览器画面信息里「要调整构图就直接改相机参数并重新 open 验证」的引导，改为提示不要为构图反复 open/shot，验证重点是无脚本错误、画布比例/帧数正常、用户要求的内容已完成。
+  - 禁止模型把调相机写进优化待办，把步数留给建模、光影、动效等内容。
+
 ## 3.7.240
 - 修复页面被重复插入 `let composer = null;` / `import { RenderPass } ...` 而报 `Identifier 'RenderPass' has already been declared` 的问题：
   - 根因一：多处提示把 `edit(path, line=N, new="替换内容")` 写成替换语义，实际 `line=N` 只在第 N 行前插入，模型按行号「替换」时不断叠加重复块。现已统一改为：`line=N` 只插入、不替换原行；替换/删除已有行用 `fromLine=A, toLine=B, new=...`。

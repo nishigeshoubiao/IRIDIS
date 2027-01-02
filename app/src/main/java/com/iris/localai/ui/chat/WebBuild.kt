@@ -448,7 +448,9 @@ internal object WebBuild {
         val body = steps[lastBrowser].detail.ifBlank { steps[lastBrowser].result }
         if (body.contains("[页面脚本错误]") || body.contains("[脚本错误]") || body.contains("网页无法打开") ||
             body.contains("Failed to resolve module specifier") || body.contains("验证未通过")) return false
-        if (body.contains("(empty page)") && !body.contains("[矢量图]") && !body.contains("[画布]")) return false
+        val renderedFrames = Regex("真实画布显示[\\s\\S]{0,80}已渲染\\s*[1-9]\\d*\\s*帧").containsMatchIn(body) ||
+            Regex("已渲染\\s*[1-9]\\d*\\s*帧").containsMatchIn(body)
+        if (body.contains("(empty page)") && !body.contains("[矢量图]") && !body.contains("[画布]") && !renderedFrames) return false
         return true
     }
 

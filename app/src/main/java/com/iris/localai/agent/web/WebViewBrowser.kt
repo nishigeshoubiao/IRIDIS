@@ -362,39 +362,124 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         lastTap = null
         navigate(url)
         var snap = readSnapshot()
-        // 3.7.221：刚 loadUrl 完偶尔抓到旧 about:blank（标题空/empty page），稍等重读，避免模型误判成打不开。
-        val retryEnd = System.currentTimeMillis() + 15000
-        while (System.currentTimeMillis() < retryEnd && snap.title.isBlank() &&
-            (snap.lines.isEmpty() || snap.lines.any { it.contains("(empty page)") || it.contains("(page did not answer)") })) {
-            pause(220)
+        val local = LocalPreviewServer.isLocalPreviewUrl(url) || LocalPreviewServer.isLocalPreviewUrl(snap.url) ||
+            LocalPreviewServer.isLocalPreviewUrl(status.value.url)
+        if (local) {
+            // 3.7.242：本地预览用 WebView 的真实文档状态等待「导航完成 + 目标 URL + 画布首帧」，
+            // 不再把旧 about:blank / 重载中的空文档当成 (no title)/(empty page) 返回给模型。
+            // 之前 open 先返回空快照、随后截图却又显示画布已渲染 N 帧，模型因此误判黑屏并反复改代码/重开。
+            val expectedUrl = if (LocalPreviewServer.isLocalPreviewUrl(url)) url else snap.url.ifBlank { status.value.url }
+            awaitLocalPreviewLoaded(expectedUrl, 25_000)
             snap = readSnapshot()
-        }
-        // 3.7.221：本地 Three.js 预览先等首帧真的画出来（离屏 rAF 暂停由 RAF_FALLBACK_HOOK 兜底），再返回快照/截图。
-        val u = snap.url.ifBlank { status.value.url }
-        if (LocalPreviewServer.isLocalPreviewUrl(u) && snap.lines.any { it.contains("[画布]") }) {
-            waitPreviewFrames(7000)
-            val fresh = readSnapshot()
-            if (fresh.title.isNotBlank() || fresh.lines.isNotEmpty()) snap = fresh
+            val verifyEnd = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < verifyEnd) {
+                val st = docState()
+                val hasCanvasState = st != null && matchesPreviewPath(st, previewPath(expectedUrl)) && st.canvases > 0
+                val emptySnap = snap.title.isBlank() && snap.lines.all { it.isBlank() || it.contains("(empty page)") || it.contains("(page did not answer)") || it.contains("(page could not be read)") }
+                val missingCanvas = hasCanvasState && snap.lines.none { it.contains("[画布]") }
+                if (!emptySnap && !missingCanvas) break
+                pause(220)
+                snap = readSnapshot()
+            }
+            if (snap.lines.any { it.contains("[画布]") }) {
+                waitPreviewFrames(7000)
+                val fresh = readSnapshot()
+                if (fresh.title.isNotBlank() || fresh.lines.isNotEmpty()) snap = fresh
+            }
+        } else {
+            // 刚 loadUrl 完偶尔抓到旧 about:blank（标题空/empty page），稍等重读，避免模型误判成打不开。
+            val retryEnd = System.currentTimeMillis() + 15000
+            while (System.currentTimeMillis() < retryEnd && snap.title.isBlank() &&
+                (snap.lines.isEmpty() || snap.lines.any { it.contains("(empty page)") || it.contains("(page did not answer)") })) {
+                pause(220)
+                snap = readSnapshot()
+            }
+            // 本地 Three.js 预览先等首帧真的画出来（离屏 rAF 暂停由 RAF_FALLBACK_HOOK 兜底），再返回快照/截图。
+            val u = snap.url.ifBlank { status.value.url }
+            if (LocalPreviewServer.isLocalPreviewUrl(u) && snap.lines.any { it.contains("[画布]") }) {
+                waitPreviewFrames(7000)
+                val fresh = readSnapshot()
+                if (fresh.title.isNotBlank() || fresh.lines.isNotEmpty()) snap = fresh
+            }
         }
         snap
     }
 
-    /** 3.7.221：截图前确认本地页已加载完且 canvas 至少画出一帧，避免在 reload 途中拍到空白背景。 */
-    private fun waitPreviewReady(maxMs: Long) {
+    /** 当前 WebView 文档状态，用于等待本地预览真正加载/首帧完成（3.7.242）。 */
+    private data class DocState(
+        val href: String = "", val ready: String = "", val canvases: Int = 0, val visible: Int = 0,
+        val frames: Int = -1, val rafUsed: Boolean = false, val errors: Int = 0, val errBox: Boolean = false,
+        val bodyChars: Int = 0, val path: String = "",
+    )
+
+    private fun previewPath(u: String): String =
+        runCatching { java.net.URI(u.trim()).rawPath }.getOrNull()?.ifEmpty { "/" }.orEmpty()
+
+    private fun matchesPreviewPath(st: DocState, expectedPath: String): Boolean =
+        expectedPath.isEmpty() || expectedPath == "/" || st.path == expectedPath
+
+    private fun docState(): DocState? {
+        val raw = js(
+            "(function(){try{var cs=document.querySelectorAll('canvas'),n=0,v=0;" +
+                "for(var i=0;i<cs.length;i++){var c=cs[i];if(c.id==='__iris_mirror')continue;n++;var r=c.getBoundingClientRect?c.getBoundingClientRect():null;if(r&&r.width>1&&r.height>1)v++;}" +
+                "var er=(window.__irisJsErrors&&window.__irisJsErrors.length)||0;" +
+                "var eb=document.getElementById('__iris_err_box')?1:0;" +
+                "var body=((document.body&&(document.body.innerText||document.body.textContent))||'').replace(/\\s+/g,'').length;" +
+                "return [location.href||'',document.readyState||'',n,v,(typeof window.__irisFrames==='number')?Math.round(window.__irisFrames):-1," +
+                "window.__irisRafUsed?1:0,er,eb,body,location.pathname||''].join('|');}catch(e){return '';}})()",
+            4000,
+        )
+        val p = jsString(raw).trim().split('|')
+        if (p.size < 10) return null
+        return DocState(
+            href = p[0], ready = p[1],
+            canvases = p[2].toIntOrNull() ?: 0, visible = p[3].toIntOrNull() ?: 0,
+            frames = p[4].toIntOrNull() ?: -1, rafUsed = p[5] == "1",
+            errors = p[6].toIntOrNull() ?: 0, errBox = p[7] == "1",
+            bodyChars = p[8].toIntOrNull() ?: 0, path = p[9],
+        )
+    }
+
+    /**
+     * 3.7.242：等待本地预览文档真正落到目标 URL 并完成加载 / 首帧渲染。
+     * 旧实现只判断 readyState + 有无 canvas：导航还没提交时旧 about:blank 已经是 complete/no-canvas，
+     * 于是立即返回空白快照，随后截图又等到新页面出画面，造成「文字说空页/无画布、画面信息却有画布 N 帧」。
+     */
+    private fun awaitLocalPreviewLoaded(expectedUrl: String, maxMs: Long) {
+        val expectedPath = previewPath(expectedUrl)
         val end = System.currentTimeMillis() + maxMs
+        var completeSince = 0L
+        var lastKey = ""
+        var stable = 0
         while (System.currentTimeMillis() < end) {
-            val raw = js(
-                "(function(){try{var a=document.querySelectorAll('canvas'),c=[];for(var i=0;i<a.length;i++){if(a[i].id!=='__iris_mirror')c.push(a[i]);}" +
-                    "if(!c.length)return document.readyState==='complete'?'no-canvas':'loading';" +
-                    "if(!window.__irisRafUsed)return 'no-raf';" +
-                    "var f=(typeof window.__irisFrames==='number')?window.__irisFrames:-1;" +
-                    "return f<=0?'zero':('frames:'+f);}catch(e){return 'err';}})()",
-                3000,
-            )
-            val st = jsString(raw).trim()
-            if (st == "loading" || st == "zero") { pause(160); continue }
-            break
+            val st = docState()
+            if (st != null && matchesPreviewPath(st, expectedPath)) {
+                // 页面已经加载完且报错：不再等首帧，让 readSnapshot 带回 [页面脚本错误]。
+                if (st.ready == "complete" && (st.errors > 0 || st.errBox)) return
+                if (st.ready == "complete") {
+                    if (completeSince == 0L) completeSince = System.currentTimeMillis()
+                    val canvasReady = st.visible > 0 && (!st.rafUsed || st.frames > 0)
+                    val textReady = st.canvases == 0 && st.bodyChars > 0
+                    val blankSettled = st.canvases == 0 && System.currentTimeMillis() - completeSince >= 1200
+                    if (canvasReady || textReady || blankSettled) {
+                        val key = "${st.path}|${st.ready}|${st.canvases}|${if (canvasReady) 1 else 0}"
+                        if (key == lastKey) stable++ else { lastKey = key; stable = 0 }
+                        // 连续两次状态一致再返回，避免刚好撞上 reload 刚启动的瞬间。
+                        if (stable >= 1) return
+                    }
+                } else {
+                    completeSince = 0L; lastKey = ""; stable = 0
+                }
+            } else {
+                completeSince = 0L; lastKey = ""; stable = 0
+            }
+            pause(220)
         }
+    }
+
+    /** 3.7.221/3.7.242：截图前确认本地页已加载完且 canvas 至少画出一帧，避免在 reload 途中拍到空白背景。 */
+    private fun waitPreviewReady(maxMs: Long) {
+        awaitLocalPreviewLoaded(status.value.url, maxMs)
     }
 
     /** 3.7.221：等待本地预览页的 rAF 至少执行一帧（RAF_FALLBACK_HOOK 会把帧数记在 window.__irisFrames）。 */
@@ -446,6 +531,8 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
 
     override fun snapshot(): PageSnapshot = exclusive {
         lastTap = null
+        // 3.7.242：本地预览刚挂载/重载时，read 也先等目标文档和首帧就绪，避免返回加载中的空白快照。
+        if (LocalPreviewServer.isLocalPreviewUrl(status.value.url)) awaitLocalPreviewLoaded(status.value.url, 8000)
         readSnapshot()
     }
 
@@ -725,7 +812,7 @@ class WebViewBrowser(context: Context) : BrowserDriver, SearchBrowser {
         val frames = parts[3].toIntOrNull() ?: -1
         val full = canvases.any { it == "${vw}x${vh}" }
         val sb = StringBuilder("【画面信息】截图 ${lastShotDims} 像素；视口 ${vw}x${vh}")
-        if (canvases.isEmpty()) sb.append("；页面未检测到可见画布")
+        if (canvases.isEmpty()) sb.append("；当前快照未检测到可见画布（若页面仍在加载，稍后再 shot 确认）")
         else {
             sb.append("，真实画布显示 ${canvases.joinToString(", ")}")
             if (full) sb.append("（画布铺满视口 100%，整张截图都是渲染区）")

@@ -4,7 +4,7 @@
 > **二改说明（非官方版本 · AI 参与修改）**
 > 本仓库是基于原作者 [WWRJ3321/IRIDIS](https://github.com/WWRJ3321/IRIDIS) 的第三方二改版本，**不是官方版本**。原版地址：<https://github.com/WWRJ3321/IRIDIS>。
 > 本二改版从 3.7.55 起的改动均由 **AI 编程助手（豆包工作 / Doubao）** 根据维护者需求生成、修改和调试，再由维护者在真机上测试并反馈；源码和效果可能存在缺陷，稳定性与兼容性请以原版为准。原作者及 IRIDIS Authors 不对本二改版负责；原版代码、名称和商标归原作者所有（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。
-> 当前二改版版本：**3.7.240**（二改分支自己的版本号，非官方版本号）。
+> 当前二改版版本：**3.7.242**（二改分支自己的版本号，非官方版本号）。
 >
 > **和原版相比的主要改动：**
 > - **MobiInfer / Hexagon NPU**：完整整合 MobiInfer 官方 v0.5.16.1 运行时（含 Qwen4-35B-A3B 五档 H-Quant、v36 sl96k-IQ4 DFlashSpine 草稿加速、KV Cache 精度选择），新增「无限制模式」（Hexagon NPU MoE 四家族 residual adapter，按需魔搭下载并校验 SHA-256）；保留旧 Qwen4 K-quant 本地兼容。独立 `:mobiinfer` 进程，内置魔搭 ModelScope 下载源，支持视觉投影/识图、深度思考、上下文档位（默认 32K，可调 2K–256K）、温控暂停/续写、180 秒无输出看门狗自动回收重启、进程退出自动重载，以及对齐官方的性能和发热优化。

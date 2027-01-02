@@ -810,7 +810,13 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
                     if (x.status != StepStatus.OK || x.tool != "browser") return false
                     val body = x.detail.ifBlank { x.result }
                     if (body.contains("[页面脚本错误]") || body.contains("页面脚本错误") || body.contains("[脚本错误]")) return false
-                    if (body.contains("网页无法打开") || body.contains("(empty page)")) return false
+                    if (body.contains("网页无法打开")) return false
+                    if (body.contains("(empty page)")) {
+                        // 3.7.242：文字快照为空但截图画面信息已证明真实画布渲染出帧，不算验证失败。
+                        val rendered = Regex("真实画布显示[\\s\\S]{0,80}已渲染\\s*[1-9]\\d*\\s*帧").containsMatchIn(body) ||
+                            Regex("已渲染\\s*[1-9]\\d*\\s*帧").containsMatchIn(body)
+                        if (!rendered) return false
+                    }
                     return true
                 }
                 // 第2步：edit 成功改过原文件

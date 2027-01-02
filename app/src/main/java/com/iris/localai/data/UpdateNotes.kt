@@ -21,6 +21,17 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.242：本地预览 open 返回加载中空快照、截图却已渲染的误判修复；明确内置 addon 范围。
+        Release("3.7.242", listOf(
+            b("修复本地预览打开后偶发返回空白页/未检测到可见画布、但画面信息又显示真实画布已渲染多帧的矛盾问题：现在 open/read/shot 会等目标页面真正提交、加载完成并渲染出首帧后再返回快照，不再把旧空白页或重载瞬间当成结果。"),
+            b("本地预览仍拿到加载中空白快照且没有脚本错误时，明确提示这是加载快照、不代表黑屏或代码错误，不要改代码或加调试脚本，先 read/shot 再确认；验证进度也认可已渲染帧数作为渲染证据。"),
+            b("提示模型 Three.js 内置 addon 只有 OrbitControls、GLTFLoader、BufferGeometryUtils，不要引入 OutlineEffect/EffectComposer/RenderPass/UnrealBloomPass/OutputPass 等外网 addon；描边与发光用内置材质实现。"),
+        )),
+        // 3.7.241：3D 页面不要自行反复调相机优化构图，视角交给用户拖拽缩放。
+        Release("3.7.241", listOf(
+            b("修复 3D 网页任务里模型反复纠结构图、不断改相机参数和重新打开验证的问题：系统提示和浏览器画面反馈都明确说明，带 OrbitControls / 可拖拽旋转缩放的页面，主体偏大偏小偏近偏俯视只是当前默认视角，用户可自行调整，不算缺陷。"),
+            b("只有用户明确要求改初始视角，或画面黑屏/场景完全不可见/相机参数异常时才允许改 camera.position/fov/lookAt/controls.target；模型不再把调相机写进优化待办，也不为构图反复 browser open/shot。"),
+        )),
         // 3.7.240：修复 edit 的 line=N 被误当替换导致重复插入、edit 步骤丢失的问题。
         Release("3.7.240", listOf(
             b("修复模型把 edit(path, line=N, new=...) 误当成「替换第 N 行」反复插入同一段代码、把 HTML 头部插出几十份重复 let/import 导致 Identifier has already been declared 的问题：所有提示文案统一说明 line=N 只在第 N 行前插入、不替换原行；替换/删除已有行必须用 fromLine/toLine。"),
