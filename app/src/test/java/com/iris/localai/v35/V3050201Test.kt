@@ -67,7 +67,7 @@ class V3050201Test {
         // 3.5.5 起去掉最近对话，3.5.6 删掉相关死代码：只剩 ① 无痕 ② 导出 ③ 重命名 ④ 删除
         val e = MenuCapsule.entries(hasCurrent = true, incognito = false, busy = false)
         assertEquals(
-            listOf(MenuCapsule.Kind.INCOGNITO, MenuCapsule.Kind.EXPORT, MenuCapsule.Kind.CHAT_FILES, MenuCapsule.Kind.RENAME, MenuCapsule.Kind.DELETE) /* 3.7.0 加「本对话的文件」 */,
+            listOf(MenuCapsule.Kind.INCOGNITO, MenuCapsule.Kind.EXPORT, MenuCapsule.Kind.CHAT_IMAGE, MenuCapsule.Kind.CHAT_FILES, MenuCapsule.Kind.RENAME, MenuCapsule.Kind.DELETE) /* 3.7.0 加「本对话的文件」；3.7.238 加「生成对话长图」 */,
             e.map { it.kind },
         )
         assertTrue(e.all { it.enabled })

@@ -411,6 +411,7 @@ private fun ChatScreenContent(
     var capsuleDelete by remember { mutableStateOf(false) }
     var capsuleCloseIncognito by remember { mutableStateOf(false) }
     var capsuleFiles by remember { mutableStateOf(false) } // 3.7.0 聊天文件管理
+    var capsuleImage by remember { mutableStateOf(false) } // 3.7.238 生成对话长图
     val pickCapsule: (MenuCapsule.Entry) -> Unit = { e ->
         when (e.kind) {
             MenuCapsule.Kind.INCOGNITO -> when {
@@ -419,6 +420,7 @@ private fun ChatScreenContent(
                 else -> vm.stopIncognito()
             }
             MenuCapsule.Kind.EXPORT -> vm.exportCurrent()
+            MenuCapsule.Kind.CHAT_IMAGE -> capsuleImage = true
             MenuCapsule.Kind.CHAT_FILES -> capsuleFiles = true
             MenuCapsule.Kind.RENAME -> capsuleRename = true
             MenuCapsule.Kind.DELETE -> capsuleDelete = true
@@ -715,6 +717,7 @@ private fun ChatScreenContent(
                                         onRemember = { remembering = m },
                                         onSwitchVersion = { v -> vm.switchVersion(m.id, v) },
                                         onDelete = { deletingMsg = m },
+                                        onMakeImage = { capsuleImage = true },
                                     )
                                 } else {
                                     // 角色卡: the card's avatar + name above each of its replies.
@@ -749,6 +752,7 @@ private fun ChatScreenContent(
                                         onDismissMemory = { vm.dismissMemorySuggestion(m.id) },
                                         onDelete = if (m.id == ui.streamingId) null else ({ deletingMsg = m }),
                                         onGenuiAction = { text -> vm.send(text, emptyList(), emptyList()) },
+                                        onMakeImage = { capsuleImage = true },
                                     )
                                 }
                                 if (ui.context.compactedMessages > 0 && m.id == ui.conversation.compaction?.upToId) {
@@ -1208,6 +1212,7 @@ private fun ChatScreenContent(
         )
     }
     if (capsuleFiles) ChatFilesSheet(ui.conversation, onDismiss = { capsuleFiles = false })
+    if (capsuleImage) ChatImageSheet(ui.conversation, onDismiss = { capsuleImage = false }, onGenerate = { picked -> vm.exportChatImage(picked.map { it.id }) })
     if (capsuleCloseIncognito) {
         ConfirmDialog(
             title = I18n.s(R.string.cap352_close_title),

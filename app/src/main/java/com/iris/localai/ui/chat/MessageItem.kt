@@ -119,6 +119,8 @@ fun UserMessage(
     onSwitchVersion: (Int) -> Unit = {},
     /** 「删除」 (null = hidden). */
     onDelete: (() -> Unit)? = null,
+    /** 3.7.238：打开「生成对话长图」勾选面板 (null = hidden). */
+    onMakeImage: (() -> Unit)? = null,
 ) {
     val c = Iris.colors
     val clipboard = LocalClipboardManager.current
@@ -157,6 +159,7 @@ fun UserMessage(
       }
         IrisMenu(menu, { menu = false }) {
             IrisMenuItem(I18n.s(R.string.ui_79d3ab), Icons.Outlined.ContentCopy) { clipboard.setText(AnnotatedString(message.content)); menu = false }
+            if (onMakeImage != null) IrisMenuItem(I18n.s(R.string.v3790_chat_image_entry), IrisIcons.Image) { menu = false; onMakeImage() }
             IrisMenuItem(TranslateText.TRANSLATE, IrisIcons.Translate) { menu = false; translator.translateMessage(message.id, message.content) }
             LocalSelectionActions.current?.onSelectText?.let { open -> IrisMenuItem(I18n.s(R.string.sel335_title), IrisIcons.Copy) { menu = false; open(message.content) } }
             IrisMenuItem(I18n.s(R.string.chat_27a36e), Icons.Outlined.Edit) { menu = false; onEdit() }
@@ -199,6 +202,8 @@ fun AssistantMessage(
     onDelete: (() -> Unit)? = null,
     /** 3.7.27：GenUI 卡片里的按钮/表单把继续对话的消息交回原生对话。 */
     onGenuiAction: (String) -> Unit = {},
+    /** 3.7.238：打开「生成对话长图」勾选面板 (null = hidden). */
+    onMakeImage: (() -> Unit)? = null,
 ) {
     val c = Iris.colors
     val cache = remember(message.id) { ThinkParseCache() }
@@ -263,7 +268,7 @@ fun AssistantMessage(
             Column {
                 TranslationBlock(message.id)
                 VersionSwitcher(message, onSwitchVersion)
-                ActionRow(message, parts.value.answer, isLast, speaking, onRegenerate, onSpeak, onStopSpeaking, onShowPrompt, onEdit, onRemember, onDelete = onDelete)
+                ActionRow(message, parts.value.answer, isLast, speaking, onRegenerate, onSpeak, onStopSpeaking, onShowPrompt, onEdit, onRemember, onDelete = onDelete, onMakeImage = onMakeImage)
                 // only the snippets the reply really cites (file name or [n]); none → no chips.
                 val citedKb = remember(message.content, message.kbSources) { KbPrompt.cited(message.content, message.kbSources) }
                 if (citedKb.isNotEmpty()) KbSourceChips(citedKb, message.kbSources)
@@ -366,6 +371,7 @@ private fun ActionRow(
     onEdit: (() -> Unit)? = null,
     onRemember: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    onMakeImage: (() -> Unit)? = null,
 ) {
     val c = Iris.colors
     val clipboard = LocalClipboardManager.current
@@ -407,6 +413,7 @@ private fun ActionRow(
             Box {
                 PressableIcon(IrisIcons.More, ActionRowText.MORE, size = btn, iconSize = iconSize, tint = c.glyph) { overflow = true }
                 IrisMenu(overflow, { overflow = false }) {
+                    if (onMakeImage != null) IrisMenuItem(I18n.s(R.string.v3790_chat_image_entry), IrisIcons.Image) { overflow = false; onMakeImage() }
                     // translate the answer (thinking excluded), shown under the reply.
                     if (answer.isNotBlank()) IrisMenuItem(TranslateText.TRANSLATE, IrisIcons.Translate) { overflow = false; translator.translateMessage(message.id, answer) }
                     // 3.3.5：全屏选择文本（拖到边缘自动滚动，适合大段选中）

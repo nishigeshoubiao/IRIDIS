@@ -3084,4 +3084,17 @@
     <string name="v37210_mobi_tier_focused">稳健</string>
     <string name="v37210_mobi_tier_balanced">均衡</string>
     <string name="v37210_mobi_tier_creative">创意</string>
+    <string name="v3790_chat_image_entry">生成对话长图</string>
+    <string name="v3790_chat_image_title">生成对话长图</string>
+    <string name="v3790_chat_image_hint">勾选要放进长图的消息</string>
+    <string name="v3790_chat_image_all">全选</string>
+    <string name="v3790_chat_image_none">清空</string>
+    <string name="v3790_chat_image_generate">生成并分享</string>
+    <string name="v3790_chat_image_making">正在生成对话长图…</string>
+    <string name="v3790_chat_image_failed">生成对话长图失败</string>
+    <string name="v3790_chat_image_you">你</string>
+    <string name="v3790_chat_image_ai">IRIDIS</string>
+    <string name="v3790_chat_image_count">%1$d 条消息</string>
+    <string name="v3790_chat_image_footer">由 IRIDIS 生成 · 本地 AI</string>
+    <string name="v3790_chat_image_generating">正在生成图片，请稍候…</string>
 </resources>

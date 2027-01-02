@@ -31,6 +31,7 @@ import com.iris.localai.context.ContextAssembly
 import com.iris.localai.data.Attachment
 import com.iris.localai.data.AttachmentKind
 import com.iris.localai.data.ChatExport
+import com.iris.localai.data.ChatImageExport
 import com.iris.localai.data.ContextStrategy
 import com.iris.localai.data.EffectiveModelConfig
 import com.iris.localai.data.GenerationStats
@@ -525,6 +526,68 @@ class ChatViewModel(app: Application) : AndroidViewModel(app), VoiceChatBridge {
         val conv = viewing.value ?: conversation.value
         if (conv.messages.isEmpty()) return
         shareConversations(format) { listOf(conv) }
+    }
+
+    /**
+     * 3.7.238：把当前对话（或用户勾选的消息）渲染成可分享的对话长图。
+     * 不依赖系统滚动截屏（部分机型/Compose 列表长截屏拖不动），直接由 App 排版成 PNG 长图；
+     * 内容过长时自动分页为多张图片一起分享。
+     */
+    fun exportChatImage(messageIds: Collection<String>? = null) {
+        val conv = viewing.value ?: conversation.value
+        val picked = conv.messages.filter { messageIds == null || it.id in messageIds }
+        if (picked.isEmpty()) return
+        viewModelScope.launch {
+            val ctx: android.content.Context = getApplication()
+            android.widget.Toast.makeText(ctx, I18n.s(R.string.v3790_chat_image_making), android.widget.Toast.LENGTH_SHORT).show()
+            val files = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val items = picked.mapNotNull { m ->
+                        val body = if (m.role == Role.USER) m.content.trim() else ChatExport.text(m).trim()
+                        val text = if (body.isBlank() && m.role == Role.USER && m.attachments.isNotEmpty())
+                            "［附件］" + m.attachments.joinToString("、") { it.name }
+                        else body
+                        if (text.isBlank()) return@mapNotNull null
+                        val author = if (m.role == Role.USER) I18n.s(R.string.v3790_chat_image_you)
+                        else m.modelName?.trim()?.takeIf { it.isNotEmpty() } ?: I18n.s(R.string.v3790_chat_image_ai)
+                        ChatImageExport.Message(id = m.id, fromUser = m.role == Role.USER, author = author, text = text)
+                    }
+                    if (items.isEmpty()) return@runCatching emptyList()
+                    val title = conv.title.trim().ifEmpty { I18n.s(R.string.chat_1ac07a) }
+                    val date = java.text.SimpleDateFormat("yyyy年M月d日 HH:mm", java.util.Locale.getDefault()).format(java.util.Date(conv.createdAt))
+                    val subtitle = date + " · " + I18n.s(R.string.v3790_chat_image_count, items.size)
+                    val dir = java.io.File(ctx.cacheDir, "shared/chat_image").apply {
+                        mkdirs(); listFiles()?.forEach { it.delete() }
+                    }
+                    ChatImageExport.render(dir, title, subtitle, items, I18n.s(R.string.v3790_chat_image_footer))
+                }.getOrNull().orEmpty()
+            }
+            if (files.isEmpty()) {
+                android.widget.Toast.makeText(ctx, I18n.s(R.string.v3790_chat_image_failed), android.widget.Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            runCatching {
+                val uris = ArrayList<android.net.Uri>()
+                files.forEach { f -> uris += androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f) }
+                val send = if (uris.size == 1) {
+                    android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "image/png"
+                        putExtra(android.content.Intent.EXTRA_STREAM, uris[0])
+                        putExtra(android.content.Intent.EXTRA_SUBJECT, files[0].name)
+                    }
+                } else {
+                    android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).apply {
+                        type = "image/png"
+                        putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, uris)
+                        putExtra(android.content.Intent.EXTRA_SUBJECT, files.first().name)
+                    }
+                }
+                send.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                ctx.startActivity(android.content.Intent.createChooser(send, I18n.s(R.string.ex263_share)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure {
+                android.widget.Toast.makeText(ctx, I18n.s(R.string.v3790_chat_image_failed), android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun shareConversations(format: ChatExport.Format, pick: suspend () -> List<Conversation>) {

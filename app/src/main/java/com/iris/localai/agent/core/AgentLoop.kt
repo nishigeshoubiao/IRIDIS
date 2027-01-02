@@ -556,6 +556,8 @@ class AgentLoop(
         var readCapHits = 0
         /** 3.7.188：一次成稿目标因 append 丢失而重复/被守卫拒绝时，有限次纠偏而不是直接停机。 */
         var writeLoopRescues = 0
+        /** 3.7.238：持续模式下命中重复/循环调用时，先给有限次「换策略」纠偏机会，仍循环才收尾。 */
+        var repeatRescues = 0
         /** 3.7.193：网页任务连续多少步没有真正修改目标文件（read/browser/list 空转的保护）。 */
         var noProgressSteps = 0
         var noProgressNudges = 0
@@ -929,6 +931,36 @@ class AgentLoop(
                                 "已忽略重复的写入调用，请 append=true 放 content 前面",
                             )))
                             lastSig = ""; repeats = 0; recentSigs.clear()
+                            continue
+                        }
+                        // 3.7.238：持续模式（goalMode）下，重复保护不再直接让模型写「卡在哪」收尾。
+                        // 先忽略这次重复调用，明确要求换一种做法继续推进（最多 2 次）；仍循环才真正停下。
+                        if (goalMode && repeatRescues < 2) {
+                            repeatRescues++
+                            val target = Args.str(p.call.args, "path", "file", "file_path", "filename", "name", "target")
+                                ?: Args.str(p.call.args, "url", "link", "href")
+                            val targetNote = if (!target.isNullOrBlank()) "（目标：${target.take(120)}）" else ""
+                            val actionHint = when (p.call.name) {
+                                "read", "read_file" ->
+                                    "不要再重复 read 同一文件/同一段；已经读过的内容直接用来 edit（按已知行号/old→new 做最小修改）。"
+                                "browser" ->
+                                    "不要反复打开/截图同一页面；先用 edit 修改目标文件或换一个不同的 action（如 read/click/type），改完再统一验证。"
+                                "edit", "edit_file", "write", "write_file" ->
+                                    "不要重复提交同一处修改；先检查上一次 edit 的真实结果和行号，改用新的 old/new 或 line 重新落盘。"
+                                else ->
+                                    "不要重复同一工具和相同参数；换一种明显不同的工具、参数或做法继续推进。"
+                            }
+                            android.util.Log.w(AGENT_TAG, "loop rescue #$repeatRescues (goalMode) tool=${p.call.name} repeats=$repeats recentSame=$recentSame cycling=$cycling calls=$calls")
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, rawCall(answer, p.call))
+                            msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(p.call.name, ToolResult(
+                                false,
+                                "Error: 检测到重复/循环调用 ${p.call.name}${targetNote}，已忽略这一次调用，没有执行。\n" +
+                                    "这是持续模式的换策略救援 #$repeatRescues/2：$actionHint\n" +
+                                    "如果任务已经完成并验证过，直接输出最终交付并在最后一行写 [GOAL_DONE]；否则立刻换策略继续调用工具推进，" +
+                                    "不要写「卡在哪」、不要总结、不要让用户回复继续。",
+                                "检测到重复调用，已忽略并继续",
+                            )))
+                            lastSig = ""; repeats = 0; recentSigs.clear(); readBlockedRepeats = 0
                             continue
                         }
                         android.util.Log.w(AGENT_TAG, "loop detected: tool=${p.call.name} repeats=$repeats recentSame=$recentSame cycling=$cycling calls=$calls")

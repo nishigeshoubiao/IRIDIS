@@ -348,6 +348,7 @@ private fun CapsuleRow(
     val (icon, label) = when (e.kind) {
         MenuCapsule.Kind.INCOGNITO -> Icons.Outlined.VisibilityOff to I18n.s(if (incognito) R.string.cap352_incog_off else R.string.cap352_incog_on)
         MenuCapsule.Kind.EXPORT -> Icons.Outlined.IosShare to I18n.s(R.string.cap352_export)
+        MenuCapsule.Kind.CHAT_IMAGE -> com.iris.localai.ui.icons.IrisIcons.Image to I18n.s(R.string.v3790_chat_image_entry)
         MenuCapsule.Kind.CHAT_FILES -> Icons.Outlined.AttachFile to I18n.s(R.string.b370_files_entry)
         MenuCapsule.Kind.RENAME -> Icons.Outlined.DriveFileRenameOutline to I18n.s(R.string.cap352_rename)
         MenuCapsule.Kind.DELETE -> Icons.Outlined.DeleteOutline to I18n.s(R.string.cap352_delete)
