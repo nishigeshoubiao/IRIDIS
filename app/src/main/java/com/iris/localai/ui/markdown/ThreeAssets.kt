@@ -330,8 +330,10 @@ object ThreeAssets {
      * 只在同一个 <script type="module"> 内比较；嵌套块内的同名变量、var 重复声明不算。
      */
     private fun duplicateTopLevelIssue(cleaned: String, baseLine: Int, sourceLines: List<String>): String? {
-        val seen = HashMap<String, Int>()
-        val dups = ArrayList<String>()
+        val seenDecl = HashMap<String, Int>()
+        val seenImport = HashMap<String, Int>()
+        val dupsDecl = ArrayList<String>()
+        val dupsImport = ArrayList<String>()
         var depth = 0
         var line = baseLine
         fun sourceAt(ln: Int): String = sourceLines.getOrNull(ln - 1)?.trim()?.take(70).orEmpty()
@@ -339,11 +341,19 @@ object ThreeAssets {
         for (raw in cleaned.lineSequence()) {
             val t = raw.trim()
             if (depth == 0) {
-                decl.find(t)?.let { m ->
+                if (t.startsWith("import ")) {
+                    // 3.7.240：重复 import 同一绑定（import { RenderPass } 出现两次）同样是
+                    // Identifier 'RenderPass' has already been declared，旧检查只认 const/let/function/class。
+                    for (name in importBindings(t)) {
+                        val prev = seenImport[name]
+                        if (prev == null) seenImport[name] = line
+                        else if (dupsImport.size < 3) dupsImport += "「$name」第 $line 行与第 $prev 行重复"
+                    }
+                } else decl.find(t)?.let { m ->
                     val name = m.groupValues[1]
-                    val prev = seen[name]
-                    if (prev == null) seen[name] = line
-                    else if (dups.size < 3) dups += "「$name」第 $line 行与第 $prev 行重复（第 $line 行：${sourceAt(line)}）"
+                    val prev = seenDecl[name]
+                    if (prev == null) seenDecl[name] = line
+                    else if (dupsDecl.size < 3) dupsDecl += "「$name」第 $line 行与第 $prev 行重复（第 $line 行：${sourceAt(line)}）"
                 }
             }
             for (ch in raw) when (ch) {
@@ -352,9 +362,35 @@ object ThreeAssets {
             }
             line++
         }
-        if (dups.isEmpty()) return null
-        return "顶层声明重复：" + dups.joinToString("；") +
-            "。浏览器会报 Identifier has already been declared，整段 module 不会执行；请用 edit 删除或重命名重复的那一处（保留一份完整实现）"
+        if (dupsDecl.isEmpty() && dupsImport.isEmpty()) return null
+        val sb = StringBuilder()
+        if (dupsImport.isNotEmpty()) sb.append("重复 import：").append(dupsImport.joinToString("；"))
+        if (dupsDecl.isNotEmpty()) {
+            if (sb.isNotEmpty()) sb.append("；")
+            sb.append("顶层声明重复：").append(dupsDecl.joinToString("；"))
+        }
+        return sb.append("。浏览器会报 Identifier has already been declared，整段 module 不会执行；" +
+            "请用 edit(path, fromLine=重复出现的行号, toLine=该重复块结束行号, new=\"\") 整段删除只保留一份（line=N 只插入不替换，不要再用 line=N 插入相同内容）").toString()
+    }
+
+    /** 3.7.240：解析 `import X from`、`import * as X from`、`import { A, B as C } from` 声明的绑定名。 */
+    private fun importBindings(line: String): List<String> {
+        val m = Regex("""^import\s+(.+?)\s+from\s+['"][^'"]+['"]""").find(line) ?: return emptyList()
+        val spec = m.groupValues[1].trim()
+        val out = ArrayList<String>()
+        Regex("""\*\s+as\s+([A-Za-z_$][\w$]*)""").find(spec)?.let { out += it.groupValues[1] }
+        Regex("""\{([^}]*)\}""").find(spec)?.let { bm ->
+            bm.groupValues[1].split(',').forEach { part ->
+                val p = part.trim().removePrefix("type ").trim()
+                if (p.isNotEmpty()) {
+                    val n = p.substringAfter(" as ").trim()
+                    if (Regex("""[A-Za-z_$][\w$]*""").matches(n)) out += n
+                }
+            }
+        }
+        val head = spec.substringBefore('{').substringBefore('*').substringBefore(',').trim()
+        if (Regex("""[A-Za-z_$][\w$]*""").matches(head)) out += head
+        return out.distinct()
     }
 
     /** 去掉 JS 注释与字符串/模板字面量（保留换行），供括号平衡与顶层调用检查使用。 */

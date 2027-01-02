@@ -290,7 +290,7 @@ object WriteFileTool : AgentTool {
         // 已有 HTML/JS/CSS 本来就不允许整页覆盖，这里直接告诉它改用 edit 修改原文件。
         webOverwriteGuard(path, args, env)?.let { return it }
         val rawContent = Args.str(args, "content", "text", "data") ?: throw IllegalArgumentException(
-            "缺少参数 content：要修改已有文件请用 edit(path, old, new) 或 edit(path, line=行号, new=代码)；" +
+            "缺少参数 content：要修改已有文件请用 edit(path, old, new) 或 edit(path, fromLine=起始行, toLine=结束行, new=代码)（line=行号 只在第 N 行前插入，不会替换原行）；" +
                 "只有新建文件才用 write(path, content)，且 content 必须和 path 写在同一个工具调用里"
         )
         // 3.7.123：小模型把换行写成字面 \n（整篇单行）时还原成真实换行，避免 HTML/JS 写成一整行坏代码。
@@ -344,7 +344,7 @@ object EditFileTool : AgentTool {
     override val name = "edit_file"
     override val label = "修改文件"
     override val description = "只改文件的一段或在某行前插入（修改前自动备份，可撤销）"
-    override val promptLine = "edit_file(path, old, new, all?): replace exact text; or new + line=N to insert before line N; or fromLine=A, toLine=B, new=\"\" to replace/delete lines A..B (inclusive, new omitted = delete)"
+    override val promptLine = "edit_file(path, old, new, all?): replace exact text; or new + line=N to INSERT before line N (never replaces/deletes line N; use fromLine=A,toLine=B for replacing/deleting existing lines); or fromLine=A, toLine=B, new=\"\" to replace/delete lines A..B (inclusive, new omitted = delete)"
     override val risk = ToolRisk.WRITE
 
     /** 3.7.121：edit 参数校验——兼容小模型常见别名，缺参数时说明收到什么、正确写法是什么。 */
@@ -395,6 +395,52 @@ object EditFileTool : AgentTool {
         val at = (line - 1).coerceIn(0, count)
         lines.addAll(at, new.replace("\r\n", "\n").removeSuffix("\n").split("\n"))
         return lines.joinToString(nl)
+    }
+
+    /**
+     * 3.7.240：line=N 只在第 N 行前插入，模型却常把它当「替换第 N 行」反复调用，
+     * 结果在第 18 行前插出几十份相同的 let/import，把整页脚本写成
+     * 「Identifier 'RenderPass' has already been declared」。
+     * 插入前拦截两种明确的重复：紧挨着的相同代码块，以及 HTML/JS 顶层完全相同的 import/声明行。
+     */
+    fun duplicateInsertIssue(text: String, new: String, line: Int, rel: String): String? {
+        val nl = if (text.contains("\r\n")) "\r\n" else "\n"
+        val lines = if (text.isEmpty()) mutableListOf() else text.split(nl).toMutableList()
+        val trailing = lines.isNotEmpty() && lines.last().isEmpty()
+        val count = if (trailing) lines.size - 1 else lines.size
+        val at = (line - 1).coerceIn(0, count)
+        val rawIns = new.replace("\r\n", "\n").removeSuffix("\n").split("\n")
+        val ins = rawIns.map { it.trim() }
+        if (ins.all { it.isEmpty() }) return null
+        val real = lines.subList(0, count)
+        fun sameSeq(start: Int): Boolean =
+            start >= 0 && start + ins.size <= real.size &&
+                ins.indices.all { real[start + it].trim() == ins[it] }
+        val dupAt = when {
+            sameSeq(at) -> at
+            sameSeq(at - ins.size) -> at - ins.size
+            else -> -1
+        }
+        if (dupAt >= 0) {
+            return "这次 line=$line 要插入的代码和文件第 ${dupAt + 1}–${dupAt + ins.size} 行完全相同，已拒绝重复插入（共 ${ins.size} 行）。" +
+                "line=N 只在第 N 行前插入，不会替换或删除原有行。如果本意是替换第 $line 行，请改用 edit(path, fromLine=$line, toLine=$line, new=\"新内容\")；" +
+                "要删除已有的重复行请用 edit(path, fromLine=起始行, toLine=结束行, new=\"\")。"
+        }
+        val ext = rel.substringAfterLast('.', "").lowercase()
+        if (ext in setOf("html", "htm", "xhtml", "js", "mjs", "cjs", "ts", "tsx", "jsx")) {
+            val existing = real.map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
+            for (raw in rawIns) {
+                val t = raw.trim()
+                if (t.isEmpty() || raw != t) continue // 只查顶格书写的顶层行
+                val isImport = t.startsWith("import ")
+                val isDecl = Regex("""^(?:export\s+)?(?:(?:async\s+)?function|class|const|let)\s+[A-Za-z_$][\w$]*""").containsMatchIn(t)
+                if ((isImport || isDecl) && t in existing) {
+                    return "文件里已经有完全相同的顶层导入/声明「${t.take(100)}」，再插入会报 Identifier has already been declared，已拒绝重复插入。" +
+                        "line=N 只插入、不替换原行：要修改这一行请用 edit(path, fromLine=行号, toLine=行号, new=\"新内容\")；要删除重复行请用 fromLine/toLine + new=\"\"。"
+                }
+            }
+        }
+        return null
     }
 
     override fun run(args0: JsonObject, env: ToolEnv): ToolResult {
@@ -450,6 +496,7 @@ object EditFileTool : AgentTool {
             val cn = if (new.isEmpty()) "已删除" else "已替换"
             Triple(edited, "OK: $what lines $f0-$t0 of $rel", "$cn $rel · 第 $f0-$t0 行")
         } else if (old.isNullOrEmpty()) {
+            duplicateInsertIssue(text, new, line!!, rel)?.let { return ToolResult(false, "Error: $it", "重复插入已拦截") }
             Triple(insert(text, new, line!!), "OK: inserted ${new.lines().size} line(s) before line $line of $rel", "已插入 $rel · 第 $line 行前")
         } else when (val r = EditPatch.apply(text, old, new, all)) {
             is EditPatch.Result.Err -> {

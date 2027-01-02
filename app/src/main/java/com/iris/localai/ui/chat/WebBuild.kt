@@ -260,7 +260,7 @@ internal object WebBuild {
         if (spec.continuation) {
             append("\n\n<web_direct>\n这是继续修改已有网页的任务，目标文件是工作区里已经存在的 ${spec.target}。")
             append("用户明确要求继续/在原有文件上做，不要重新开始、不要重写整页、不要另建 ${spec.target} 的副本，也不要改成 index-2.html 或其它新文件名；之前对话里出现过的其它目标文件名一律作废，以 ${spec.target} 为准。")
-            append("先按需要只 read 修改点或报错行附近 30–80 行，不要反复整文件重读；确认后直接用 edit(path=\"${spec.target}\", old=…, new=…) 或 edit(path=\"${spec.target}\", line=行号, new=…) 改动这个文件。")
+            append("先按需要只 read 修改点或报错行附近 30–80 行，不要反复整文件重读；确认后直接用 edit(path=\"${spec.target}\", old=…, new=…) 或按行号用 edit(path=\"${spec.target}\", fromLine=起始行, toLine=结束行, new=新代码) 改动这个文件（line=行号 只在第 N 行前插入，不会替换原行）。")
             if (extraDeliverable) {
                 append("\n用户额外要求的 task.md、README 说明和以作品名命名的唯一 HTML 成品副本仍按原要求补齐；主页面 ${spec.target} 必须保留，不能拿副本替代。")
             }
@@ -298,7 +298,7 @@ internal object WebBuild {
 
     fun fixNote(spec: Spec): String =
         "\n\n<fix_task>\n这是修复已有网页 ${spec.target} 的任务：按「定位报错 → 修改原文件 → 验证页面 → 收尾汇报」的顺序直接修好，不要自动拆批或创建阶段计划。" +
-            "请严格用 browser 打开页面拿带行号报错 → read(offset=报错行-15, limit=30) 看附近原文 → edit 原文件那几行（补缺失定义可用 edit(path, line=行号, new=\"...\")）；" +
+            "请严格用 browser 打开页面拿带行号报错 → read(offset=报错行-15, limit=30) 看附近原文 → edit 原文件那几行（替换已有行用 edit(path, fromLine=A, toLine=B, new=\"新代码\")；只在某行前插入才用 edit(path, line=行号, new=\"...\")，line 不会替换原行）；" +
             "不要新建 *_fixed.html / *_complete.html 变体，也不要整页重写；修完再用 browser 打开验证。" +
             "工具调用功能正常，不要输出「模型无法生成工具调用 / 原因：api」之类的错误说明，直接发出一个 tool 调用。" +
             "每次 edit 后必须用 browser 重开验证，直到输出里不再出现 [页面脚本错误] / [脚本错误] 才算修好。" +

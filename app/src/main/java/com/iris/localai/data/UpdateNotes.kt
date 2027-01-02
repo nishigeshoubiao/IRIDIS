@@ -21,6 +21,18 @@ object UpdateNotes {
     private fun b(res: Int, t: String) = Item(Tag.FIX, t, res)
 
     val RELEASES: List<Release> = listOf(
+        // 3.7.240：修复 edit 的 line=N 被误当替换导致重复插入、edit 步骤丢失的问题。
+        Release("3.7.240", listOf(
+            b("修复模型把 edit(path, line=N, new=...) 误当成「替换第 N 行」反复插入同一段代码、把 HTML 头部插出几十份重复 let/import 导致 Identifier has already been declared 的问题：所有提示文案统一说明 line=N 只在第 N 行前插入、不替换原行；替换/删除已有行必须用 fromLine/toLine。"),
+            b("edit 的 line 插入新增重复拦截：插入的代码块和相邻行完全相同，或 HTML/JS 顶层已存在完全相同 import/声明行时，直接拒绝并提示改用 fromLine/toLine 替换或删除，不再把文件越写越坏。"),
+            b("HTML 结构检查新增重复 import 绑定检测（如 RenderPass 出现两次）并给出精确行号，提示用 fromLine/toLine 删除重复段。"),
+            b("修复已成功的 edit/write 步骤被最终步骤列表过滤掉的问题：之前界面、导出和下一轮摘要里只剩 read/browser，看不到实际修改记录，模型也像忘了自己改过哪里。"),
+        )),
+        // 3.7.239：持续模式不把「卡在哪/反复用」或截断残句当交付，自动换策略续跑。
+        Release("3.7.239", listOf(
+            b("修复持续模式下仍会停在「卡在哪：…我反复用 `…」的问题：模型输出卡住说明或被截断在半句时不再当作最终回答，自动续轮并要求停止重复 read/browser、直接用 edit 修改；反复卡在 Bloom/EffectComposer 等外部 addon 时提示放弃新依赖，改用页面已有能力实现简化等效效果。"),
+            b("重复循环救援从 2 次提高到 4 次，且每次成功 edit/write 写入后会重置救援额度，持续模式可以继续推进后续改动。"),
+        )),
         // 3.7.238：持续模式重复循环先换策略救援；新增对话长图（应用内滚动截图/多选消息生成图片）。
         Release("3.7.238", listOf(
             f("新增「生成对话长图」：长按任意消息或从 ☰ 下拉胶囊进入，勾选整段或几条消息后生成深色对话长图并直接分享；内容太长会自动分页成多张 PNG，不依赖手机系统的滚动截屏。"),

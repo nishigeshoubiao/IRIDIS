@@ -480,7 +480,7 @@ object ReadTool : AgentTool {
             val total = lines.size
             val tail = (total - 39).coerceAtLeast(1)
             return ToolResult(false,
-                "Error: offset=$offset 超过了文件末尾（$rel 共 $total 行）。有效行号是 1-$total；要看末尾请用 read(path=\"$rel\", offset=$tail, limit=40)；要修改直接用 edit(path=\"$rel\", fromLine=起始行, toLine=结束行, new=\"新代码\") 或 edit(path=\"$rel\", line=行号, new=\"...\")，不要再读空范围。",
+                "Error: offset=$offset 超过了文件末尾（$rel 共 $total 行）。有效行号是 1-$total；要看末尾请用 read(path=\"$rel\", offset=$tail, limit=40)；要修改直接用 edit(path=\"$rel\", fromLine=起始行, toLine=结束行, new=\"新代码\") 按行替换/删除（line=行号 只在第 N 行前插入，不会替换原行），不要再读空范围。",
                 "读取越界（$rel 共 $total 行）")
         }
         val from = (offset - 1).coerceAtMost(lines.size)
@@ -592,7 +592,7 @@ object EditTool : AgentTool {
     override val name = "edit"
     override val label = "修改文件"
     override val description = "只改文件的一段、在某行前插入或按行号删除/替换一段（修改前自动备份，可撤销）"
-    override val promptLine = "edit(path, old, new, all?): 只改文件的一段（old 原样复制要替换的文本，new 新内容，可多带几行上下文使其唯一）；或 edit(path, line=N, new=\"...\") 在第 N 行前插入代码（不需要 old，补缺失的 const 定义很方便）；或 edit(path, fromLine=A, toLine=B, new=\"\") 按行号替换/删除第 A–B 行（含首尾；new 省略或空字符串=删除，删重复粘贴的整段 HTML/script 不需要抄 old）。old 找不到时先用 read 看报错附近并原样复制，再用 edit 重试；修已有 HTML/JS 必须用它，禁止改用 write 整页重建或新建 *_complete.html / *_fixed.html"
+    override val promptLine = "edit(path, old, new, all?): 只改文件的一段（old 原样复制要替换的文本，new 新内容，可多带几行上下文使其唯一）；或 edit(path, fromLine=A, toLine=B, new=\"新代码\") 按行号替换/删除第 A–B 行（含首尾；new 省略或空字符串=删除，删重复行/重复 import/重复整段不需要抄 old）；或 edit(path, line=N, new=\"...\") 只在第 N 行前插入新代码（不需要 old；line=N 只插入，绝不会替换或删除第 N 行，要改已有行不要用它）。old 找不到时先用 read 看报错附近并原样复制，再用 edit 重试；修已有 HTML/JS 必须用它，禁止改用 write 整页重建或新建 *_complete.html / *_fixed.html"
     override val risk = ToolRisk.WRITE
 
     override fun run(args0: JsonObject, env: ToolEnv): ToolResult {

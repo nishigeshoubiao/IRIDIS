@@ -186,7 +186,7 @@ object AgentPrompt {
                 append("- 用户让你做网页/HTML 或代码文件时：必须用 write 把内容写进工作区 .html/.js/.css 文件（大文件分轮写，下一轮用 write(path=\"文件名\", append=true, content=\"剩余代码\") 接着写，append=true 必须写在 content 前面），禁止把整页代码贴在聊天正文里；没写完就继续写，禁止写到一半停下来问「要继续推进吗 / 要不要继续」，直到生成完整、可直接打开的 .html 文件并确认路径后再简短汇报。\n")
                 append("- 每次修改目标 HTML（write/edit）之后，之前所有 browser 验证结果立即失效：必须重新调用 browser(action=\"open\", url=目标文件) 并 browser(action=\"shot\") 确认【最后一次修改后的】页面没有 [页面脚本错误]、截图里场景真实可见，才能说验证通过/交付；禁止拿修改前的截图或旧验证结果冒充，禁止编造截图结果。\n")
             append("- Three.js 网页必须完整闭合（</script></body></html>）并包含 requestAnimationFrame 渲染循环和 renderer.render(...)；动画 updateX(dt) 只能放在渲染循环/回调内部，禁止放在 module 顶层；大文件宁可分多轮 write(append=true) 写完整，也不能把半截文件当成品交付。\n")
-            append("- 修已有 HTML/JS/CSS 的脚本报错时：只能用 browser 拿报错行号 → read(path, offset=报错行-15, limit=30) 读报错附近 → edit(path, old, new) 改原文件那几行；如果只是要在某行前补一段代码（例如补一个缺失的 const 定义），直接用 edit(path, line=行号, new=\"要插入的完整代码\") 插入，不需要 old；line 和 new 必须在同一次 edit 调用里，代码放进 new 字符串，不能只传 line 或把代码写在工具调用之后。edit 报「找不到 old」时先 read 原文并原样复制，再用 edit 重试；绝对禁止改用 write 重建、另存 xxx_fixed.html / xxx_new.html / xxx_complete.html 或整页重写。\n")
+            append("- 修已有 HTML/JS/CSS 的脚本报错时：只能用 browser 拿报错行号 → read(path, offset=报错行-15, limit=30) 读报错附近 → edit(path, old, new) 改原文件那几行；如果只是要在某行前补一段代码（例如补一个缺失的 const 定义），直接用 edit(path, line=行号, new=\"要插入的完整代码\") 插入，不需要 old——注意 line=N 只在第 N 行前插入，绝不会替换或删除原行；要替换/删除已有行必须用 edit(path, fromLine=A, toLine=B, new=\"新代码\")（new=\"\" 表示删除 A–B 行）。line 和 new 必须在同一次 edit 调用里，代码放进 new 字符串，不能只传 line 或把代码写在工具调用之后。edit 报「找不到 old」时先 read 原文并原样复制，再用 edit 重试；绝对禁止改用 write 重建、另存 xxx_fixed.html / xxx_new.html / xxx_complete.html 或整页重写。\n")
             }
             if (folded.isNotEmpty()) {
                 append("## More (call activate(group) first)\n")
@@ -343,7 +343,7 @@ fun retryHint(error: String): String =
         "<tool_response>\n继续，不要停下来征求同意，也不要只写下一步计划或问「要继续修复吗」。这是修复已有网页任务，直接调用工具做：" +
             "如果源码里有重复粘贴的整段 HTML/script（<!DOCTYPE html> 或重复 <script>/import 出现在脚本内部），先 read(offset=起始行-5, limit=30) 看重复段起止边界，" +
             "再用 edit(path=\"目标文件.html\", fromLine=起始行, toLine=结束行, new=\"\") 按行号删除重复整段（不需要抄 old）；" +
-            "补缺失代码用 read 定向看附近原文 + edit(old,new)，或 edit(path, line=N, new=\"...\") 行号插入；" +
+            "补缺失代码用 read 定向看附近原文 + edit(old,new)（替换已有行）；按行号替换/删除用 edit(path, fromLine=A, toLine=B, new=\"新代码\")，只在某行前插入才用 edit(path, line=N, new=\"...\")（line=N 只插入、不会替换原行）；" +
             "每次 edit 后必须用 browser(action=open, url=\"目标文件.html\") 重开验证，直到输出里不再有 [页面脚本错误] / [脚本错误] 才可收尾。\n</tool_response>"
 
     /** 3.7.104: 持续模式/`/goal` 长期任务：模型提前写总结/交付时推它继续，直到它明确 [GOAL_DONE]。 */
@@ -351,6 +351,26 @@ fun retryHint(error: String): String =
         "持续模式/长期任务还没有结束：不要写总结、状态汇报或最终交付，也不要停下来。请继续执行 task.md / 用户要求里尚未完成的部分，" +
             "查看当前工作区和上一步工具结果，下一步立刻只输出一个需要的工具调用（写文件、改文件、浏览器验证等）。" +
             "只有在全部要求都完成并且经过实际运行/截图/检查验证后，才输出最终交付，并在最后一行单独写 [GOAL_DONE]；未完成前禁止写 [GOAL_DONE]。"
+
+    /**
+     * 3.7.239：持续模式下模型反复输出「卡在哪 / 我反复用…」或回答被截断在半个反引号时，
+     * 不再把这种残句当作最终交付；给一个具体、可执行的换策略指令，直接把它推回编辑/验证。
+     */
+    fun goalStuckRecovery(target: String?, truncated: Boolean): String = buildString {
+        append("<tool_response>\n【持续模式·恢复】上一条不是可交付结果：")
+        if (truncated) append("输出被长度上限截断在半句（残留未闭合的代码标记）。")
+        else append("它只是「卡在哪 / 我反复用某个工具」的卡住说明。")
+        append("现在已经自动续轮，禁止把这种卡住说明当最终回答，也禁止再写「卡在哪」「反复用…」或让用户回复继续。\n")
+        append("下一步必须立刻换策略并只输出一个真实的工具调用：\n")
+        if (!target.isNullOrBlank()) {
+            append("1) 目标是 $target：不要再整段 read / 重复 browser open；要替换/删除已有行用 edit(path=\"$target\", fromLine=起始行, toLine=结束行, new=\"新代码\")（new=\"\" 表示删除），只在某行前补充新代码才用 edit(path=\"$target\", line=N, new=\"要插入的代码\")（line=N 只在第 N 行前插入，不会替换原行）；也可用 old/new 最小改动直接落盘；\n")
+        } else {
+            append("1) 不要再重复 read/browser 检查；直接用 edit/write 或下一步需要的工具推进；\n")
+        }
+        append("2) 如果一直卡在引入某个外部库/后处理 addon（例如 Bloom、EffectComposer、UnrealBloomPass、importmap/CDN 解析失败），立即放弃引入新依赖，改用页面已有代码/已有库能力实现简化等效效果（自发光材质、Canvas/CSS 光晕、曝光/雾等）并用 edit 写入；\n")
+        append("3) 每次 edit 后只 read 报错附近最多 30 行或直接 browser(action=\"open\") 重开验证，按报错行最小修复，不要从头重读整份文件；\n")
+        append("4) 这一轮回复必须只包含一个工具调用（不要只写解释、总结或计划）；全部完成并在最后一次修改后验证通过，才写最终交付和 [GOAL_DONE]。\n</tool_response>")
+    }
 
     /** 3.7.133：检测到重复调用/死循环时收尾的提示。 */
     fun repeatStopNote(): String =
@@ -558,6 +578,8 @@ class AgentLoop(
         var writeLoopRescues = 0
         /** 3.7.238：持续模式下命中重复/循环调用时，先给有限次「换策略」纠偏机会，仍循环才收尾。 */
         var repeatRescues = 0
+        /** 3.7.239：持续模式下模型用「卡在哪 / 我反复用…」或截断残句收尾时，强制换策略恢复。 */
+        var goalStuckRescues = 0
         /** 3.7.193：网页任务连续多少步没有真正修改目标文件（read/browser/list 空转的保护）。 */
         var noProgressSteps = 0
         var noProgressNudges = 0
@@ -743,6 +765,22 @@ class AgentLoop(
                         msgs += PromptMessage(PromptMessage.USER, if (fixTask) AgentPrompt.fixContinueHint() else AgentPrompt.continueTaskHint())
                         carry = ""
                         continue
+                    }
+                    val stuckReport = looksLikeStuckFinal(clean)
+                    val incompleteFinal = looksIncompleteFinal(clean, turn.truncated)
+                    // 3.7.239：持续模式下「卡在哪 / 反复用某工具 / 截断在半句」不是交付，
+                    // 不进 4 次通用 goalContinue 空转；直接给可执行的换策略指令继续。
+                    if (goalMode && (stuckReport || incompleteFinal) && calls < maxSteps) {
+                        if (goalStuckRescues < 3) {
+                            goalStuckRescues++
+                            android.util.Log.w(AGENT_TAG, "goal: stuck/truncated final rescue #$goalStuckRescues truncated=$incompleteFinal text=${clean.take(120).replace('\n', ' ')}")
+                            msgs += PromptMessage(PromptMessage.ASSISTANT, answer.trim().ifEmpty { "…" })
+                            msgs += PromptMessage(PromptMessage.USER, AgentPrompt.goalStuckRecovery(noProgressTarget, truncated = incompleteFinal && !stuckReport))
+                            continue
+                        }
+                        val text = "⚠️ 任务尚未完成：模型连续 $goalStuckRescues 次只说明卡点或被截断，没有实际修改/验证。已保留 ${steps.size} 个步骤；请回复「继续」重试，或把任务拆小后再继续。"
+                        return AgentOutcome(text, steps.toList(), AgentStop.STUCK, "模型反复卡住/输出截断，任务未完成",
+                            transcript = msgs + PromptMessage(PromptMessage.ASSISTANT, text))
                     }
                     val kept = carry.trim(); carry = ""
                     val goalDone = goalMode && GoalIntent.hasDone(answer) && (steps.isNotEmpty() || calls > 0)
@@ -934,17 +972,17 @@ class AgentLoop(
                             continue
                         }
                         // 3.7.238：持续模式（goalMode）下，重复保护不再直接让模型写「卡在哪」收尾。
-                        // 先忽略这次重复调用，明确要求换一种做法继续推进（最多 2 次）；仍循环才真正停下。
-                        if (goalMode && repeatRescues < 2) {
+                        // 先忽略这次重复调用，明确要求换一种做法继续推进（最多 4 次，真正写完文件后重置）；仍循环才真正停下。
+                        if (goalMode && repeatRescues < 4) {
                             repeatRescues++
                             val target = Args.str(p.call.args, "path", "file", "file_path", "filename", "name", "target")
                                 ?: Args.str(p.call.args, "url", "link", "href")
                             val targetNote = if (!target.isNullOrBlank()) "（目标：${target.take(120)}）" else ""
                             val actionHint = when (p.call.name) {
                                 "read", "read_file" ->
-                                    "不要再重复 read 同一文件/同一段；已经读过的内容直接用来 edit（按已知行号/old→new 做最小修改）。"
+                                    "不要再重复 read 同一文件/同一段；已经读过的内容直接用来 edit（按已知行号/old→new 做最小修改）。下一步必须只输出一个 edit 调用，不能再输出 read 调用。"
                                 "browser" ->
-                                    "不要反复打开/截图同一页面；先用 edit 修改目标文件或换一个不同的 action（如 read/click/type），改完再统一验证。"
+                                    "不要反复打开/截图同一页面；先用 edit 修改目标文件或换一个不同的 action（如 read/click/type），改完再统一验证。下一步必须只输出一个 edit 调用，不能再次 browser open。"
                                 "edit", "edit_file", "write", "write_file" ->
                                     "不要重复提交同一处修改；先检查上一次 edit 的真实结果和行号，改用新的 old/new 或 line 重新落盘。"
                                 else ->
@@ -955,9 +993,10 @@ class AgentLoop(
                             msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(p.call.name, ToolResult(
                                 false,
                                 "Error: 检测到重复/循环调用 ${p.call.name}${targetNote}，已忽略这一次调用，没有执行。\n" +
-                                    "这是持续模式的换策略救援 #$repeatRescues/2：$actionHint\n" +
-                                    "如果任务已经完成并验证过，直接输出最终交付并在最后一行写 [GOAL_DONE]；否则立刻换策略继续调用工具推进，" +
-                                    "不要写「卡在哪」、不要总结、不要让用户回复继续。",
+                                    "这是持续模式的换策略救援 #$repeatRescues/4：$actionHint\n" +
+                                    "如果一直卡在引入某个外部库/后处理 addon（Bloom、EffectComposer、UnrealBloomPass、importmap/CDN 解析失败），立即放弃引入新依赖，改用页面已有能力实现简化等效效果并用 edit 落盘。\n" +
+                                    "下一步只输出一个真实的 edit/write 工具调用推进，不要写「卡在哪」、不要总结、不要让用户回复继续；" +
+                                    "只有全部完成并验证通过才输出最终交付和 [GOAL_DONE]。",
                                 "检测到重复调用，已忽略并继续",
                             )))
                             lastSig = ""; repeats = 0; recentSigs.clear(); readBlockedRepeats = 0
@@ -1142,7 +1181,7 @@ class AgentLoop(
                         val msg = buildString {
                             append("Error: 已连续 $noProgressSteps 步没有修改目标文件 $noProgressTarget，暂时禁止继续调用 ${call.name}。")
                             if (!issue.isNullOrBlank()) append("\n当前明确问题：$issue。")
-                            append("\n下一步必须直接调用 edit 修改 $noProgressTarget：已知行号用 edit(path=\"$noProgressTarget\", line=行号, new=\"替换内容\") 或 fromLine/toLine 删除重复段；不允许再 read/list/browser，改完再用 browser(action=\"open\") 验证。")
+                            append("\n下一步必须直接调用 edit 修改 $noProgressTarget：替换/删除已知行号用 edit(path=\"$noProgressTarget\", fromLine=起始行, toLine=结束行, new=\"新代码\")（new=\"\" 表示删除，删重复段就靠这个）；只在某行前补充新代码才用 edit(path=\"$noProgressTarget\", line=行号, new=\"要插入的代码\")（line= 只插入，不会替换原行）；不允许再 read/list/browser，改完再用 browser(action=\"open\") 验证。")
                         }
                         result = ToolResult(false, msg, "必须先修改文件")
                         status = StepStatus.ERROR
@@ -1200,7 +1239,8 @@ class AgentLoop(
                             val issue = htmlStructureIssue(editedPath)
                             if (!issue.isNullOrBlank()) {
                                 result = result.copy(output = result.output +
-                                    "\n\n【结构检查·尚未通过】$issue。若还在分步补全可继续补齐；若准备结束，必须按上面行号 edit 修复并重新 browser open 验证，出现干净页面前禁止说已修好。")
+                                    "\n\n【结构检查·尚未通过】$issue。若还在分步补全可继续补齐；若准备结束，必须按上面行号 edit 修复并重新 browser open 验证，出现干净页面前禁止说已修好。" +
+                                    "注意：line=N 只在第 N 行前插入，绝不会替换/删除原行；不要再用 line=N 插入相同代码。删除重复声明/重复 import/重复整段请用 edit(path=\"$editedPath\", fromLine=重复行号, toLine=同段结束行号, new=\"\")，替换某几行用 fromLine/toLine + new=\"新代码\"。")
                             }
                         }
                     }
@@ -1216,7 +1256,7 @@ class AgentLoop(
                         readCapHits++
                         result = result.copy(output = result.output +
                             "\n【系统提示】该文件本轮读取额度已用完，不要再调用 read，也不要用 browser/page_source 绕过；" +
-                            "请立刻用 edit(path=原文件名, line=已知行号, new=\"要插入的代码\") 或已读原文 edit，或停止调用工具用 1–3 句话汇报本批实际完成与未完成。")
+                            "请立刻用 edit(path=原文件名, old=\"已读原文\", new=\"新代码\") 或 edit(path=原文件名, fromLine=起始行, toLine=结束行, new=\"新代码\") 修改（line=N 只在第 N 行前插入，不会替换原行），或停止调用工具用 1–3 句话汇报本批实际完成与未完成。")
                         android.util.Log.w(AGENT_TAG, "read cap hit: file=${readCapFiles.lastOrNull()} hits=$readCapHits")
                     }
                     if (readCapError && readCapHits >= 4) {
@@ -1283,7 +1323,7 @@ class AgentLoop(
                                 call.name == "browser" ->
                                     "\n\n【系统提示】工具 browser 本轮已失败 $n 次，已停用（可能是页面没加载好、或元素不在当前画面）。请如实告诉用户哪一步没成功、卡在哪里；严禁编造「已完成 / 已点赞 / 已评论 / 模拟操作结果」。"
                                 writeSoft ->
-                                    "\n\n【系统提示】工具 ${call.name} 本轮因连续参数失败已临时停用；这只是本轮的临时限制，不是 App 没有写入/创建文件的能力，也不代表工作区文件不存在。工作区已有文件时请改用 edit(path=原文件名, old=…, new=…) 或 edit(path=原文件名, line=行号, new=…) 继续修改；绝不能要求用户手动创建或修改文件。"
+                                    "\n\n【系统提示】工具 ${call.name} 本轮因连续参数失败已临时停用；这只是本轮的临时限制，不是 App 没有写入/创建文件的能力，也不代表工作区文件不存在。工作区已有文件时请改用 edit(path=原文件名, old=…, new=…) 或 edit(path=原文件名, fromLine=起始行, toLine=结束行, new=新代码) 修改（line=N 只在第 N 行前插入，不替换原行）；绝不能要求用户手动创建或修改文件。"
                                 else ->
                                     "\n\n【系统提示】工具 ${call.name} 本轮已失败/不可用（第 $n 次），现已临时停用；不要再次调用它，请改用其他可用工具或直接回答。"
                             }
@@ -1297,7 +1337,7 @@ class AgentLoop(
                             result = result.copy(output = result.output + if (missingWritePath)
                                 "\n（提示：下一次 write 必须把目标文件名写进 path 参数，例如 path=\"index.html\"，不要省略 path 或只发 content。）"
                             else
-                                "\n（提示：这次 write 失败只是参数/写法问题，不是 App 没有写入能力，也不代表文件不存在。要修改已有 HTML/JS/CSS 请改用 edit(path=原文件名, old=…, new=…) 或 edit(path=原文件名, line=行号, new=要插入的代码)；不要把临时失败说成 write 不可用，更不要要求用户手动创建或修改文件。）")
+                                "\n（提示：这次 write 失败只是参数/写法问题，不是 App 没有写入能力，也不代表文件不存在。要修改已有 HTML/JS/CSS 请改用 edit(path=原文件名, old=…, new=…) 或 edit(path=原文件名, fromLine=起始行, toLine=结束行, new=新代码)，只在某行前补代码才用 edit(path=原文件名, line=行号, new=要插入的代码)（line 只插入不替换）；不要把临时失败说成 write 不可用，更不要要求用户手动创建或修改文件。）")
                         }
                         }
                     }
@@ -1332,6 +1372,11 @@ class AgentLoop(
                         for (k in 0 until msgs.size) if (msgs[k].images.isNotEmpty()) msgs[k] = msgs[k].copy(images = emptyList())
                     }
                     msgs += PromptMessage(PromptMessage.USER, AgentPrompt.toolResponse(call.name, shown), images = vis)
+                    // 3.7.239：真正落盘修改说明有进展，重新给持续模式的循环/卡住恢复额度。
+                    if (result.ok && call.name in MUTATING_TOOLS) {
+                        repeatRescues = 0
+                        goalStuckRescues = 0
+                    }
                     // 3.7.193：网页任务卡在「只读/只截图但一直不改文件」的保护。
                     // 2026-12-30 的雨夜便利店任务 5.5 小时 81 步没有任何 write/edit，模型反复整文件重读、
                     // 重开浏览器截图，原有重复调用检测只认完全相同的参数，拦不住变化 offset/动作的空转。
@@ -1605,6 +1650,26 @@ class AgentLoop(
      * [note] added to the newest user message (a tool response or the request) rather than as
      * a new message, so roles still alternate (Gemma-style templates reject two user turns).
      */
+    /** 3.7.239：持续模式里把「卡在哪 / 反复用某工具 / 重复调用」当成最终回答的残句识别出来。 */
+    private fun looksLikeStuckFinal(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        val heads = listOf("卡在哪", "卡住了", "无法继续", "我反复用", "反复用 `", "连续用了太多次", "检测到重复调用", "同一工具/参数重复", "死循环")
+        if (heads.any { t.contains(it) }) return true
+        return t.length <= 220 && t.contains("反复") && (t.contains("工具") || t.contains("调用") || t.contains("read") || t.contains("browser"))
+    }
+
+    /** 3.7.239：被输出上限截断在半句（未闭合的反引号/代码围栏/冒号结尾）也当成未完成回答。 */
+    private fun looksIncompleteFinal(text: String, truncated: Boolean): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        val backticks = t.count { it == '`' }
+        if (backticks % 2 == 1) return true
+        if (t.count { it == '`' } >= 3 && t.count { it == '`' } % 2 == 1) return true
+        if (truncated && (t.endsWith("：") || t.endsWith("，") || t.endsWith("、") || t.endsWith("用") || t.endsWith("是"))) return true
+        return false
+    }
+
     /** 3.7.128：模型把「无法生成工具调用 / 原因：api」当成最终回答，而不是真的发出一次工具调用。 */
     private fun looksLikeToolUnavailable(text: String): Boolean {
         val t = text.trim()

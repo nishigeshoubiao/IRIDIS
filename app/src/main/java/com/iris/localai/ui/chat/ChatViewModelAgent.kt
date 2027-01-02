@@ -1320,7 +1320,11 @@ internal suspend fun ChatViewModel.runAgentReply(reply: ChatMessage, voiceOut: (
         // 3.7.204：优先保留 AgentLoop 返回的完整步骤列表（o.steps）。3.7.203 的「已保留 15 个步骤」
         // 提示来自 AgentLoop，但最终消息若只保存界面变量 steps 的子集（例如只有 2 步），重启/导出/
         // 下一轮步骤摘要都会丢掉前面做过的步骤，模型看起来就像忘了之前做过什么。
-        val finalSteps = (o?.steps?.takeIf { it.isNotEmpty() } ?: steps).filterNot { it.id.startsWith("live-write-") }.map { st ->
+        // 3.7.240：正式 edit/write 步骤会沿用流式预览卡 id（live-write-N），旧过滤把已执行成功的
+        // 修改步骤全部丢掉，界面/导出/下一轮摘要里只剩 read/browser，看起来像「没改文件」，模型也
+        // 会忘记自己改过哪里。只丢弃仍停在 RUNNING 的临时预览卡。
+        val finalSteps = (o?.steps?.takeIf { it.isNotEmpty() } ?: steps)
+            .filterNot { it.id.startsWith("live-write-") && it.status == StepStatus.RUNNING }.map { st ->
             if (st.status == StepStatus.RUNNING || st.status == StepStatus.ASKING)
                 st.copy(status = StepStatus.ERROR, result = if (cancelled) I18n.s(R.string.chat_829778) else I18n.s(R.string.chat_cf0a3e))
             else st
